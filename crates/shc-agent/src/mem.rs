@@ -35,6 +35,21 @@ pub fn read_into(addr: u32, buf: &mut [u8]) -> bool {
     ok != 0 && got == buf.len()
 }
 
+/// Write bytes; false (and nothing written) when the page is missing or read-only.
+pub fn write(addr: u32, bytes: &[u8]) -> bool {
+    let mut put = 0usize;
+    let ok = unsafe {
+        win::WriteProcessMemory(
+            win::GetCurrentProcess(),
+            addr as usize as *mut c_void,
+            bytes.as_ptr().cast(),
+            bytes.len(),
+            &mut put,
+        )
+    };
+    ok != 0 && put == bytes.len()
+}
+
 pub fn read(addr: u32, len: u32) -> Option<Vec<u8>> {
     let mut buf = vec![0u8; len as usize];
     read_into(addr, &mut buf).then_some(buf)

@@ -8,8 +8,9 @@ Each game window is shown as a live picture drawn by Windows itself (a DWM thumb
 as the taskbar preview), so it costs the games nothing and works when they are behind other windows.
 A minimised game shows no live picture: Windows does not draw minimised windows.
 
-Above each picture, two lines: tick and how far the game is, gold, people/housing, popularity and
-its monthly change, CPU core; then tax, rations, food and the goods in store (from the game manager,
+Above each picture, two lines: how far the game is (% of 24,000 ticks), gold, people/housing,
+popularity (and its change per month), tick, process id, CPU core; then tax, rations, food and the
+goods in store. What does not fit above a small picture is cut from the end (from the game manager,
 shcman, when it is running; the pictures work without it). The wall is watch-only: the pictures are
 drawn by Windows, they are not the game windows, so clicks and keys on the wall never reach a game
 and the wall never brings a game to the front. It follows games opening and closing by itself.
@@ -458,12 +459,12 @@ class Wall:
                     elif s and s.get("ok"):
                         t = s.get("tick", 0)
                         # The most telling first: what does not fit above a small picture is cut from the end.
-                        one = [f"tick {t:,} ({min(100, t * 100 // END)}%)", f"gold {s.get('gold', 0):,}",
+                        one = [f"{min(100, t * 100 // END)}%", f"gold {s.get('gold', 0):,}",
                                f"people {s.get('people', 0)}/{s.get('housing', 0)}"]
                         if pk and pk.get("ok") and pop and pop.get("ok"):
                             tot = pop.get("total", 0)
-                            one.append(f"popularity {pk['values'][0] // 100} ({'+' if tot > 0 else ''}{tot})")
-                        one += [f"game {g['pid']}", f"core {g.get('core')}"]
+                            one.append(f"pop {pk['values'][0] // 100} ({'+' if tot > 0 else ''}{tot})")
+                        one += [f"tick {t:,}", f"game {g['pid']}", f"core {g.get('core')}"]
                         st = s.get("stock") or {}
                         food = sum(st.get(k, 0) for k in ("bread", "cheese", "meat", "apples"))
                         arms = sum(st.get(k, 0) for k in ("bows", "crossbows", "spears", "pikes", "maces", "swords",

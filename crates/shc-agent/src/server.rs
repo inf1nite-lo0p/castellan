@@ -811,6 +811,25 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
                 .collect::<Result<Vec<_>, String>>()?;
             done(ok().raw("values", &array(vals)).finish())
         }
+        "poke" => {
+            // poke TYPE ADDR VALUE: write one value on the game's thread. A research tool for
+            // things that are not part of the simulation (the view); offline only.
+            let l = layout()?;
+            let ty = ty(req, 0)?;
+            let at = addr(req, 1)?;
+            let value = req.int(2, "value")?;
+            can_start(l)?;
+            if at % ty.size() != 0 {
+                return Err("the address is not aligned for this type".into());
+            }
+            let was = ty.read(at).ok_or("memory not readable")?;
+            let bytes = (value as i32).to_le_bytes();
+            let n = ty.size() as usize;
+            if !gamethread::run(move || mem::write(at, &bytes[..n]))? {
+                return Err("memory not writable".into());
+            }
+            done(ok().int("was", was).int("now", ty.read(at).unwrap_or(0)).finish())
+        }
         "scan" => {
             let name = req.str(0, "name")?;
             let ty = ty(req, 1)?;
@@ -1026,6 +1045,7 @@ const HELP: &[&str] = &[
     "text GROUP INDEX              a string from the game's text file",
     "read ADDR LEN                 raw bytes as hex",
     "peek TYPE ADDR...             values (TYPE: i32 i16 u16 u8)",
+    "poke TYPE ADDR VALUE          write one value (research: the view and other things outside the simulation; offline only)",
     "scan NAME TYPE VALUE [static|all]   start a value search",
     "keep NAME VALUE|changed|same|up|down   narrow it",
     "list NAME                     show candidates",
