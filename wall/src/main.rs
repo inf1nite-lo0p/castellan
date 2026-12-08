@@ -239,6 +239,7 @@ impl Wall {
             }
             ui.separator();
             if self.training {
+                self.right_stats(ui, s);
                 return;
             }
             ui.label(RichText::new("Show").color(DIM));
@@ -275,12 +276,33 @@ impl Wall {
             if ui.checkbox(&mut edge, "No edge scrolling").on_hover_text("Stop the games scrolling their map when the mouse is near a window edge.").changed() {
                 self.edge_off.store(edge, Ordering::Relaxed);
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(6.0);
-                let playing = s.cams.values().filter(|c| c.playing).count();
-                let text = if s.manager_up { format!("{} games, {} playing", self.shown.len(), playing) } else { "the game manager is not running".to_string() };
-                ui.label(RichText::new(text).color(if s.manager_up { DIM } else { RESEARCH }));
-            });
+            self.right_stats(ui, s);
+        });
+    }
+
+    /// At the right of the top bar: the training run in figures, and the game windows.
+    fn right_stats(&self, ui: &mut egui::Ui, s: &Shared) {
+        let c: Arc<train::Charts> = self.charts.lock().unwrap().clone();
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add_space(6.0);
+            let playing = s.cams.values().filter(|c| c.playing).count();
+            let text = if s.manager_up { format!("{} windows, {} playing", self.shown.len(), playing) } else { "the game manager is not running".to_string() };
+            ui.label(RichText::new(text).color(if s.manager_up { DIM } else { RESEARCH }));
+            if c.games > 0 {
+                ui.separator();
+                let mut figure = |label: &str, value: String, colour: Color32| {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(label).color(DIM));
+                    ui.label(RichText::new(value).color(colour).strong());
+                };
+                // Right to left: the last one written is the leftmost.
+                if c.live && c.per_min > 0.0 {
+                    figure("/ min", format!("{:.0}", c.per_min), FG);
+                }
+                figure("best", format!("{:.2}", c.best.0), TRAIN);
+                figure("games", commas(c.games as i64), FG);
+                ui.label(RichText::new(format!("{}{}", c.name, if c.live { "" } else { " (stopped)" })).color(if c.live { TRAIN } else { DIM }));
+            }
         });
     }
 
