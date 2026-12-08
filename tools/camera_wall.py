@@ -27,6 +27,11 @@ because the mouse is outside their window; closing the wall turns edge scrolling
 on the game's view only, which is not part of the game (measured: the same game with the view left
 alone and with it moved ends identically). Everything else on the wall stays watch-only.
 
+Replays: the second row lists the saved games in the repo's replays folder, newest first (the
+trainer keeps its best plan there as bot-NAME.json). Play runs the chosen one in a window that is
+not training, at the speed you set, and shows that camera large. This is the one thing on the wall
+that starts a game.
+
 Layouts (the "Show" buttons): All, or 1, 2, 3, 4 or 6 cameras per page. With pages, the slider and
 the left/right arrow keys move through them (1 per page is a gallery), and "Auto-cycle" turns the
 page every few seconds by itself (zoomed: it steps the large camera through the games).
@@ -47,6 +52,7 @@ import threading
 import time
 import tkinter as tk
 import tkinter.font as tkfont
+from tkinter import ttk
 import uuid
 from ctypes import wintypes
 from pathlib import Path
@@ -228,7 +234,8 @@ VIEW_MIN, VIEW_MAX = (32, 16), (5344, 2536)
 VIEW_HOME = (704, 2232)                 # where a game starts: centred on the keep (Aw-Lub, player 1)
 EDGE_AT, EDGE_ON, EDGE_OFF = 0x467BE8, (0x7F, 0x06), (0xEB, 0x38)
 
-GROUPS = [("training", "#7ee08a"), ("research", "#ffc861"), ("", FG)]    # role prefix, colour; in this order on the wall
+REPLAYS = Path(__file__).resolve().parent.parent / "replays"
+GROUPS = [("replay", "#6fb7ff"), ("training", "#7ee08a"), ("research", "#ffc861"), ("", FG)]    # role prefix, colour; in this order on the wall
 
 
 def roles():
@@ -237,6 +244,21 @@ def roles():
         return {int(k): v for k, v in json.loads((QUEUE / "roles.json").read_text()).items()}
     except (OSError, ValueError):
         return {}
+
+
+def set_role(pid, role):
+    """Mark a window in roles.json (None clears it)."""
+    try:
+        d = json.loads((QUEUE / "roles.json").read_text())
+    except (OSError, ValueError):
+        d = {}
+    if role:
+        d[str(pid)] = role
+    else:
+        d.pop(str(pid), None)
+    tmp = QUEUE / "roles-wall.tmp"
+    tmp.write_text(json.dumps(d))
+    tmp.replace(QUEUE / "roles.json")
 
 
 def group_of(role):
@@ -292,6 +314,24 @@ class Wall:
                       "\u2190 \u2192: pages    Esc: grid"
                  ).pack(fill="x", side="bottom")
         self.home = {}          # hwnd -> (x, y) where a hidden window was
+        rp = tk.Frame(self.root, bg=BG)
+        rp.pack(fill="x")
+        tk.Label(rp, text="Replay:", bg=BG, fg="#6fb7ff", font=("Segoe UI", 10)).pack(side="left", padx=(8, 4))
+        self.replay_box = ttk.Combobox(rp, state="readonly", width=58, postcommand=self.list_replays)
+        self.replay_box.pack(side="left")
+        tk.Label(rp, text="speed", bg=BG, fg=DIM, font=("Segoe UI", 10)).pack(side="left", padx=(10, 2))
+        self.replay_speed = tk.Spinbox(rp, values=(20, 40, 50, 70, 90, 200, 500, 1000, 5000), width=6, font=("Segoe UI", 10))
+        self.replay_speed.delete(0, "end"); self.replay_speed.insert(0, "90")
+        self.replay_speed.pack(side="left")
+        tk.Button(rp, text="Play", command=self.replay_play, bg="#3a64c8", fg=FG, relief="flat", width=7,
+                  font=("Segoe UI", 10)).pack(side="left", padx=(10, 2), pady=2)
+        tk.Button(rp, text="Stop", command=self.replay_stop, bg="#22262e", fg=FG, relief="flat", width=7,
+                  font=("Segoe UI", 10)).pack(side="left", padx=2)
+        self.replay_status = tk.Label(rp, text="plays in a window that is not training", bg=BG, fg=DIM,
+                                      font=("Segoe UI", 10), anchor="w")
+        self.replay_status.pack(side="left", padx=10)
+        self.replay_files, self.replay_pid = [], None
+        self.list_replays()
         self.canvas = tk.Canvas(self.root, bg=BG, highlightthickness=0)
         self.canvas.pack(fill="both", expand=True)
         self.root.update()
@@ -492,11 +532,12 @@ class Wall:
         role = self.roles.get(pid)
         if line == 0:
             # Short, so the figures still fit: the run's name shows when the camera is large.
-            tag = "OTHER" if not role else "TRAIN" if role.startswith("training") else role.upper()
+            tag = ("FREE" if not role else "TRAIN" if role.startswith("training")
+                   else "REPLAY" if role.startswith("replay") else role.upper())
             parts.insert(0, tag)
-            if role and role.startswith("training"):
+            if role and role.startswith(("training", "replay")):
                 parts.append(role)
-        elif role and not role.startswith("training") and parts:
+        elif role and role.startswith("research") and parts:
             parts.insert(0, "(not a benchmark game)")
         font = self.font_big if pid == self.big else self.font
         while len(parts) > 1 and font.measure("   ".join(parts)) > self.widths.get(pid, 9999):
@@ -693,6 +734,83 @@ class Wall:
         self.big, self.cols = None, 0
         self.per.set(0)
         self.set_page(0)
+
+    # --- replays: the bot's best game (or any saved one) played in a window of its own ---
+    def list_replays(self):
+        rows = []
+        for f in sorted(REPLAYS.glob("*.json"), key=lambda f: f.stat().st_mtime, reverse=True):
+            try:
+                rows.append((f, json.loads(f.read_text()).get("title") or f.stem))
+            except (OSError, ValueError):
+                pass
+        self.replay_files = rows
+        self.replay_box["values"] = [f"{t}   [{f.name}]" for f, t in rows]
+        if rows and self.replay_box.current() < 0:
+            self.replay_box.current(0)
+
+    def replay_play(self):
+        i = self.replay_box.current()
+        if i < 0 or i >= len(self.replay_files):
+            return self.replay_status.configure(text="no replay file in " + str(REPLAYS))
+        path = self.replay_files[i][0]
+        try:
+            speed = max(20, min(100000, int(self.replay_speed.get())))
+        except ValueError:
+            speed = 90
+        self.replay_status.configure(text="setting up the game...")
+        threading.Thread(target=self.replay_run, args=(path, speed), daemon=True).start()
+
+    def replay_run(self, path, speed):
+        say = lambda t: self.root.after(0, lambda: self.replay_status.configure(text=t))
+        try:
+            r = json.loads(path.read_text())            # read now: the trainer rewrites its best as it improves
+            now = roles()
+            free = [p for p in self.order if not (now.get(p) or "").startswith(("training", "research"))]
+            pid = self.replay_pid if self.replay_pid in free else (free[0] if free else None)
+            if pid is None:
+                return say("every window is training: none is free for a replay (the trainer must leave one)")
+
+            def agent(cmd, timeout=120):
+                out = send([f"agent {pid} {cmd}"], timeout=timeout)
+                if not out or not out[0].get("ok"):
+                    raise RuntimeError(f"{cmd.split()[0]}: {(out[0].get('error') if out else 'no answer from the game manager')}")
+                return out[0]
+            set_role(pid, "replay " + (r.get("title") or path.stem)[:60])
+            self.replay_pid = pid
+            agent("quit"); agent("lobby")
+            if agent(f"setup raw {r['raw']}").get("raw") != r["raw"]:
+                raise RuntimeError("the replay's game settings did not load")
+            agent(f"seed {r['seed']}"); agent("plan clear")
+            end = r["end"]["tick"]
+            plan = [f"at 1 speed {speed}"] + [f"at {s['tick']} {s['cmd']}" for s in r["steps"]]
+            plan += [f"at {end} snapshot", f"at {end + 1} speed 20"]
+            for k in range(0, len(plan), 200):
+                part = plan[k:k + 200]
+                for cmd, out in zip(part, send([f"agent {pid} {c}" for c in part], timeout=120) or []):
+                    if not out.get("ok"):
+                        raise RuntimeError(f"cannot plan {cmd!r}: {out.get('error')}")
+            agent("restart nowait", timeout=180)
+            self.root.after(0, self.replay_show, pid)
+            say(f"playing in game {pid} at speed {speed}; it should end with {r['end'].get('gold', 0):,} gold, "
+                f"{r['end'].get('people', 0)} people")
+        except Exception as err:
+            say(f"could not play: {err}")
+
+    def replay_show(self, pid):
+        if pid in self.order:
+            self.big = pid          # the replay large, the other cameras in the strip
+            self.layout()
+
+    def replay_stop(self):
+        pid = self.replay_pid
+        if pid is None:
+            return
+        send([f"agent {pid} quit"], timeout=30)
+        set_role(pid, None)
+        self.replay_status.configure(text="stopped")
+        if self.big == pid:
+            self.big = None
+            self.layout()
 
     # --- out of the way, still running and still drawing ---
     def apply_hide(self):
