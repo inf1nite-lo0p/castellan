@@ -486,9 +486,11 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
         }
         "speed" => {
             let l = layout()?;
-            let speed = req.int(0, "speed (20..=90)")?;
-            if !(20..=90).contains(&speed) {
-                return Err("speed must be 20..=90 (the game's own limits)".into());
+            let speed = req.int(0, "speed (20..=1000)")?;
+            // The game's +/- keys stop at 90; it runs above that too (more ticks per second),
+            // which is for training only: real games are played at 90 or less.
+            if !(20..=1000).contains(&speed) {
+                return Err("speed must be 20..=1000 (the game's own keys go 20..=90)".into());
             }
             offline(l)?;
             let now = gamethread::run(move || -> Result<i64, String> {
@@ -636,7 +638,7 @@ const HELP: &[&str] = &[
     "maps                          the maps in the game's maps folder",
     "setup                         the skirmish settings restart uses: map, players' lords and teams",
     "setup map NAME | lord PLAYER LORD | team PLAYER TEAM   change them (offline only)",
-    "speed N                       set the game speed, 20..=90 (offline only)",
+    "speed N                       set the game speed: 20..=90 like the game, up to 1000 for training (offline only)",
     "rations LEVEL                 set rations: 0 none, 1 half, 2 normal, 3 extra, 4 double (offline only)",
     "tax LEVEL                     set your tax: 0-2 bribes, 3 none, 4-11 taxes (offline only)",
     "text GROUP INDEX              a string from the game's text file",

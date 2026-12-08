@@ -44,7 +44,7 @@ shc state                       # your town: date, speed, tax, rations, people, 
 shc state 2                     # another player (players are numbered 1..=8)
 shc tax 4                       # 0-2 bribes, 3 none, 4-11 taxes
 shc rations 3                   # 0 none, 1 half, 2 normal, 3 extra, 4 double
-shc speed 90                    # 20..=90
+shc speed 90                    # 20..=90 like the game; up to 1000 for training (1000: 0.8 s a month)
 shc build 95 215 330            # place a building (type, map x, y); replies once it is placed, or why not
 shc buildings 1                 # building records: id, owner, kind, x, y
 shc check 54 230 345            # would the game allow a hovel there? if not, the game's own reason
