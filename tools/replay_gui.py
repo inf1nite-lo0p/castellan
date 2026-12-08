@@ -2,8 +2,9 @@
 
     pythonw tools\\replay_gui.py          (or double-click tools\\replay-gui.cmd)
 
-Pick a replay (a .json in the replays folder, written by `play_replay.py --export`), pick a game
-window (or open a new one), choose a speed and press Play. The game is set up with the replay's
+Pick a replay (a .json in the replays folder, written by `play_replay.py --export`), choose a
+speed and press Play. With no game window open it opens one itself (and starts the manager if it
+is not running); with several, it plays in the one picked in the list. The game is set up with the replay's
 settings and seed, the recorded commands run on their own ticks, and at the end the town is
 compared with the recorded one.
 
@@ -286,7 +287,7 @@ class Player:
             if pids:
                 self.game_list.selection_set(pids.index(sel) if sel in pids else 0)
         self.games = games
-        self.manager_info.config(text="" if games else "No game window: press New window.")
+        self.manager_info.config(text="" if games else "No game window: Play opens one.")
         if self.playing:
             if not any(g["pid"] == self.playing for g in games):
                 self.finish("The game window closed.")
@@ -322,26 +323,50 @@ class Player:
             self.finish("Stopped: the window was closed.")
         self.run(lambda: call(f"kill {pid}", timeout=60), lambda out, err: self.status.set(err or "Window closed."))
 
-    def start_manager(self):
+    @staticmethod
+    def launch_manager():
         subprocess.Popen(["cmd", "/c", "start", "shcman", "/min", str(REPO / "tools" / "shcman-loop.cmd")],
                          creationflags=0x08000000)
+
+    def start_manager(self):
+        self.launch_manager()
         self.manager_info.config(text="Starting the game manager…")
 
     # ---- playing ----
     def play(self):
-        pid, r = self.selected_pid(), self.replay
+        r = self.replay
         if r is None:
             return self.status.set("Pick a replay first.")
-        if pid is None:
-            return self.status.set("Pick a game window first, or press New window.")
+        chosen = self.selected_pid()
         speed = self.speed.get()
         end = r["end"]["tick"]
         self.play_btn.config(state="disabled")
-        self.status.set("Setting up the game…")
+        self.status.set("Setting up the game…" if chosen else "Opening a game window (about 20 seconds)…")
         self.live = []
 
         def start():
+            pid = chosen
+            if pid is None:
+                # No window: start the manager if it is down, and open one.
+                if not manager_up():
+                    self.launch_manager()
+                    t0 = time.time()
+                    while not manager_up():
+                        if time.time() - t0 > 60:
+                            raise ManagerDown("the game manager did not start")
+                        time.sleep(0.5)
+                games = call("games", timeout=10).get("games", [])
+                ready = [g["pid"] for g in games if g.get("running")]
+                if ready:
+                    pid = ready[0]
+                else:
+                    out = call("launch 1", timeout=180)
+                    if not out.get("ok") or not out.get("launched"):
+                        raise RuntimeError(out.get("error", "could not open a game window"))
+                    pid = out["launched"][0]["pid"]
+            self.root.after(0, self.status.set, "Setting up the game…")
             show_window(pid)
+
             def agent(cmd):
                 out = call(f"agent {pid} {cmd}")
                 if not out.get("ok"):
@@ -367,7 +392,7 @@ class Player:
                 self.play_btn.config(state="normal")
                 self.status.set(f"Could not start: {err}  (if the window is stuck, close it and open a new one)")
                 return
-            self.playing = pid
+            self.playing = out
             self.stop_btn.config(state="normal")
             self.status.set("Playing…")
         self.run(start, done)
