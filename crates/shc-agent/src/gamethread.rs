@@ -45,7 +45,14 @@ fn game_window() -> Result<win::HWND, String> {
 fn install() -> Result<win::HWND, String> {
     let current = HWND.load(Ordering::Acquire);
     if current != 0 {
-        return Ok(current as win::HWND);
+        // The game sets its window procedure again when it moves from the intro to the menu,
+        // which drops ours: hook it again if so.
+        let now = unsafe { win::GetWindowLongW(current as win::HWND, win::GWL_WNDPROC) };
+        if now == wndproc as win::WNDPROC as usize as isize {
+            return Ok(current as win::HWND);
+        }
+        HWND.store(0, Ordering::Release);
+        crate::log::line("the game replaced its window procedure: hooking it again");
     }
     let hwnd = game_window()?;
     let name = win::wide("shc-bridge.run");

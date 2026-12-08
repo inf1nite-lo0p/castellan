@@ -249,6 +249,27 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
                     .finish(),
             )
         }
+        "screen" => {
+            // screen: the screen shown; screen N: switch the front end to screen N (from the menus
+            // of an offline game only, never in a game).
+            let l = layout()?;
+            if !req.args.is_empty() {
+                let n = req.int(0, "screen")?;
+                if !(1..=0x3ea).contains(&n) {
+                    return Err("screen must be 1..=1002".into());
+                }
+                can_start(l)?;
+                if Ty::I32.read(l.game_mode) != Some(0) {
+                    return Err("only from the menus (use quit first)".into());
+                }
+                gamethread::run(move || unsafe {
+                    let set: unsafe extern "thiscall" fn(u32, i32, i32) = std::mem::transmute(l.fn_screen as usize);
+                    set(l.screens, n as i32, 0);
+                })?;
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            done(ok().int("screen", Ty::I32.read(l.screens + 0x18).unwrap_or(-1)).int("game_mode", Ty::I32.read(l.game_mode).unwrap_or(-1)).finish())
+        }
         "quit" => {
             // Back to the main menu, the way the game's own menu does it; offline only.
             let l = layout()?;
@@ -400,6 +421,56 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
                         Ok(())
                     })??;
                 }
+                "raw" => {
+                    // setup raw: the whole settings block as hex (a preset: save it from a game
+                    // set up in the game's own skirmish screen); setup raw HEX: load one.
+                    if let Some(hex) = req.args.get(1) {
+                        let bytes: Vec<u8> = (0..hex.len())
+                            .step_by(2)
+                            .map(|i| hex.get(i..i + 2).and_then(|b| u8::from_str_radix(b, 16).ok()))
+                            .collect::<Option<_>>()
+                            .ok_or("the preset is not hex")?;
+                        if bytes.len() != st.size as usize {
+                            return Err(format!("a preset is {} bytes, this is {}", st.size, bytes.len()));
+                        }
+                        gamethread::run(move || unsafe {
+                            for (i, b) in bytes.iter().enumerate() {
+                                ((set as usize + i) as *mut u8).write_volatile(*b);
+                            }
+                        })?;
+                    }
+                    let b = mem::read(set, st.size).ok_or("cannot read the settings")?;
+                    let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
+                    return done(ok().str("raw", &hex).finish());
+                }
+                "you" => {
+                    // Which player you are: a human (lord 0) with a start position.
+                    let player = req.int(1, "player")?;
+                    if !(1..=l.max_player as i64).contains(&player) {
+                        return Err(format!("player must be 1..={}", l.max_player));
+                    }
+                    let p = player as u32;
+                    let placed = (0..st.slots).any(|i| Ty::U8.read(set + st.slot + i) == Some(p as i64 - 1));
+                    if !placed || Ty::I32.read(set + st.lord + 4 * p) != Some(0) {
+                        return Err(format!("player {p} is not a human player with a start position"));
+                    }
+                    gamethread::run(move || unsafe { ((set + st.you) as usize as *mut i32).write_volatile(p as i32) })?;
+                }
+                "options" => {
+                    let mut v = [0i32; 3];
+                    for (i, x) in v.iter_mut().enumerate() {
+                        let n = req.int(i + 1, "option (three numbers, e.g. 3 1 4)")?;
+                        if !(0..=4).contains(&n) {
+                            return Err("each option must be 0..=4".into());
+                        }
+                        *x = n as i32;
+                    }
+                    gamethread::run(move || unsafe {
+                        for (i, x) in v.iter().enumerate() {
+                            ((set + st.options + 4 * i as u32) as usize as *mut i32).write_volatile(*x);
+                        }
+                    })?;
+                }
                 "lord" | "team" => {
                     let player = req.int(1, "player")?;
                     let (lo, hi) = (1, l.max_player as i64);
@@ -407,7 +478,10 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
                         return Err(format!("player must be {lo}..={hi}"));
                     }
                     let p = player as u32;
-                    let in_game = Ty::U8.read(set + st.team + p).ok_or("cannot read the settings")? != 255;
+                    // In the game: a team (255 is none) and a start position. A game started
+                    // without the skirmish screen can list players with a team but no position.
+                    let placed = (0..st.slots).any(|i| Ty::U8.read(set + st.slot + i) == Some(p as i64 - 1));
+                    let in_game = Ty::U8.read(set + st.team + p).ok_or("cannot read the settings")? != 255 && placed;
                     let me = local_player(l).unwrap_or(1);
                     let lord_at = set + st.lord + 4 * p;
                     if what == "lord" && req.args.get(2) == Some(&"remove") {
@@ -476,7 +550,7 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
                 }
                 _ => {
                     return Err(format!(
-                        "setup takes map NAME, lord PLAYER LORD, position PLAYER POS or team PLAYER TEAM, not {what:?}"
+                        "setup takes map NAME, you PLAYER, options A B C, lord PLAYER LORD, position PLAYER POS or team PLAYER TEAM, not {what:?}"
                     ))
                 }
             }
@@ -505,6 +579,8 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
             }
             done(
                 ok().str("map", &map)
+                    .int("you", Ty::I32.read(set + st.you).unwrap_or(-1))
+                    .raw("options", &array((0..3).map(|i| Ty::I32.read(set + st.options + 4 * i).unwrap_or(-1).to_string())))
                     .raw("players", &array(players))
                     .str("note", "restart starts a game with these")
                     .finish(),
@@ -846,11 +922,13 @@ const HELP: &[&str] = &[
     "afford TYPE                   ask the game whether you can pay for TYPE now",
     "types                         placeable building types and their sizes: [type, size]",
     "buildings [PLAYER]            list building records: id, owner, kind, x, y",
+    "screen [N]                    the front-end screen shown; N switches to it (menus of an offline game only)",
     "quit                          go to the main menu: from an offline game, or skip the intro",
     "restart [nowait]              start the settings' map (also from the main menu) and check that map loaded; waits for the starting goods unless nowait (offline only)",
     "maps                          the maps in the game's maps folder",
     "setup                         the skirmish settings restart uses: map, players' lords and teams",
-    "setup map NAME | lord PLAYER LORD|none|remove | position PLAYER POS | team PLAYER TEAM   change them (offline only)",
+    "setup raw [HEX]               the whole settings block: save it as a preset, or load one (offline only)",
+    "setup map NAME | you PLAYER | options A B C | lord PLAYER LORD|none|remove | position PLAYER POS | team PLAYER TEAM   change them (offline only)",
     "speed N                       set the game speed: 20..=90 like the game, up to 100000 for training (offline only)",
     "costs                         every building kind's cost: wood, stone, iron, pitch, gold",
     "prices                        market prices: buy and sell price for 5 units",

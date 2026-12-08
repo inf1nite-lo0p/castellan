@@ -60,8 +60,19 @@ pub struct Setup {
     pub slot: u32,
     pub slots: u32,
     pub slot_empty: u8,
+    /// `i32`: the player you are (1-based; 0 in a game that has not been through the skirmish
+    /// screen). `prepare_settings` copies it to the game's local player (0x1768E54 in 1.1).
+    pub you: u32,
+    /// Three `i32` game options the skirmish screen sets (3, 1, 4 by default). The third picks
+    /// the starting resources (rows of the tables at 0x5EBDB8 and 0x5EC5B0, levels 0..=4, read
+    /// at 0x42949A); the first two are not identified yet. 0 in a fresh game.
+    pub options: u32,
     /// `i32` per player: the AI lord, 0 for a human.
     pub lord: u32,
+    /// The whole block's size: what `prepare_settings` reads and the game saves at each start
+    /// (0x489EC0); also per-player values at +0xA8 and +0xCC and options at +0xF4..=+0x104
+    /// that are not identified yet (starting gold and the like).
+    pub size: u32,
     /// Lords are numbered 1..=lords.
     pub lords: u32,
     /// Lord `n`'s name is `text(lord_text.0, lord_text.1 + lord_text.2 * n)`.
@@ -422,7 +433,10 @@ const CRUSADER_11: Layout = Layout {
         slot: 0x6A,
         slots: 8,
         slot_empty: 0xF6,
+        you: 0x74,
+        options: 0x78,
         lord: 0x84,
+        size: 0x108,
         lords: 16,
         lord_text: (79, 230, 9),
     },
