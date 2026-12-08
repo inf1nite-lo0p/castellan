@@ -54,6 +54,10 @@ shc setup                       # the skirmish settings: map, each player's lord
 shc setup map Aw-Lub-1x1-By_Ahilles   # any map in the maps folder (shc maps lists them)
 shc setup lord 2 sultan         # player 2's AI lord, by name or number (Rat 1 ... Abbot 16)
 shc setup position 1 0          # where player 1 starts: one of the map's start positions 0..7 (swaps with whoever is there)
+shc market buy wood 3           # 3 batches at your marketplace (refused without one, like the game)
+shc market sell metal_armor     # goods by name or number
+shc sleep 3 on                  # every building of kind 3 (woodcutters) sleeps, like ZZZ; `sleep` lists
+shc delete 19                   # delete a building; the game's own delete check decides what may go
 shc command 38 0 2              # low-level: queue player command 38 with parameters, as the UI does (offline only)
 shc setup team 2 1              # teams: not supported yet (the game resets them when a skirmish starts)
 shc restart                     # start a game with those settings; replies once the starting goods are in

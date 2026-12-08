@@ -520,6 +520,149 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
                     .finish(),
             )
         }
+        "market" => {
+            // market buy|sell GOOD [BATCHES]: trade like the marketplace panel, one batch per
+            // click. Refused without a marketplace, as the game's UI would.
+            let l = layout()?;
+            let side = match req.str(0, "buy or sell")? {
+                "buy" => 0,
+                "sell" => 1,
+                other => return Err(format!("market takes buy or sell, not {other:?}")),
+            };
+            let good = good_arg(l, req.str(1, "good (name or number)")?)?;
+            let batches = if req.args.len() > 2 { req.int(2, "batches")? } else { 1 };
+            if !(1..=50).contains(&batches) {
+                return Err("batches must be 1..=50".into());
+            }
+            offline(l)?;
+            let (player, before) = gamethread::run(move || -> Result<(u32, (i64, i64)), String> {
+                offline(l)?;
+                let player = local_player(l)?;
+                if !records(l, Some(player)).iter().any(|r| r.kind == l.market_kind as i64) {
+                    return Err("you have no marketplace (build type 77)".into());
+                }
+                let before = stock(l, player, good.id);
+                for _ in 0..batches {
+                    queue(l, l.cmd_market, &[side, good.id as i32]);
+                }
+                Ok((player, before))
+            })??;
+            // The game trades on its next updates.
+            std::thread::sleep(Duration::from_millis(400));
+            let after = stock(l, player, good.id);
+            done(
+                ok().str("good", good.name)
+                    .int("batches", batches)
+                    .int("gold_change", after.0 - before.0)
+                    .int("goods_change", after.1 - before.1)
+                    .int("gold", after.0)
+                    .int(good.name, after.1)
+                    .finish(),
+            )
+        }
+        "sleep" => {
+            // sleep KIND on|off: every building of a kind sleeps or wakes together (the game's
+            // ZZZ button). Without on/off, say whether that kind is asleep; with no KIND, list.
+            let l = layout()?;
+            let player = local_player(l)?;
+            let flag = move |kind: u32| l.addr(player, l.sleep_flags + kind).and_then(|a| Ty::U8.read(a));
+            if req.args.is_empty() {
+                let asleep: Vec<String> =
+                    (0..l.sleep_kinds).filter(|&k| flag(k) == Some(1)).map(|k| k.to_string()).collect();
+                return done(ok().raw("asleep", &array(asleep)).finish());
+            }
+            let kind = req.int(0, "building kind (as `buildings` shows it)")?;
+            if !(0..l.sleep_kinds as i64).contains(&kind) {
+                return Err(format!("kind must be 0..{}", l.sleep_kinds));
+            }
+            let kind = kind as u32;
+            let want = match req.args.get(1).copied() {
+                None => return done(ok().int("kind", kind as i64).bool("asleep", flag(kind) == Some(1)).finish()),
+                Some("on") => 1,
+                Some("off") => 0,
+                Some(other) => return Err(format!("sleep takes on or off, not {other:?}")),
+            };
+            offline(l)?;
+            gamethread::run(move || -> Result<(), String> {
+                offline(l)?;
+                if flag(kind) != Some(want) {
+                    queue(l, l.cmd_sleep, &[kind as i32]);
+                }
+                Ok(())
+            })??;
+            let end = Instant::now() + Duration::from_secs(3);
+            while flag(kind) != Some(want) && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let now = flag(kind) == Some(1);
+            if now != (want == 1) {
+                return Err("the game did not change it within 3 s (is the game paused?)".into());
+            }
+            done(ok().int("kind", kind as i64).bool("asleep", now).finish())
+        }
+        "delete" => {
+            // delete ID: remove one of your buildings, as the delete tool does (half its cost
+            // comes back).
+            let l = layout()?;
+            let id = req.int(0, "building id (from `buildings`)")?;
+            let last = Ty::I32.read(l.buildings).unwrap_or(0) as i64;
+            if !(1..=last).contains(&id) {
+                return Err(format!("no building {id}"));
+            }
+            let id = id as u32;
+            let rec = l.buildings + id * l.building_stride;
+            offline(l)?;
+            let stamp = gamethread::run(move || -> Result<i64, String> {
+                offline(l)?;
+                let player = local_player(l)?;
+                if Ty::I16.read(rec + l.building.owner) != Some(player as i64) {
+                    return Err(format!("building {id} is not yours"));
+                }
+                let stamp = Ty::I32.read(rec + l.building.stamp).ok_or("cannot read the building")?;
+                // Ask the delete tool's own check, at the building's tile: some buildings (the
+                // keep and its parts) cannot be deleted, and the command does not check.
+                let x = Ty::I16.read(rec + l.building.x).unwrap_or(-1) as i32;
+                let y = Ty::I16.read(rec + l.building.y).unwrap_or(-1) as i32;
+                let read = |a: u32| Ty::I32.read(a).unwrap_or(-1);
+                let blocked = l.map + l.placement_blocked;
+                let (refused, reason, target) = unsafe {
+                    let hover = l.hover_building as usize as *mut i32;
+                    let was = hover.read_volatile();
+                    hover.write_volatile(id as i32);
+                    ((blocked + 4) as usize as *mut i32).write_volatile(0);
+                    ((l.map + l.delete_target) as usize as *mut i32).write_volatile(0);
+                    let check: unsafe extern "thiscall" fn(u32, i32, i32, i32) =
+                        std::mem::transmute(l.fn_check_delete as usize);
+                    check(l.map, player as i32, x, y);
+                    hover.write_volatile(was);
+                    (read(blocked), read(blocked + 4), read(l.map + l.delete_target))
+                };
+                if refused != 0 {
+                    let text = match u32::try_from(reason) {
+                        Ok(r) if r == l.placement_reason_alt => unsafe { game_text(l, l.placement_text_alt.0, l.placement_text_alt.1) },
+                        Ok(r) if r > 0 && r < 1000 => unsafe { game_text(l, l.placement_text, r) },
+                        _ => None,
+                    };
+                    return Err(format!(
+                        "the game will not delete building {id}: {}",
+                        text.unwrap_or_else(|| "the delete tool refuses it (no message)".into())
+                    ));
+                }
+                if target != id as i64 {
+                    return Err(format!("the delete tool would not pick building {id} (it picks {target})"));
+                }
+                queue(l, l.cmd_delete, &[id as i32, l.delete_param as i32, stamp as i32]);
+                Ok(stamp)
+            })??;
+            let end = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(50));
+                if Ty::I32.read(rec + l.building.stamp) != Some(stamp) || !records(l, None).iter().any(|r| r.id == id) {
+                    return done(ok().int("id", id as i64).bool("deleted", true).finish());
+                }
+            }
+            done(ok().int("id", id as i64).bool("deleted", false).str("note", "queued, but still there after 3 s (is the game paused?)").finish())
+        }
         "command" => {
             // Low-level: queue player command ID with up to six parameters, exactly as the UI
             // does. For finding out what commands do; offline games only, like every write.
@@ -707,6 +850,9 @@ const HELP: &[&str] = &[
     "setup                         the skirmish settings restart uses: map, players' lords and teams",
     "setup map NAME | lord PLAYER LORD | position PLAYER POS | team PLAYER TEAM   change them (offline only)",
     "speed N                       set the game speed: 20..=90 like the game, up to 1000 for training (offline only)",
+    "market buy|sell GOOD [N]      trade N batches at your marketplace (offline only)",
+    "sleep [KIND [on|off]]         put every building of a kind to sleep or wake it, like ZZZ (offline only)",
+    "delete ID                     delete one of your buildings; half its cost comes back (offline only)",
     "rations LEVEL                 set rations: 0 none, 1 half, 2 normal, 3 extra, 4 double (offline only)",
     "tax LEVEL                     set your tax: 0-2 bribes, 3 none, 4-11 taxes (offline only)",
     "text GROUP INDEX              a string from the game's text file",
@@ -839,6 +985,35 @@ struct Record {
     kind: i64,
     x: i64,
     y: i64,
+}
+
+/// Queue player command `id` with `params` (the rest zero), as the UI does. Game thread only.
+fn queue(l: &Layout, id: u32, params: &[i32]) {
+    unsafe {
+        let p = l.command_params as usize as *mut i32;
+        for i in 0..6 {
+            p.add(i).write_volatile(params.get(i).copied().unwrap_or(0));
+        }
+        let queue: unsafe extern "thiscall" fn(u32, i32) = std::mem::transmute(l.fn_queue_command as usize);
+        queue(l.command_queue, id as i32);
+    }
+}
+
+/// A player's real gold and stock of `good`.
+fn stock(l: &Layout, player: u32, good: u32) -> (i64, i64) {
+    let read = |g: u32| l.addr(player, l.goods_stock + 4 * g).and_then(|a| Ty::I32.read(a)).unwrap_or(-1);
+    (read(l.good_gold), read(good))
+}
+
+/// A good by name (`wood`, `metal_armor`) or number.
+fn good_arg(l: &'static Layout, arg: &str) -> Result<&'static shc_core::addresses::Good, String> {
+    l.goods
+        .iter()
+        .find(|g| g.name.eq_ignore_ascii_case(arg) || shc_core::protocol::parse_int(arg) == Some(g.id as i64))
+        .ok_or_else(|| {
+            let names: Vec<&str> = l.goods.iter().map(|g| g.name).collect();
+            format!("no good {arg:?}; goods: {}", names.join(", "))
+        })
 }
 
 /// The building records in use, optionally only one player's.

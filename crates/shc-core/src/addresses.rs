@@ -35,6 +35,10 @@ pub struct BuildingRecord {
     /// Origin tile.
     pub x: u32,
     pub y: u32,
+    /// `i32` stamp the game gives each record; commands about a building carry it and the
+    /// game ignores them if the record no longer has it (so a stale command cannot hit a
+    /// building built later in the same slot).
+    pub stamp: u32,
 }
 
 /// The skirmish settings block's fields: offsets in `settings`, as `prepare_settings` copies
@@ -117,6 +121,27 @@ pub struct Layout {
     pub command_params: u32,
     /// Command ids (index into the handler table at 0x663434).
     pub cmd_build: u32,
+    /// Market: params [0 buy | 1 sell, good]; one batch per command. The command does not
+    /// check for a marketplace (the UI does), so the bridge checks for `market_kind`.
+    pub cmd_market: u32,
+    pub market_kind: u32,
+    /// Delete a building: params [record, `delete_param`, stamp]; the UI always sends 50
+    /// (half the cost comes back).
+    pub cmd_delete: u32,
+    pub delete_param: u32,
+    /// The delete tool's check: `void __thiscall check_delete(map, player, x, y)`, run on the
+    /// building under the cursor (`hover_building`). Like the placement check it writes
+    /// `map + placement_blocked` (non-zero: refused, reason in the next word), and the building
+    /// it would delete at `map + delete_target`. The bridge points `hover_building` at the
+    /// building, runs the check, and puts it back: the game's own rules, no list of ours.
+    pub fn_check_delete: u32,
+    pub hover_building: u32,
+    pub delete_target: u32,
+    /// Sleep / wake every building of a kind: params [kind]. It flips the player's flag for
+    /// that kind: `u8` at block + `sleep_flags` + kind, 1 = asleep; kinds below `sleep_kinds`.
+    pub cmd_sleep: u32,
+    pub sleep_flags: u32,
+    pub sleep_kinds: u32,
     /// The command handler table: `void handler(void)` per command id, `command_count` of them.
     pub command_handlers: u32,
     pub command_count: u32,
@@ -266,10 +291,20 @@ const CRUSADER_11: Layout = Layout {
         Good { name: "pitch", id: 7 },
         Good { name: "wheat", id: 9 },
         Good { name: "bread", id: 10 },
+        Good { name: "cheese", id: 11 },
+        Good { name: "meat", id: 12 },
         Good { name: "apples", id: 13 },
         Good { name: "ale", id: 14 },
         Good { name: "gold", id: 15 },
         Good { name: "flour", id: 16 },
+        Good { name: "bows", id: 17 },
+        Good { name: "crossbows", id: 18 },
+        Good { name: "spears", id: 19 },
+        Good { name: "pikes", id: 20 },
+        Good { name: "maces", id: 21 },
+        Good { name: "swords", id: 22 },
+        Good { name: "leather_armor", id: 23 },
+        Good { name: "metal_armor", id: 24 },
     ],
     goods_stock: 0xE00,
     goods_pending: 0xD9C,
@@ -304,6 +339,16 @@ const CRUSADER_11: Layout = Layout {
     fn_queue_command: 0x0048_00F0,
     command_params: 0x016D_9FB8,
     cmd_build: 0x1C,
+    cmd_market: 38,   // handler 0x483100 -> 0x4658C0(player, buy/sell, good)
+    market_kind: 26,  // built from build type 77
+    cmd_delete: 29,   // handler 0x482A10; checks record + 0xEC against the stamp
+    delete_param: 50,
+    fn_check_delete: 0x004F_9AC0, // called by the delete tool at 0x43F3B9
+    hover_building: 0x009A_9C34,
+    delete_target: 0x0055_4954,
+    cmd_sleep: 43,    // handler 0x4837D0 -> 0x465BD0 flips 0xD62AC4 + player * stride + kind
+    sleep_flags: 0x2AC4,
+    sleep_kinds: 0x5B,
     command_handlers: 0x0066_3434,
     command_count: 119,
     command_mode: 0x016B_4D10,
@@ -322,6 +367,7 @@ const CRUSADER_11: Layout = Layout {
         owner: 0xEA,
         x: 0x102,
         y: 0x104,
+        stamp: 0xEC,
     },
     unsupported_build_types: &[(0x65, 0x65), (0x8C, 0x93)],
     text: 0x00CC_27E0,
