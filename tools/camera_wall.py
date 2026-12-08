@@ -20,6 +20,12 @@ it again to go back, Esc for the full grid); drag a camera onto another to swap 
 wheel changes the number of cameras per row in the grid, or the large camera's size; drag the bar
 between the large camera and the strip to resize; resize the window and everything scales.
 
+The middle mouse button moves a game's map: drag on a camera to pan it, double-click to go back to
+the keep. "No edge scrolling in the games" (on by default) stops the games' maps from sliding away
+because the mouse is outside their window; closing the wall turns edge scrolling back on. Both act
+on the game's view only, which is not part of the game (measured: the same game with the view left
+alone and with it moved ends identically). Everything else on the wall stays watch-only.
+
 Layouts (the "Show" buttons): All, or 1, 2, 3, 4 or 6 cameras per page. With pages, the slider and
 the left/right arrow keys move through them (1 per page is a gallery), and "Auto-cycle" turns the
 page every few seconds by itself (zoomed: it steps the large camera through the games).
@@ -137,6 +143,16 @@ def send(cmds, timeout=8):
 END = 24_000            # the benchmark game's length, for the progress figure
 TAX = ["bribe 3", "bribe 2", "bribe 1", "none", "1", "2", "3", "4", "5", "6", "7", "8"]
 RATIONS = ["none", "half", "normal", "extra", "double"]
+# The game's map view (atlas/mechanics/view.md in the trainer's folder; Stronghold Crusader 1.1):
+# x and y in pixels, two fine offsets that must follow them, the limits, and the two bytes that
+# decide whether a cursor at the window's edge scrolls the map. Moving the view does not change the
+# game: three identical games with the view left alone, edge scrolling off, and the view moved 46
+# times ended in the same state, units and building stamps.
+VIEW_X, VIEW_Y, FINE_X, FINE_Y = 0x9A9C90, 0x9A9C94, 0x9A9C98, 0x9A9C9C
+VIEW_MIN, VIEW_MAX = (32, 16), (5344, 2536)
+VIEW_HOME = (704, 2232)                 # where a game starts: centred on the keep (Aw-Lub, player 1)
+EDGE_AT, EDGE_ON, EDGE_OFF = 0x467BE8, (0x7F, 0x06), (0xEB, 0x38)
+
 GROUPS = [("training", "#7ee08a"), ("research", "#ffc861"), ("", FG)]    # role prefix, colour; in this order on the wall
 
 
@@ -181,6 +197,13 @@ class Wall:
         self.slider.pack(side="left", padx=(12, 4))
         self.page_text = tk.Label(bar, text="", bg=BG, fg=DIM, font=("Segoe UI", 10), width=12, anchor="w")
         self.page_text.pack(side="left")
+        self.edge_off = tk.BooleanVar(value=True)
+        tk.Checkbutton(bar, text="No edge scrolling in the games", variable=self.edge_off, command=self.edge_changed,
+                       bg=BG, fg=FG, selectcolor=BG, activebackground=BG, activeforeground=FG,
+                       font=("Segoe UI", 10)).pack(side="left", padx=(14, 4))
+        self.edge_done = {}     # pid -> the setting last written to that game
+        self.pan = None         # a middle-button drag: (pid, start x, start y, view x, view y, scale)
+        self.pan_want = {}      # pid -> (x, y): the view to write, newest only
         self.cycle = tk.BooleanVar(value=False)
         tk.Checkbutton(bar, text="Auto-cycle", variable=self.cycle, bg=BG, fg=FG, selectcolor=BG, activebackground=BG,
                        activeforeground=FG, font=("Segoe UI", 10)).pack(side="left", padx=4)
@@ -189,8 +212,8 @@ class Wall:
         self.every.pack(side="left")
         tk.Label(bar, text="s", bg=BG, fg=DIM, font=("Segoe UI", 10)).pack(side="left")
         tk.Label(self.root, bg=BG, fg=DIM, font=("Segoe UI", 9), anchor="w",
-                 text="  click a camera: zoom    drag onto another: swap    wheel: cameras per row / zoom size    "
-                      "\u2190 \u2192: pages    Esc: back to the grid    (watch only: nothing here reaches the games)"
+                 text="  click a camera: zoom    drag onto another: swap    middle-button drag: move that game's map (double: back to the keep)    wheel: size / pages    "
+                      "\u2190 \u2192: pages    Esc: grid"
                  ).pack(fill="x", side="bottom")
         self.home = {}          # hwnd -> (x, y) where a hidden window was
         self.canvas = tk.Canvas(self.root, bg=BG, highlightthickness=0)
@@ -218,6 +241,11 @@ class Wall:
         self.canvas.bind("<ButtonRelease-1>", self.release)
         self.canvas.bind("<MouseWheel>", self.wheel)
         self.root.bind("<Escape>", self.escape)
+        self.canvas.bind("<ButtonPress-2>", self.pan_press)
+        self.canvas.bind("<B2-Motion>", self.pan_move)
+        self.canvas.bind("<ButtonRelease-2>", lambda e: setattr(self, "pan", None))
+        self.canvas.bind("<Double-Button-2>", self.pan_home)
+        threading.Thread(target=self.view_writer, daemon=True).start()
         self.root.bind("<Left>", lambda e: self.set_page(self.page.get() - 1))
         self.root.bind("<Right>", lambda e: self.set_page(self.page.get() + 1))
         self.font = tkfont.Font(family="Segoe UI", size=10)
@@ -348,13 +376,14 @@ class Wall:
         off.dwFlags, off.fVisible = 0x8, False
         for pid in set(self.thumbs) - {b[0] for b in boxes}:
             dwm.DwmUpdateThumbnailProperties(self.thumbs[pid][1], ctypes.byref(off))
-        self.widths = {}
+        self.widths, self.src = {}, {}
         for pid, x0, y0, cw, ch in boxes:
             hwnd, t = self.thumbs[pid]
             ch -= STRIP
             src = SIZE()
             dwm.DwmQueryThumbnailSourceSize(t, ctypes.byref(src))
             sw, sh = max(src.cx, 1), max(src.cy, 1)
+            self.src[pid] = (sw, sh)
             k = max(min(cw / sw, ch / sh), 0.01)
             w, h = int(sw * k), int(sh * k)
             px, py = int(x0 + (cw - w) / 2), int(y0 + STRIP + (ch - h) / 2)
@@ -441,6 +470,62 @@ class Wall:
         else:                                       # a click: this camera large, or back to where it was
             self.big = None if self.big == pid else pid
         self.layout()
+
+    # --- the map view of a game: the middle button drags it (the view is not part of the game) ---
+    def pan_press(self, e):
+        pid = self.cell_at(e.x, e.y)
+        if pid is None:
+            return
+        r = send([f"agent {pid} peek i32 {VIEW_X} {VIEW_Y}"], timeout=2)
+        if not r or not r[0].get("ok") or None in r[0].get("values", [None]):
+            return
+        vx, vy = r[0]["values"]
+        w = self.cells[pid][2]
+        self.pan = (pid, e.x, e.y, vx, vy, self.src.get(pid, (1024, 768))[0] / max(1, w))
+        self.canvas.configure(cursor="fleur")
+
+    def pan_move(self, e):
+        if not self.pan:
+            return
+        pid, x0, y0, vx, vy, k = self.pan
+        x = max(VIEW_MIN[0], min(VIEW_MAX[0], int(vx - (e.x - x0) * k)))
+        y = max(VIEW_MIN[1], min(VIEW_MAX[1], int(vy - (e.y - y0) * k)))
+        self.pan_want[pid] = (x, y)
+
+    def pan_home(self, e):
+        pid = self.cell_at(e.x, e.y)
+        if pid is not None:
+            self.pan_want[pid] = VIEW_HOME
+
+    def view_writer(self):
+        """Writes the newest wanted view of each game, and each game's edge-scrolling setting."""
+        while True:
+            try:
+                for pid in list(self.pan_want):
+                    x, y = self.pan_want.pop(pid)
+                    send([f"agent {pid} poke i32 {VIEW_X} {x}", f"agent {pid} poke i32 {VIEW_Y} {y}",
+                          f"agent {pid} poke i32 {FINE_X} {150 + (x & 31)}", f"agent {pid} poke i32 {FINE_Y} {16 + (y & 15)}"],
+                         timeout=3)
+                want = EDGE_OFF if self.edge_off.get() else EDGE_ON
+                for pid in list(self.thumbs):
+                    if self.edge_done.get(pid) != want:
+                        r = send([f"agent {pid} peek u8 {EDGE_AT} {EDGE_AT + 1}"], timeout=3)
+                        now = tuple(r[0].get("values") or ()) if r and r[0].get("ok") else None
+                        if now == want:
+                            self.edge_done[pid] = want
+                        elif now in (EDGE_ON, EDGE_OFF):        # only ever swap the two known byte pairs
+                            send([f"agent {pid} poke u8 {EDGE_AT} {want[0]}", f"agent {pid} poke u8 {EDGE_AT + 1} {want[1]}"],
+                                 timeout=3)
+                            if want == EDGE_OFF:        # it has drifted to a corner by now: back to the keep
+                                self.pan_want.setdefault(pid, VIEW_HOME)
+                for pid in [p for p in self.edge_done if p not in self.thumbs]:
+                    del self.edge_done[pid]
+            except Exception:
+                pass
+            time.sleep(0.05 if self.pan else 0.5)
+
+    def edge_changed(self):
+        self.edge_done = {}
 
     def wheel(self, e):
         """Grid: more or fewer cameras per row. Pages: the next or previous page. Zoomed: the large camera's size."""
@@ -546,6 +631,9 @@ class Wall:
                 self.canvas.itemconfigure(f"u{pid}", text=self.fit(pid, 1))
 
     def close(self):
+        if self.edge_off.get():             # leave the games as they were found: edge scrolling back on
+            for pid in list(self.thumbs):
+                send([f"agent {pid} poke u8 {EDGE_AT} {EDGE_ON[0]}", f"agent {pid} poke u8 {EDGE_AT + 1} {EDGE_ON[1]}"], timeout=2)
         for hwnd in list(self.home):
             self.bring_back(hwnd)
         for _, t in self.thumbs.values():
