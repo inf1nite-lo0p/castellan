@@ -5,6 +5,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::windows::io::FromRawHandle;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr::null_mut;
+use std::time::{Duration, Instant};
 
 use shc_core::addresses::Layout;
 use shc_core::json::{array, string};
@@ -144,6 +145,14 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
                     None => o.raw(f.name, "null"),
                 };
             }
+            // The real gold (what building spends); `gold_shown` is the panel's, which lags.
+            let gold = l
+                .addr(player, l.goods_stock + 4 * l.good_gold)
+                .expect("player checked above");
+            o = match Ty::I32.read(gold) {
+                Some(v) => o.int("gold", v),
+                None => o.raw("gold", "null"),
+            };
             let goods = |base: u32| {
                 let mut g = shc_core::json::Obj::new();
                 for good in l.goods {
@@ -154,7 +163,7 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
             };
             o = o
                 .raw("stock", &goods(l.goods_stock))
-                .raw("undelivered", &goods(l.goods_undelivered));
+                .raw("pending", &goods(l.goods_pending));
             done(o.finish())
         }
         "tax" => {
@@ -191,62 +200,72 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
             if !(0..=400).contains(&x) || !(0..=400).contains(&y) {
                 return Err("x and y must be map tiles, 0..=400".into());
             }
-            // Walls, gates and a few others use extra menu state; refuse them until mapped.
-            if ty == 0x65 || (0x8C..=0x93).contains(&ty) {
+            if l.unsupported_build_types
+                .iter()
+                .any(|&(a, b)| (a as i64..=b as i64).contains(&ty))
+            {
                 return Err(format!(
                     "building type {ty} needs extra parameters that are not mapped yet"
                 ));
             }
+            let (ty, x, y) = (ty as i32, x as i32, y as i32);
             offline(l)?;
-            let size = gamethread::run(move || -> Result<i64, String> {
+            let (player, size, before) = gamethread::run(move || -> Result<(u32, i32, Vec<Record>), String> {
                 offline(l)?;
+                let player = local_player(l)?;
                 unsafe {
-                    let size_of: unsafe extern "thiscall" fn(u32, i32) -> i32 =
-                        std::mem::transmute(l.fn_building_size as usize);
-                    let size = size_of(l.map, ty as i32);
-                    if size < 0 {
-                        return Err(format!("building type {ty} cannot be placed"));
-                    }
-                    // Ask the game's own rules first, so a refusal comes back with its reason
-                    // instead of a command that silently does nothing.
-                    let player = local_player(l)? as i32;
-                    let check: unsafe extern "thiscall" fn(u32, i32, i32, i32, i32, i32) =
-                        std::mem::transmute(l.fn_check_placement as usize);
-                    check(l.map, player, x as i32, y as i32, ty as i32, size);
-                    let blocked = Ty::I32.read(l.map + l.placement_blocked).unwrap_or(1);
-                    if blocked != 0 {
-                        let reason = Ty::I32.read(l.map + l.placement_blocked + 4).unwrap_or(-1);
-                        return Err(format!(
-                            "the game refuses {ty} at {x},{y} (blocked {blocked}, reason {reason})"
-                        ));
-                    }
+                    let size = match placement(l, player as i32, ty, x, y)? {
+                        Placement::Allowed(size) => size,
+                        Placement::Refused { reason, text } => {
+                            return Err(format!("the game refuses {ty} at {x},{y}: {text} (reason {reason})"))
+                        }
+                    };
                     let afford: unsafe extern "thiscall" fn(u32, i32, i32, i32) -> i32 =
                         std::mem::transmute(l.fn_can_afford as usize);
-                    if afford(l.costs, ty as i32, player, 0) == 0 {
-                        return Err(format!("cannot afford building type {ty}"));
+                    if afford(l.costs, ty, player as i32, 0) == 0 {
+                        return Err(format!(
+                            "cannot afford building type {ty} (goods must be in your stores)"
+                        ));
                     }
+                    let before = records(l, Some(player));
                     let p = l.command_params as usize as *mut i32;
                     let param = |i: usize, v: i32| p.add(i).write_volatile(v);
                     let read = |a: u32| (a as usize as *const i32).read_volatile();
-                    param(0, x as i32);
-                    param(1, y as i32);
-                    param(2, ty as i32);
+                    param(0, x);
+                    param(1, y);
+                    param(2, ty);
                     param(3, size);
                     param(4, read(l.ui_build_param5));
                     param(5, read(l.ui_build_param6));
                     let queue: unsafe extern "thiscall" fn(u32, i32) = std::mem::transmute(l.fn_queue_command as usize);
                     queue(l.command_queue, l.cmd_build as i32);
-                    Ok(size as i64)
+                    Ok((player, size, before))
                 }
             })??;
-            // The game runs the command on its next update and applies its own rules (cost,
-            // territory, free ground); check `buildings` to see whether it was placed.
+            // The game runs the command on its next update; wait for the new record to appear.
+            let reply = ok()
+                .int("type", ty as i64)
+                .int("x", x as i64)
+                .int("y", y as i64)
+                .int("size", size as i64);
+            let end = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(50));
+                if let Some(r) = records(l, Some(player)).into_iter().find(|r| !before.contains(r)) {
+                    return done(
+                        reply
+                            .bool("placed", true)
+                            .int("id", r.id as i64)
+                            .int("kind", r.kind)
+                            .finish(),
+                    );
+                }
+            }
+            // A paused game places it when it resumes.
             done(
-                ok().bool("queued", true)
-                    .int("type", ty)
-                    .int("x", x)
-                    .int("y", y)
-                    .int("size", size)
+                reply
+                    .bool("placed", false)
+                    .str("note", "queued, but not placed within 3 s (is the game paused?)")
                     .finish(),
             )
         }
@@ -255,31 +274,28 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
             let ty = req.int(0, "building type")? as i32;
             let x = req.int(1, "x")? as i32;
             let y = req.int(2, "y")? as i32;
-            let (size, flags) = gamethread::run(move || -> Result<(i32, Vec<i64>), String> {
+            let verdict = gamethread::run(move || -> Result<Placement, String> {
                 let player = local_player(l)? as i32;
-                unsafe {
-                    let size_of: unsafe extern "thiscall" fn(u32, i32) -> i32 =
-                        std::mem::transmute(l.fn_building_size as usize);
-                    let size = size_of(l.map, ty);
-                    if size < 0 {
-                        return Err(format!("building type {ty} cannot be placed"));
-                    }
-                    let check: unsafe extern "thiscall" fn(u32, i32, i32, i32, i32, i32) =
-                        std::mem::transmute(l.fn_check_placement as usize);
-                    check(l.map, player, x, y, ty, size);
-                    let flags = (0..6)
-                        .map(|i| Ty::I32.read(l.map + l.placement_blocked + 4 * i).unwrap_or(-1))
-                        .collect();
-                    Ok((size, flags))
-                }
+                unsafe { placement(l, player, ty, x, y) }
             })??;
-            let blocked = flags[0] != 0;
-            done(
-                ok().bool("can_build", !blocked)
-                    .int("size", size as i64)
-                    .raw("flags", &array(flags.iter().map(|v| v.to_string())))
+            done(match verdict {
+                Placement::Allowed(size) => ok().bool("can_build", true).int("size", size as i64).finish(),
+                Placement::Refused { reason, text } => ok()
+                    .bool("can_build", false)
+                    .int("reason", reason)
+                    .str("why", &text)
                     .finish(),
-            )
+            })
+        }
+        "text" => {
+            let l = layout()?;
+            let group = req.int(0, "group")?;
+            let index = req.int(1, "index")?;
+            if !(0..l.text_groups as i64).contains(&group) || !(0..=999).contains(&index) {
+                return Err(format!("group must be 0..{} and index 0..=999", l.text_groups));
+            }
+            let text = gamethread::run(move || unsafe { game_text(l, group as u32, index as u32) })?;
+            done(ok().str("text", &text.ok_or("no such text")?).finish())
         }
         "afford" => {
             let l = layout()?;
@@ -316,22 +332,15 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
                 Some(_) => Some(req.int(0, "player")?),
                 None => None,
             };
-            let last = Ty::I32.read(l.buildings).ok_or("cannot read the building table")?;
-            let mut rows = Vec::new();
-            for i in 1..=last.clamp(0, 10_000) as u32 {
-                let rec = l.buildings + i * l.building_stride;
-                let word = |off: u32| Ty::I16.read(rec + off).unwrap_or(-1);
-                let owner = word(0xEA);
-                if want.is_some_and(|w| w != owner) {
-                    continue;
-                }
-                rows.push(format!(
-                    "{{\"id\":{i},\"owner\":{owner},\"kind\":{},\"x\":{},\"y\":{}}}",
-                    word(0xE6),
-                    word(0x102),
-                    word(0x104)
-                ));
-            }
+            let rows: Vec<String> = records(l, want.map(|w| w as u32))
+                .iter()
+                .map(|r| {
+                    format!(
+                        "{{\"id\":{},\"owner\":{},\"kind\":{},\"x\":{},\"y\":{}}}",
+                        r.id, r.owner, r.kind, r.x, r.y
+                    )
+                })
+                .collect();
             done(
                 ok().int("count", rows.len() as i64)
                     .raw("buildings", &array(rows))
@@ -353,7 +362,14 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
             })??;
             let name = mem::read(l.map_name, 80).unwrap_or_default();
             let name = String::from_utf8_lossy(name.split(|&b| b == 0).next().unwrap_or(&[])).to_string();
-            done(ok().str("map", &name).finish())
+            // Starting goods count in over several seconds (gold in steps up to 8 s apart): reply
+            // once the map is loaded, no gold is pending and the other pending goods stand still.
+            let (settled, gold) = settle(l);
+            let o = ok().str("map", &name).bool("settled", settled);
+            done(match gold {
+                Some(g) => o.int("gold", g).finish(),
+                None => o.finish(),
+            })
         }
         "speed" => {
             let l = layout()?;
@@ -468,15 +484,16 @@ const HELP: &[&str] = &[
     "ping",
     "info                          build, sections, log path",
     "state [PLAYER]                a player's tax, people, popularity, gold, goods (default: you)",
-    "build TYPE X Y                place a building through the game's own build command (offline only)",
-    "check TYPE X Y                ask the game whether TYPE can be placed at X Y (its own rules)",
+    "build TYPE X Y                place a building through the game's own build command; waits until placed (offline only)",
+    "check TYPE X Y                ask the game whether TYPE can be placed at X Y, and why not",
     "afford TYPE                   ask the game whether you can pay for TYPE now",
     "types                         placeable building types and their sizes: [type, size]",
     "buildings [PLAYER]            list building records: id, owner, kind, x, y",
-    "restart                       start the current map again with the same settings (offline only)",
+    "restart                       start the current map again with the same settings; waits for gold to settle (offline only)",
     "speed N                       set the game speed, 20..=90 (offline only)",
     "rations LEVEL                 set rations: 0 none, 1 half, 2 normal, 3 extra, 4 double (offline only)",
     "tax LEVEL                     set your tax: 0-2 bribes, 3 none, 4-11 taxes (offline only)",
+    "text GROUP INDEX              a string from the game's text file",
     "read ADDR LEN                 raw bytes as hex",
     "peek TYPE ADDR...             values (TYPE: i32 i16 u16 u8)",
     "scan NAME TYPE VALUE [static|all]   start a value search",
@@ -529,4 +546,129 @@ fn offline(l: &Layout) -> Result<(), String> {
             "refused: game mode {mode} is not a confirmed offline mode (commands never run in multiplayer)"
         ))
     }
+}
+
+/// What the game's placement rules say about one spot.
+enum Placement {
+    Allowed(i32),
+    Refused { reason: i64, text: String },
+}
+
+/// Ask the game's own placement check about `ty` at `x`,`y`, the way the build menu does.
+///
+/// # Safety
+/// Game thread only.
+unsafe fn placement(l: &Layout, player: i32, ty: i32, x: i32, y: i32) -> Result<Placement, String> {
+    let size_of: unsafe extern "thiscall" fn(u32, i32) -> i32 = std::mem::transmute(l.fn_building_size as usize);
+    let size = size_of(l.map, ty);
+    if size < 0 {
+        return Err(format!("building type {ty} cannot be placed"));
+    }
+    let check: unsafe extern "thiscall" fn(u32, i32, i32, i32, i32, i32) =
+        std::mem::transmute(l.fn_check_placement as usize);
+    // The check writes a reason only when it has a message; clear it first, as the build menu
+    // does (0x43CF2F), so a refusal without one does not show the last one.
+    ((l.map + l.placement_blocked + 4) as usize as *mut i32).write_volatile(0);
+    check(l.map, player, x, y, ty, size);
+    let blocked = Ty::I32.read(l.map + l.placement_blocked).unwrap_or(1);
+    if blocked == 0 {
+        return Ok(Placement::Allowed(size));
+    }
+    let reason = Ty::I32.read(l.map + l.placement_blocked + 4).unwrap_or(-1);
+    let text = match u32::try_from(reason) {
+        Ok(r) if r == l.placement_reason_alt => game_text(l, l.placement_text_alt.0, l.placement_text_alt.1),
+        Ok(r) if r < 1000 => game_text(l, l.placement_text, r),
+        _ => None,
+    };
+    let text = match text {
+        Some(t) if reason != 0 => t,
+        // The game shows only a red footprint: ground taken (buildings, people, rock) or unusable.
+        _ => "the ground is taken or unsuitable here (the game gives no message)".into(),
+    };
+    Ok(Placement::Refused { reason, text })
+}
+
+/// A string from the game's text file, as the game itself looks it up.
+///
+/// # Safety
+/// Game thread only; `group` and `index` must be in the ranges the game uses.
+unsafe fn game_text(l: &Layout, group: u32, index: u32) -> Option<String> {
+    let text: unsafe extern "thiscall" fn(u32, i32, i32) -> u32 = std::mem::transmute(l.fn_text as usize);
+    let mut at = text(l.text, group as i32, index as i32);
+    let mut out = Vec::new();
+    // Byte by byte: a string near the end of a page must not fail a longer read.
+    while out.len() < 512 {
+        match mem::read(at, 1)?[0] {
+            0 => break,
+            b => out.push(b),
+        }
+        at += 1;
+    }
+    // The text file is Windows-1252; its ASCII range is all the game's English text uses.
+    Some(out.iter().map(|&b| b as char).collect::<String>().trim().to_string())
+}
+
+/// One building record, as the `buildings` command lists it.
+#[derive(PartialEq)]
+struct Record {
+    id: u32,
+    owner: i64,
+    kind: i64,
+    x: i64,
+    y: i64,
+}
+
+/// The building records in use, optionally only one player's.
+fn records(l: &Layout, owner: Option<u32>) -> Vec<Record> {
+    let last = Ty::I32.read(l.buildings).unwrap_or(0);
+    (1..=last.clamp(0, 10_000) as u32)
+        .filter_map(|id| {
+            let rec = l.buildings + id * l.building_stride;
+            let word = |off: u32| Ty::I16.read(rec + off).unwrap_or(-1);
+            let r = Record {
+                id,
+                owner: word(l.building.owner),
+                kind: word(l.building.kind),
+                x: word(l.building.x),
+                y: word(l.building.y),
+            };
+            owner.map_or(true, |o| r.owner == o as i64).then_some(r)
+        })
+        .collect()
+}
+
+/// Wait (up to 30 s) until a freshly started game has its starting goods: the map is loaded
+/// (the year is set), no gold is pending and the pending goods have not moved for a second.
+/// Returns whether it settled, and the gold then.
+fn settle(l: &Layout) -> (bool, Option<i64>) {
+    let pending = || -> Option<Vec<i64>> {
+        if Ty::I32.read(l.year)? <= 0 {
+            return None; // still loading
+        }
+        let p = local_player(l).ok()?;
+        (0..32)
+            .map(|g| Ty::I32.read(l.addr(p, l.goods_pending + 4 * g)?))
+            .collect()
+    };
+    let gold = |shown: bool| {
+        let p = local_player(l).ok()?;
+        let at = match shown {
+            true => l.addr(p, l.field("gold_shown")?.offset)?,
+            false => l.addr(p, l.goods_stock + 4 * l.good_gold)?,
+        };
+        Ty::I32.read(at)
+    };
+    let (end, mut last, mut still) = (Instant::now() + Duration::from_secs(30), None, 0);
+    while Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(100));
+        let now = pending();
+        // The panel's gold also catches up, so a reader of either sees the final amount.
+        let gold_in = now.as_ref().is_some_and(|p| p[l.good_gold as usize] == 0) && gold(true) == gold(false);
+        still = if gold_in && now == last { still + 1 } else { 0 };
+        last = now;
+        if still >= 10 {
+            return (true, gold(false));
+        }
+    }
+    (false, gold(false))
 }

@@ -42,23 +42,35 @@ shc state 2                     # another player (players are numbered 1..=8)
 shc tax 4                       # 0-2 bribes, 3 none, 4-11 taxes
 shc rations 3                   # 0 none, 1 half, 2 normal, 3 extra, 4 double
 shc speed 90                    # 20..=90
-shc build 95 215 330            # place a building (type, map x, y) through the game's own build command
+shc build 95 215 330            # place a building (type, map x, y); replies once it is placed, or why not
 shc buildings 1                 # building records: id, owner, kind, x, y
-shc check 54 230 345            # would the game allow a hovel there? (its own rules: ground, water, people, land)
+shc check 54 230 345            # would the game allow a hovel there? if not, the game's own reason
 shc afford 54                   # can you pay for it now? (goods in stores only)
 shc types                       # every placeable building type and its size
-shc restart                     # start the current map again with the same settings
+shc restart                     # start the current map again; replies once the starting goods are in
+shc text 77 22                  # a line of the game's text (group 77 holds the placement messages)
 shc unload                      # remove the agent (puts the game's window procedure back)
 ```
 
 ```
 $ shc state
-{"ok":true,"player":1,"local":true,"year":1186,"month":6,"speed":50,"tax":3,"rations":2,
- "housing":26,"people":24,"popularity":52,"gold":3312,"wood":4,"stone":150,"iron":25,"pitch":48,"bread":0}
+{"ok":true,"player":1,"local":true,"year":1181,"month":7,"speed":50,"tax":0,"rations":2,
+ "housing":10,"people":10,"popularity":94,"gold_shown":3000,"gold":3000,
+ "stock":{"wood":150,"hops":0,"stone":0,...},"pending":{"wood":0,"hops":20,"stone":150,...}}
+$ shc build 72 215 340
+{"ok":false,"error":"the game refuses 72 at 215,340: Farms must be placed on an oasis. (reason 22)"}
+$ shc build 54 215 330
+{"ok":true,"type":54,"x":215,"y":330,"size":4,"placed":true,"id":19,"kind":1}
 ```
 
+`stock` is what is in your stores and can be spent; `pending` is what you own but has not
+arrived: starting goods still counting in, and goods with no store to go to (food needs a
+granary, weapons an armory). `gold` is the real amount; `gold_shown` is the panel's, which
+catches up a moment later.
+
 Every reply is one JSON line with `"ok"`; failures add `"error"`. Exit status is 0 if all replies
-were ok. `shc -` reads commands from stdin, one per line, and answers each in order.
+were ok. `shc -` reads commands from stdin, one per line, and prints each answer as soon as it
+comes, so a program can hold one `shc -` open and talk to the game through it.
 
 Commands that change the game run on the game's main thread: the agent subclasses the game
 window and runs each command when the game's message loop delivers a private message, so the

@@ -3,7 +3,8 @@
 //!     shc inject                 load the agent into the running game
 //!     shc ping                   any other words are sent as one command; the JSON reply is printed
 //!     shc scan gold i32 1500
-//!     shc -                      read commands from stdin, one per line (one reply line each)
+//!     shc -                      read commands from stdin, one per line; each reply line is
+//!                                printed (and flushed) before the next command is read
 //!
 //! Exit status is 0 when every reply has `"ok":true`, 1 otherwise, 2 when the agent is unreachable.
 
@@ -36,19 +37,16 @@ fn main() -> ExitCode {
             }
         },
         Some("-") => {
-            let lines: Vec<String> = io::stdin()
-                .lock()
-                .lines()
-                .map_while(Result::ok)
-                .filter(|l| !l.trim().is_empty())
-                .collect();
-            send_all(&lines)
+            // Streamed: each reply is printed as soon as it comes, so a program can talk to the
+            // agent through one `shc -` process.
+            let lines = io::stdin().lock().lines().map_while(Result::ok);
+            send_all(lines.filter(|l| !l.trim().is_empty()))
         }
-        Some(_) => send_all(&[args.join(" ")]),
+        Some(_) => send_all(std::iter::once(args.join(" "))),
     }
 }
 
-fn send_all(cmds: &[String]) -> ExitCode {
+fn send_all(cmds: impl Iterator<Item = String>) -> ExitCode {
     let pipe = match connect(Duration::from_secs(2)) {
         Ok(p) => p,
         Err(e) => {
@@ -74,7 +72,10 @@ fn send_all(cmds: &[String]) -> ExitCode {
         }
         let reply = reply.trim_end();
         all_ok &= reply.starts_with("{\"ok\":true");
-        println!("{reply}");
+        let mut stdout = io::stdout().lock();
+        if writeln!(stdout, "{reply}").and_then(|_| stdout.flush()).is_err() {
+            break; // the reader went away
+        }
     }
     if all_ok {
         ExitCode::SUCCESS

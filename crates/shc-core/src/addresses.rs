@@ -25,6 +25,18 @@ pub struct Good {
     pub id: u32,
 }
 
+/// One building record's fields: offsets in the record, all 16-bit.
+#[derive(Clone, Copy, Debug)]
+pub struct BuildingRecord {
+    /// Internal kind (not the build menu type).
+    pub kind: u32,
+    /// Owning player, 1..=8.
+    pub owner: u32,
+    /// Origin tile.
+    pub x: u32,
+    pub y: u32,
+}
+
 /// Everything address-specific about one build.
 #[derive(Clone, Copy, Debug)]
 pub struct Layout {
@@ -40,9 +52,12 @@ pub struct Layout {
     /// `int[goods]` in the player block: goods in the stockpile (and granary), what can be
     /// spent. Good `g` is at `goods_stock + 4 * g`.
     pub goods_stock: u32,
-    /// `int[goods]`: goods the player owns that are not in a store yet, such as starting goods
-    /// waiting for stockpile space. Peasants carry them in one at a time.
-    pub goods_undelivered: u32,
+    /// `int[goods]`: goods the player owns that have not reached `goods_stock` yet: starting
+    /// goods still counting in (wood about one a tick, gold in a few steps) and goods waiting
+    /// for a store to put them in. Good `g` is at `goods_pending + 4 * g`.
+    pub goods_pending: u32,
+    /// The goods number of gold: the starting gold counts in through `goods_pending` too.
+    pub good_gold: u32,
     /// Game speed (`u32`): 20..=90. The +/- keys step it by 5 within those limits.
     pub speed: u32,
     /// The in-game year (`u32`), e.g. 1186.
@@ -100,6 +115,23 @@ pub struct Layout {
     /// highest record in use) at `buildings + i * building_stride`.
     pub buildings: u32,
     pub building_stride: u32,
+    /// Where the fields of one building record are.
+    pub building: BuildingRecord,
+    /// Build menu types that need menu state not mapped yet (walls, gates and the like);
+    /// `build` refuses them.
+    pub unsupported_build_types: &'static [(u32, u32)],
+    /// The game's text table (`this` for `fn_text`).
+    pub text: u32,
+    /// `const char* __thiscall text(table, int group, int index)`: a string from the game's
+    /// text file. Only reads.
+    pub fn_text: u32,
+    /// How many text groups there are (the table holds one offset per group).
+    pub text_groups: u32,
+    /// Text group of the placement messages: a refusal with reason `r` shows
+    /// `text(placement_text, r)`, except `placement_reason_alt`, which shows `placement_text_alt`.
+    pub placement_text: u32,
+    pub placement_reason_alt: u32,
+    pub placement_text_alt: (u32, u32),
     /// The map to start, a NUL-terminated name without `.map` (80 bytes), e.g.
     /// "Aw-Lub-1x1-By_Ahilles".
     pub map_name: u32,
@@ -134,9 +166,10 @@ impl Layout {
 
 /// SHC 1.1, found 2026-12-08 on Aw-Lub (1v1 against Sultan, the local player is player 1):
 /// * `popularity` followed the scribe's book 97 → 98 → 99 → 100 month by month.
-/// * `gold` matched the book (3000, then 3003 after the first tax). At the start of a game the
-///   starting gold is counted up over a few seconds (2380, 2921, 2948, 3000 after a restart),
-///   so read it once it stops changing.
+/// * `gold_shown` matched the book (3000, then 3003 after the first tax). It is the number the
+///   panel shows, which runs after the real gold (good 15 in `goods_stock`): after a restart
+///   the real gold reached 3000 while the shown one still said 2948, and a cathedral's 1000
+///   came off the real gold at once but off the shown one only seconds later.
 /// * goods matched the stockpile list (wood 4 after a granary, stone 150, iron 25, pitch 48);
 ///   `bread` is 200 in Sultan's block, its untouched starting stock.
 /// * `housing` and `people` were both 10, then 18 after a hovel; after a second hovel housing
@@ -158,6 +191,14 @@ impl Layout {
 ///   sizes 4, 6, 9 from `building_size`.
 /// * `buildings`: the stockpile delivery code indexes records by `n * 812` from 0x1A49AD8;
 ///   records 1-9 and 19-22 were ours (owner word +0xEA = 1), 10-18 Sultan's, the header said 22.
+/// * `goods_pending`: block snapshots at each step of the starting count-up after `restart`
+///   showed +0xDD8 = 700, 620, 52, 0 while gold went 2300, 2380, 2948, 3000, and +0xDA4 = 100,
+///   92, 0 while wood went 50, 58, 150: the array at +0xD9C (wood is good 2) holds what is still
+///   to come, and gold is good 15 (+0xE3C in `goods_stock` tracks it too).
+/// * `text`: the status bar (0x435420) draws `text(0xCC27E0, 0xB, 0x25)`; the build menu, when
+///   placement is refused, shows message group 0x4D with the reason the check left at
+///   `placement_blocked + 4` as its index (0x43DF2B), or group 0x101 entry 2 for reason 1000.
+///   The lookup indexes group offsets at +0x134C and strings at +0x175C: 0x104 groups.
 /// * `game_mode` is 3 in a skirmish. The commit function sends the tax over the network when
 ///   it is 4, so 4 is taken to be multiplayer; only 3 is allowed until others are confirmed.
 const CRUSADER_11: Layout = Layout {
@@ -170,7 +211,7 @@ const CRUSADER_11: Layout = Layout {
         f("housing", 0x9A4),
         f("people", 0x9A8),
         f("popularity", 0xD74),
-        f("gold", 0xD78),
+        f("gold_shown", 0xD78),
     ],
     goods: &[
         Good { name: "wood", id: 2 },
@@ -182,10 +223,12 @@ const CRUSADER_11: Layout = Layout {
         Good { name: "bread", id: 10 },
         Good { name: "apples", id: 13 },
         Good { name: "ale", id: 14 },
+        Good { name: "gold", id: 15 },
         Good { name: "flour", id: 16 },
     ],
     goods_stock: 0xE00,
-    goods_undelivered: 0xD9C,
+    goods_pending: 0xD9C,
+    good_gold: 15,
     speed: 0x00D1_9F08,
     year: 0x0176_8CB8,
     month: 0x0176_8CBC,
@@ -214,6 +257,19 @@ const CRUSADER_11: Layout = Layout {
     ui_build_param6: 0x01BD_91C8,
     buildings: 0x01A4_9AD8,
     building_stride: 0x32C,
+    building: BuildingRecord {
+        kind: 0xE6,
+        owner: 0xEA,
+        x: 0x102,
+        y: 0x104,
+    },
+    unsupported_build_types: &[(0x65, 0x65), (0x8C, 0x93)],
+    text: 0x00CC_27E0,
+    fn_text: 0x0046_BDC0,
+    text_groups: 0x104,
+    placement_text: 0x4D,
+    placement_reason_alt: 0x3E8,
+    placement_text_alt: (0x101, 2),
     fn_set_rations: 0x0046_4DE0,
 };
 
@@ -233,7 +289,7 @@ mod tests {
         let at = |name: &str| l.addr(1, l.field(name).unwrap().offset);
         assert_eq!(at("housing"), Some(0xD6_4398));
         assert_eq!(at("popularity"), Some(0xD6_4768));
-        assert_eq!(at("gold"), Some(0xD6_476C));
+        assert_eq!(at("gold_shown"), Some(0xD6_476C));
         assert_eq!(at("tax"), Some(0xD6_4338));
         assert_eq!(l.addr(1, l.goods_stock + 4 * 2), Some(0xD6_47FC)); // wood, as found
         assert!(l.goods.iter().any(|g| g.name == "wood" && g.id == 2));
