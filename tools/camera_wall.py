@@ -24,12 +24,12 @@ Layouts (the "Show" buttons): All, or 1, 2, 3, 4 or 6 cameras per page. With pag
 the left/right arrow keys move through them (1 per page is a gallery), and "Auto-cycle" turns the
 page every few seconds by itself (zoomed: it steps the large camera through the games).
 
-"Hide the game windows" moves them off the screen (not minimised: a minimised game stops), so only
-Training and research windows are kept apart: the trainer and the lab write what each window is
-used for (roles.json in the manager's folder), and the wall shows training games first, in green,
-then research windows, in amber, each labelled.
-
-the wall is in view (nothing to click by accident) while the games keep running at full speed.
+"Keep the game windows behind this wall" (on by default; --no-hide starts with it off) moves them
+right behind the wall, so only the wall is in view. They are not minimised and not moved off the
+screen on purpose: this game draws only the part of its window that is not covered, so a game under
+another program's window, minimised or off-screen runs on but its picture here stops. Behind the
+wall it keeps drawing, because the wall is a layered window, which Windows does not count as cover.
+Keep the wall at least as large as a game window (1024x768) or the games show around its edges.
 Untick it or close the wall and they come back where they were.
 """
 import ctypes
@@ -164,8 +164,8 @@ class Wall:
         self.root.geometry("1280x760")
         bar = tk.Frame(self.root, bg=BG)
         bar.pack(fill="x")
-        self.hide = tk.BooleanVar(value=False)
-        tk.Checkbutton(bar, text="Hide the game windows (they keep running)", variable=self.hide, command=self.apply_hide,
+        self.hide = tk.BooleanVar(value="--no-hide" not in sys.argv)
+        tk.Checkbutton(bar, text="Keep the game windows behind this wall", variable=self.hide, command=self.apply_hide,
                        bg=BG, fg=FG, selectcolor=BG, activebackground=BG, activeforeground=FG,
                        font=("Segoe UI", 10)).pack(side="left", padx=6, pady=3)
         tk.Label(bar, text="Show:", bg=BG, fg=DIM, font=("Segoe UI", 10)).pack(side="left", padx=(14, 2))
@@ -199,6 +199,10 @@ class Wall:
         self.top = user32.GetParent(self.canvas.winfo_id()) or self.canvas.winfo_id()
         while user32.GetParent(self.top):
             self.top = user32.GetParent(self.top)
+        # Layered: Windows then does not count the wall as covering the windows behind it, so the
+        # games behind it keep drawing (a covered game stops drawing and its picture here freezes).
+        user32.SetWindowLongW(self.top, -20, user32.GetWindowLongW(self.top, -20) | 0x80000)
+        user32.SetLayeredWindowAttributes(self.top, 0, 255, 2)
         self.thumbs = {}        # pid -> (hwnd, thumbnail handle)
         self.cells = {}         # pid -> (x, y, w, h) of the picture, canvas coordinates
         self.info = {}          # pid -> text
@@ -238,7 +242,7 @@ class Wall:
                 if hr == 0:
                     self.thumbs[pid] = (hwnd, t)
         if self.hide.get():
-            self.apply_hide()       # games opened since
+            self.apply_hide()       # games opened since, and the wall moved
         before, was = list(self.order), self.roles
         self.roles = roles()
         self.order = [p for p in self.order if p in self.thumbs] + sorted(p for p in self.thumbs if p not in self.order)
@@ -456,15 +460,26 @@ class Wall:
         self.per.set(0)
         self.set_page(0)
 
-    # --- out of the way, still running ---
+    # --- out of the way, still running and still drawing ---
     def apply_hide(self):
+        """Tuck the game windows behind the wall, or put them back.
+
+        The game draws only the part of its window that nothing covers (and nothing at all when it is
+        off the screen), so a covered game freezes in its picture here. The wall is a layered window,
+        which Windows does not count as covering: a game directly behind the wall keeps drawing in full.
+        """
         if self.hide.get():
+            r = RECT()
+            user32.GetWindowRect(self.top, ctypes.byref(r))
             for hwnd, _ in self.thumbs.values():
-                if hwnd not in self.home and not user32.IsIconic(hwnd):
-                    r = RECT()
-                    user32.GetWindowRect(hwnd, ctypes.byref(r))
-                    self.home[hwnd] = (r.left, r.top)
-                    user32.SetWindowPos(hwnd, 1, -30000, -30000, 0, 0, 0x0001 | 0x0010)   # bottom; no size, no focus
+                if user32.IsIconic(hwnd):
+                    continue
+                g = RECT()
+                user32.GetWindowRect(hwnd, ctypes.byref(g))
+                if hwnd not in self.home:
+                    self.home[hwnd] = (g.left, g.top)
+                # Right below the wall in the stack, at its top-left corner; no resize, no focus.
+                user32.SetWindowPos(hwnd, self.top, r.left + 8, r.top + 8, 0, 0, 0x0001 | 0x0010)
         else:
             for hwnd in list(self.home):
                 self.bring_back(hwnd)
