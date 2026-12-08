@@ -8,7 +8,8 @@ Each game window is shown as a live picture drawn by Windows itself (a DWM thumb
 as the taskbar preview), so it costs the games nothing and works when they are behind other windows.
 A minimised game shows no live picture: Windows does not draw minimised windows.
 
-Above each picture: the game's process id, CPU core, tick, gold and people (from the game manager,
+Above each picture, two lines: tick and how far the game is, gold, people/housing, popularity and
+its monthly change, CPU core; then tax, rations, food and the goods in store (from the game manager,
 shcman, when it is running; the pictures work without it). The wall is watch-only: the pictures are
 drawn by Windows, they are not the game windows, so clicks and keys on the wall never reach a game
 and the wall never brings a game to the front. It follows games opening and closing by itself.
@@ -40,7 +41,7 @@ from pathlib import Path
 
 QUEUE = Path(os.environ.get("TEMP", ".")) / "shcman"
 EXE = "stronghold crusader.exe"
-STRIP = 22              # height of the text line above each picture
+STRIP = 40              # height of the two text lines above each picture
 GAP = 6
 BG, FG, DIM = "#14161a", "#e6e6e6", "#8a8f98"
 
@@ -128,6 +129,9 @@ def send(cmds, timeout=8):
     return None
 
 
+END = 24_000            # the benchmark game's length, for the progress figure
+TAX = ["bribe 3", "bribe 2", "bribe 1", "none", "1", "2", "3", "4", "5", "6", "7", "8"]
+RATIONS = ["none", "half", "normal", "extra", "double"]
 SCREENS = {14: "", 41: "main menu", 29: "end of game (stats)"}
 
 
@@ -192,7 +196,7 @@ class Wall:
         self.root.bind("<Left>", lambda e: self.set_page(self.page.get() - 1))
         self.root.bind("<Right>", lambda e: self.set_page(self.page.get() + 1))
         self.font = tkfont.Font(family="Segoe UI", size=10)
-        self.font_big = tkfont.Font(family="Segoe UI", size=12)
+        self.font_big = tkfont.Font(family="Segoe UI", size=11)
         self.root.after(1000, self.tick_cycle)
         self.canvas.bind("<Configure>", lambda e: self.layout())
         self.root.protocol("WM_DELETE_WINDOW", self.close)
@@ -336,18 +340,21 @@ class Wall:
             c.create_rectangle(px - 1, py - 1, px + w, py + h, outline="#4c8dff" if pid == self.big else "#2a2e36")
             small = user32.IsIconic(hwnd)
             self.widths[pid] = w - 4
-            c.create_text(px + 2, py - STRIP // 2, anchor="w", fill=DIM if small else FG,
-                          font=self.font_big if pid == self.big else self.font,
-                          text=self.fit(pid, "minimised: no live picture" if small else None), tags=(f"t{pid}",))
+            font = self.font_big if pid == self.big else self.font
+            c.create_text(px + 2, py - STRIP * 3 // 4 + 1, anchor="w", fill=DIM if small else FG, font=font,
+                          text=self.fit(pid, 0, "minimised: no live picture" if small else None), tags=(f"t{pid}",))
+            c.create_text(px + 2, py - STRIP // 4 - 1, anchor="w", fill=DIM, font=font, text=self.fit(pid, 1),
+                          tags=(f"u{pid}",))
         if self.divider:
             c.create_rectangle(self.divider[0] + 1, GAP, self.divider[1] - 1, H - GAP, fill="#2a2e36", outline="")
 
-    def fit(self, pid, note=None):
-        """The camera's text, cut from the end until it fits above its picture."""
-        parts = list(self.info.get(pid) or [f"game {pid}"]) + ([note] if note else [])
+    def fit(self, pid, line=0, note=None):
+        """One of the camera's two text lines, cut from the end until it fits above its picture."""
+        info = self.info.get(pid) or ([f"game {pid}"], [])
+        parts = list(info[line]) + ([note] if note and line == 0 else [])
         font = self.font_big if pid == self.big else self.font
         while len(parts) > 1 and font.measure("   ".join(parts)) > self.widths.get(pid, 9999):
-            parts.pop(1 if len(parts) > 2 and parts[1].startswith("core") else -1)
+            parts.pop()
         return "   ".join(parts)
 
     # --- the mouse: on the wall only; nothing here is sent to a game ---
@@ -437,21 +444,44 @@ class Wall:
                 r = send(["games"])
                 games = (r[0].get("games") or []) if r and r[0].get("ok") else []
                 pids = [g["pid"] for g in games if g.get("running")]
-                st = send([f"agent {p} state" for p in pids]) if pids else []
-                for g, s in zip([g for g in games if g.get("running")], st or []):
-                    parts = [f"game {g['pid']}", f"core {g.get('core')}"]
+                live = [g for g in games if g.get("running")]
+                cmds = []
+                for p in pids:
+                    cmds += [f"agent {p} state", f"agent {p} popularity", f"agent {p} peek i32 0xD64384"]
+                rs = send(cmds, timeout=12) if cmds else []
+                for i, g in enumerate(live):
+                    s, pop, pk = (rs[3 * i:3 * i + 3] if rs and len(rs) >= 3 * i + 3 else (None, None, None))
+                    one, two = [f"game {g['pid']}", f"core {g.get('core')}"], []
                     screen = SCREENS.get(g.get("screen"), "menus (between games)")
                     if screen:
-                        parts.append(screen)
+                        one.append(screen)
                     elif s and s.get("ok"):
-                        parts.append(f"tick {s.get('tick', 0):,}")
-                        if s.get("gold") is not None:
-                            parts.append(f"gold {s['gold']:,}")
-                        if s.get("people") is not None:
-                            parts.append(f"people {s['people']}")
+                        t = s.get("tick", 0)
+                        # The most telling first: what does not fit above a small picture is cut from the end.
+                        one = [f"tick {t:,} ({min(100, t * 100 // END)}%)", f"gold {s.get('gold', 0):,}",
+                               f"people {s.get('people', 0)}/{s.get('housing', 0)}"]
+                        if pk and pk.get("ok") and pop and pop.get("ok"):
+                            tot = pop.get("total", 0)
+                            one.append(f"popularity {pk['values'][0] // 100} ({'+' if tot > 0 else ''}{tot})")
+                        one += [f"game {g['pid']}", f"core {g.get('core')}"]
+                        st = s.get("stock") or {}
+                        food = sum(st.get(k, 0) for k in ("bread", "cheese", "meat", "apples"))
+                        arms = sum(st.get(k, 0) for k in ("bows", "crossbows", "spears", "pikes", "maces", "swords",
+                                                          "leather_armor", "metal_armor"))
+                        tax = s.get("tax", 3)
+                        two = [f"tax {TAX[tax] if 0 <= tax < len(TAX) else tax}",
+                               f"rations {RATIONS[s['rations']] if 0 <= s.get('rations', -1) < 5 else '?'}",
+                               f"food {food}", f"wood {st.get('wood', 0)}", f"stone {st.get('stone', 0)}"]
+                        two += [f"{k} {st[k]}" for k in ("iron", "wheat", "flour", "hops", "ale") if st.get(k)]
+                        if arms:
+                            two.append(f"weapons {arms}")
+                        if pop and pop.get("ok"):
+                            f = pop.get("good_things", 0), pop.get("bad_things", 0)
+                            if any(f):
+                                two.append(f"good/bad things {f[0]}/{f[1]}")
                     else:
-                        parts.append(f"tick {g.get('tick', 0):,}")
-                    self.info[g["pid"]] = parts
+                        one.append(f"tick {g.get('tick', 0):,}")
+                    self.info[g["pid"]] = (one, two)
                 self.root.after(0, self.show_info)
             except Exception:
                 pass
@@ -460,7 +490,8 @@ class Wall:
     def show_info(self):
         for pid in self.order:
             if self.info.get(pid) and pid in self.cells and not user32.IsIconic(self.thumbs[pid][0]):
-                self.canvas.itemconfigure(f"t{pid}", text=self.fit(pid))
+                self.canvas.itemconfigure(f"t{pid}", text=self.fit(pid, 0))
+                self.canvas.itemconfigure(f"u{pid}", text=self.fit(pid, 1))
 
     def close(self):
         for hwnd in list(self.home):
