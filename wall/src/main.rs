@@ -9,6 +9,7 @@
 
 mod data;
 mod man;
+mod train;
 mod win;
 
 use std::collections::HashMap;
@@ -78,6 +79,9 @@ struct Wall {
     speed: i64,
     /// `--play`: start the newest replay once the list is read (for testing the Play button's path).
     autoplay: bool,
+    /// The training charts are shown, not the cameras.
+    training: bool,
+    charts: train::Handle,
 }
 
 fn group(role: Option<&String>) -> u8 {
@@ -110,7 +114,12 @@ impl Wall {
         let edge_off = Arc::new(AtomicBool::new(true));
         let ctx = cc.egui_ctx.clone();
         data::poll(shared.clone(), edge_off.clone(), move || ctx.request_repaint());
+        let charts: train::Handle = Arc::new(Mutex::new(Arc::new(train::Charts::default())));
+        let ctx = cc.egui_ctx.clone();
+        train::poll(charts.clone(), move || ctx.request_repaint());
         Wall {
+            training: std::env::args().any(|a| a == "--training"),
+            charts,
             shared,
             edge_off,
             hwnd: 0,
@@ -222,6 +231,16 @@ impl Wall {
                 self.panel = !self.panel;
             }
             ui.separator();
+            if ui.selectable_label(!self.training, "Cameras").clicked() {
+                self.training = false;
+            }
+            if ui.selectable_label(self.training, "Training").on_hover_text("Charts of how the search is going").clicked() {
+                self.training = true;
+            }
+            ui.separator();
+            if self.training {
+                return;
+            }
             ui.label(RichText::new("Show").color(DIM));
             for (text, n) in [("All", 0usize), ("1", 1), ("2", 2), ("3", 3), ("4", 4), ("6", 6)] {
                 if ui.selectable_label(self.per == n && self.big.is_none(), text).clicked() {
@@ -496,6 +515,107 @@ impl Wall {
     }
 }
 
+impl Wall {
+    fn training_tab(&mut self, ui: &mut egui::Ui) {
+        use egui_plot::{Bar, BarChart, Legend, Line, Plot, PlotPoints, Points};
+        let c: Arc<train::Charts> = self.charts.lock().unwrap().clone();
+        let area = ui.available_rect_before_wrap().shrink(10.0);
+        if c.games == 0 {
+            ui.painter().text(area.center(), Align2::CENTER_CENTER, "No training run has written its progress yet.", FontId::proportional(18.0), DIM);
+            return;
+        }
+        // The headline figures.
+        let head = 62.0;
+        let p = ui.painter_at(area);
+        let figures: [(String, String); 6] = [
+            ("run".into(), format!("{}{}", c.name, if c.live { "  (live)" } else { "  (stopped)" })),
+            ("games played".into(), commas(c.games as i64)),
+            ("best score (you = 100)".into(), format!("{:.2}", c.best.0)),
+            ("best town".into(), format!("{} gold, {} people", commas(c.best.1), c.best.2)),
+            ("games since the last best".into(), commas(c.since_best as i64)),
+            ("speed".into(), if c.per_min > 0.0 { format!("{:.0} games / min", c.per_min) } else { "-".into() }),
+        ];
+        let w = area.width() / figures.len() as f32;
+        for (i, (label, value)) in figures.iter().enumerate() {
+            let at = area.left_top() + egui::vec2(i as f32 * w, 0.0);
+            p.text(at, Align2::LEFT_TOP, label, FontId::proportional(12.0), DIM);
+            let colour = if i == 0 && c.live { TRAIN } else { FG };
+            p.text(at + egui::vec2(0.0, 18.0), Align2::LEFT_TOP, value, FontId::proportional(21.0), colour);
+        }
+        // Six charts, three across.
+        let grid = Rect::from_min_max(area.min + egui::vec2(0.0, head), area.max);
+        let (cw, ch) = (grid.width() / 3.0, grid.height() / 2.0);
+        let line = |pts: &Vec<[f64; 2]>, name: &str, colour: Color32| Line::new(PlotPoints::from(pts.clone())).name(name).color(colour).width(2.0_f32);
+        let gold = Color32::from_rgb(0xf2, 0xc1, 0x4e);
+        let blue = Color32::from_rgb(0x6a, 0xa8, 0xff);
+        let titles = [
+            ("Score", "Every game is a dot. The line on top is the best so far; the middle line the average of the last 300."),
+            ("The best town", "Gold and people of the best plan so far, as a share of your game (100 = yours)."),
+            ("A typical game", "Average gold and people of the last 300 games (share of your game), and the largest town among them."),
+            ("Games that found something", "Share of the last 300 games that the archive kept: a new kind of town, or a better one of its kind."),
+            ("Kinds of town found", "Different kinds of town in the archive (by size reached and goods made). Flat means nothing new is turning up."),
+            ("What works", "For each kind of change: the share of games using it that were kept (last 3,000 games). 'aim_' ones are aimed at a readout."),
+        ];
+        for (i, (title, about)) in titles.iter().enumerate() {
+            let cell = Rect::from_min_size(grid.min + egui::vec2((i % 3) as f32 * cw, (i / 3) as f32 * ch), egui::vec2(cw, ch)).shrink(6.0);
+            let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(cell).layout(egui::Layout::top_down(egui::Align::LEFT)));
+            ui.label(RichText::new(*title).strong().size(16.0));
+            ui.add(egui::Label::new(RichText::new(*about).color(DIM).size(12.0)).wrap());
+            let plot = Plot::new(("chart", i))
+                .height(ui.available_height())
+                .allow_scroll(false)
+                .allow_boxed_zoom(true)
+                .show_background(false)
+                .legend(Legend::default().text_style(egui::TextStyle::Small));
+            match i {
+                0 => plot.x_axis_label("game").include_y(0.0).show(&mut ui, |pu| {
+                    pu.points(Points::new(PlotPoints::from(c.dots.clone())).radius(1.2_f32).color(Color32::from_white_alpha(46)).name("each game"));
+                    pu.line(line(&c.avg_score, "average", blue));
+                    pu.line(line(&c.best_line, "best so far", TRAIN));
+                }),
+                1 => plot.legend(Legend::default().position(egui_plot::Corner::RightBottom)).x_axis_label("game").include_y(0.0).show(&mut ui, |pu| {
+                    pu.line(line(&c.best_gold, "gold %", gold));
+                    pu.line(line(&c.best_people, "people %", blue));
+                }),
+                2 => plot.legend(Legend::default().position(egui_plot::Corner::RightBottom)).x_axis_label("game").include_y(0.0).show(&mut ui, |pu| {
+                    pu.line(line(&c.avg_gold, "average gold %", gold));
+                    pu.line(line(&c.avg_people, "average people %", blue));
+                    pu.line(line(&c.top_people.iter().map(|p| [p[0], 100.0 * p[1] / 304.0]).collect(), "largest town %", TRAIN).width(1.0_f32));
+                }),
+                3 => plot.x_axis_label("game").include_y(0.0).show(&mut ui, |pu| {
+                    pu.line(line(&c.success, "kept %", TRAIN));
+                }),
+                4 => plot.x_axis_label("game").include_y(0.0).show(&mut ui, |pu| {
+                    pu.line(line(&c.cells_line, "kinds of town", RESEARCH));
+                }),
+                _ => {
+                    let names: Vec<String> = c.ops.iter().rev().map(|o| format!("{} ({})", o.0, o.2)).collect();
+                    let bars: Vec<Bar> = c
+                        .ops
+                        .iter()
+                        .rev()
+                        .enumerate()
+                        .map(|(k, o)| Bar::new(k as f64, o.1).width(0.7).fill(if o.0.starts_with("aim_") { TRAIN.gamma_multiply(0.8) } else { blue.gamma_multiply(0.8) }))
+                        .collect();
+                    plot.x_axis_label("kept %")
+                        .include_x(0.0)
+                        .show_grid([true, false])
+                        .show_axes([true, false])
+                        .show_x(false)
+                        .show_y(false)
+                        .legend(Legend::default().position(egui_plot::Corner::RightBottom))
+                        .show(&mut ui, |pu| {
+                            pu.bar_chart(BarChart::new(bars).horizontal());
+                            for (k, name) in names.iter().enumerate() {
+                                pu.text(egui_plot::Text::new(egui_plot::PlotPoint::new(0.15, k as f64), RichText::new(name).size(12.0).color(Color32::WHITE)).anchor(Align2::LEFT_CENTER));
+                            }
+                        })
+                }
+            };
+        }
+    }
+}
+
 fn short(title: &str) -> String {
     // "econ2 game 1764: most people at the end 40 (2,607 gold, 40 people)" -> without the tail.
     let t = title.split(" (").next().unwrap_or(title);
@@ -549,7 +669,17 @@ impl eframe::App for Wall {
                 .frame(egui::Frame::none().fill(PANEL).inner_margin(egui::Margin::symmetric(10.0, 4.0)))
                 .show(ctx, |ui| self.replay_panel(ui, &s, ctx));
         }
-        let places = egui::CentralPanel::default().frame(egui::Frame::none().fill(BG)).show(ctx, |ui| self.cameras(ui, &s)).inner;
+        let places = egui::CentralPanel::default()
+            .frame(egui::Frame::none().fill(BG))
+            .show(ctx, |ui| {
+                if self.training {
+                    self.training_tab(ui);
+                    Vec::new() // no camera is shown: every live picture is hidden
+                } else {
+                    self.cameras(ui, &s)
+                }
+            })
+            .inner;
 
         // Put each live picture where its camera is (pixels of the window), hide the rest.
         let scale = ctx.pixels_per_point();
