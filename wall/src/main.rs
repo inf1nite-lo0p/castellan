@@ -318,7 +318,7 @@ impl Wall {
             }
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Speed").color(DIM));
-                for v in [40, 90, 200, 300, 500, 1000] {
+                for v in [50, 90, 200, 300, 400, 500, 1000] {
                     if ui.selectable_label(self.speed == v, v.to_string()).clicked() {
                         self.speed = v;
                     }
