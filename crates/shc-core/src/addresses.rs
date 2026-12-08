@@ -163,6 +163,17 @@ pub struct Layout {
     /// The command queue (`this` for `fn_queue_command`); the UI issues every player action
     /// through it, single player included.
     pub command_queue: u32,
+    /// The queue's records (offsets from `command_queue`): the one being queued is
+    /// `queue_records + index * queue_stride` with index at `queue_index`; in it `+0` is the
+    /// frame it runs on (the frame counter `frame` plus the network delay at `queue_delay`, 0
+    /// offline), `+4` the player (from `queue_player`, the local player), `+8` the command id.
+    pub queue_index: u32,
+    pub queue_records: u32,
+    pub queue_stride: u32,
+    pub queue_player: u32,
+    pub queue_delay: u32,
+    /// The game's frame counter (`i32`), stepped right before each tick (one ahead of `tick`).
+    pub frame: u32,
     /// `void __thiscall queue_command(queue, int id)`: queue command `id` with the parameters
     /// currently in `command_params`.
     pub fn_queue_command: u32,
@@ -400,6 +411,12 @@ const CRUSADER_11: Layout = Layout {
     fn_prepare_settings: 0x0048_A000,
     fn_start_game: 0x0042_D690,
     command_queue: 0x0168_75E0,
+    queue_index: 0x2_D72C,
+    queue_records: 0x3_C584,
+    queue_stride: 0x1C8,
+    queue_player: 0x6A4,
+    queue_delay: 0xE_18E8,
+    frame: 0x00D1_9ED8,
     fn_queue_command: 0x0048_00F0,
     command_params: 0x016D_9FB8,
     cmd_build: 0x1C,

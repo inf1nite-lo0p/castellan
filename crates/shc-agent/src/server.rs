@@ -571,6 +571,13 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
             let _ = out;
             done(ok().int("id", req.int(0, "id")?).finish())
         }
+        "commandas" => {
+            let l = layout()?;
+            let action = Action::parse(l, req)?.ok_or("not an action")?;
+            offline(l)?;
+            gamethread::run(move || action.apply(l))??;
+            done(ok().int("player", req.int(0, "player")?).int("id", req.int(1, "id")?).finish())
+        }
         "speed" => {
             let l = layout()?;
             let action = Action::parse(l, req)?.ok_or("not an action")?;
@@ -660,10 +667,13 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
             let seen = watch::take();
             let rows = seen.iter().map(|c| {
                 format!(
-                    "{{\"seq\":{},\"tick\":{},\"run\":{},\"id\":{},\"params\":[{}]}}",
+                    "{{\"seq\":{},\"tick\":{},\"frame\":{},\"run\":{},\"run_frame\":{},\"player\":{},\"id\":{},\"params\":[{}]}}",
                     c.seq,
                     c.tick,
+                    c.frame,
                     c.run,
+                    c.run_frame,
+                    c.player,
                     c.id,
                     c.params.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(",")
                 )
@@ -774,7 +784,8 @@ const HELP: &[&str] = &[
     "watch on|off                  note every command the game runs (its id and parameters)",
     "watch                         the commands noted since the last `watch`",
     "seed [N]                      the random seed games start from (restart uses it); set it to replay a recorded game (offline only)",
-    "at TICK ACTION...             plan an action for right after TICK: build, delete, tax, rations, market, sleep KIND on|off, command, speed, snapshot (offline only)",
+    "at TICK ACTION...             plan an action for right after TICK: build, delete, tax, rations, market, sleep KIND on|off, command, commandas, speed, snapshot (offline only)",
+    "commandas PLAYER ID [params]  queue a raw command as another player (replaying a recorded multiplayer game; offline only)",
     "plan [clear|arm]              the plan; clear drops it; arm runs it in this game (restart arms it from tick 0)",
     "results [FROM [MAX]]          what planned actions did, in order: tick, cmd, ok, reply or error",
     "unload                        remove the agent from the game",

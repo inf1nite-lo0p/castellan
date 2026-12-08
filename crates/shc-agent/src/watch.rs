@@ -34,6 +34,12 @@ pub struct Seen {
     /// false: the handler packing its caller's parameters (the player's own command, as
     /// issued); true: the handler running it (any player's, in multiplayer when it arrives).
     pub run: bool,
+    /// Packing only: the frame the queue will run it on (offline the current one; in
+    /// multiplayer later, after the network delay) and the player it is for.
+    pub run_frame: i64,
+    pub player: i64,
+    /// The frame counter when it was noted.
+    pub frame: i64,
 }
 
 static ORIG: [AtomicU32; SLOTS] = [const { AtomicU32::new(0) }; SLOTS];
@@ -65,12 +71,21 @@ fn note(id: u32) {
     for (i, p) in params.iter_mut().enumerate() {
         *p = Ty::I32.read(l.command_params + 4 * i as u32).unwrap_or(0) as i32;
     }
+    let (mut run_frame, mut player) = (-1, -1);
+    if !run {
+        if let Some(i) = Ty::I32.read(l.command_queue + l.queue_index) {
+            let rec = l.command_queue + l.queue_records + (i as u32).wrapping_mul(l.queue_stride);
+            run_frame = Ty::I32.read(rec).unwrap_or(-1);
+            player = Ty::I32.read(rec + 4).unwrap_or(-1);
+        }
+    }
+    let frame = Ty::I32.read(l.frame).unwrap_or(-1);
     let seq = SEQ.fetch_add(1, Ordering::Relaxed);
     if let Ok(mut log) = LOG.lock() {
         if log.len() >= KEEP {
             log.pop_front();
         }
-        log.push_back(Seen { seq, id, params, tick: Ty::I32.read(l.tick).unwrap_or(-1), run });
+        log.push_back(Seen { seq, id, params, tick: Ty::I32.read(l.tick).unwrap_or(-1), run, run_frame, player, frame });
     }
 }
 

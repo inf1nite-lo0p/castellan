@@ -21,6 +21,8 @@ pub enum Action {
     Market { side: i32, good: &'static Good, batches: i64 },
     Sleep { kind: u32, on: bool },
     Command { id: i32, params: [i32; 6] },
+    /// A raw command for another player: replaying a recorded multiplayer game offline.
+    CommandAs { player: i32, id: i32, params: [i32; 6] },
     Speed(i32),
     /// Record the town (`state` and `popularity`) at this point; plan only.
     Snapshot,
@@ -134,6 +136,24 @@ impl Action {
                     *p = req.int(i + 1, "parameter")? as i32;
                 }
                 Action::Command { id: id as i32, params }
+            }
+            "commandas" => {
+                let player = req.int(0, "player")?;
+                if !(1..=l.max_player as i64).contains(&player) {
+                    return Err(format!("player must be 1..={}", l.max_player));
+                }
+                let id = req.int(1, "command id")?;
+                if !(0..l.command_count as i64).contains(&id) {
+                    return Err(format!("command id must be 0..{}", l.command_count));
+                }
+                if req.args.len() > 8 {
+                    return Err("at most six parameters".into());
+                }
+                let mut params = [0i32; 6];
+                for (i, p) in params.iter_mut().enumerate().take(req.args.len() - 2) {
+                    *p = req.int(i + 2, "parameter")? as i32;
+                }
+                Action::CommandAs { player: player as i32, id: id as i32, params }
             }
             "speed" => {
                 let speed = req.int(0, "speed (20..=100000)")?;
@@ -275,6 +295,18 @@ impl Action {
             Action::Command { id, params } => {
                 local_player(l)?;
                 queue(l, id as u32, &params);
+                Ok(Outcome::Command)
+            }
+            Action::CommandAs { player, id, params } => {
+                // The queue stamps each command with its own player field (the local player);
+                // point it at `player` for this one command only.
+                let at = (l.command_queue + l.queue_player) as usize as *mut i32;
+                unsafe {
+                    let was = at.read_volatile();
+                    at.write_volatile(player);
+                    queue(l, id as u32, &params);
+                    at.write_volatile(was);
+                }
                 Ok(Outcome::Command)
             }
             Action::Speed(speed) => {
