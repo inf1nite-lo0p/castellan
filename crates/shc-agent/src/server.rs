@@ -530,6 +530,74 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
                     .finish(),
             )
         }
+        "popularity" => {
+            // The scribe's popularity report: each factor as the game computes it, in points.
+            let l = layout()?;
+            let player = match req.args.first() {
+                Some(_) => {
+                    let p = req.int(0, "player")? as u32;
+                    if p != local_player(l)? {
+                        others_offline_only(l)?;
+                    }
+                    p
+                }
+                None => local_player(l)?,
+            };
+            let f = l.popularity;
+            let read = |off: u32| l.addr(player, off).and_then(|a| Ty::I32.read(a)).ok_or("no such player");
+            let people = read(f.people)?;
+            let gold = l.addr(player, l.goods_stock + 4 * l.good_gold).and_then(|a| Ty::I32.read(a)).unwrap_or(0);
+            let step = |v: i64, at: [i64; 4]| at.iter().filter(|&&t| v >= t).count() as i64 * 2;
+            let (food, tax, crowding, fear, religion, ale);
+            let coverage;
+            if people == 0 {
+                (food, tax, crowding, fear, religion, ale, coverage) = (0, 0, 0, 0, 0, 0, 0);
+            } else {
+                let rations = read(f.rations)?;
+                let base = if read(f.food)? == 0 {
+                    -8
+                } else {
+                    match rations {
+                        0 => -8,
+                        1 => -4,
+                        2 => 0,
+                        3 => 4,
+                        4 => 8,
+                        _ => 0,
+                    }
+                };
+                let kinds = read(f.food_kinds)?;
+                food = base + if (2..=4).contains(&kinds) { kinds - 1 } else { 0 };
+                let level = read(f.tax)?;
+                tax = if read(l.tax)? < 3 && gold <= 0 {
+                    1
+                } else {
+                    [7, 5, 3, 1, -2, -4, -6, -8, -12, -16, -20, -24].get(level as usize).copied().unwrap_or(-24)
+                };
+                let used = read(f.crowding)?;
+                crowding = -2 * [100, 120, 140, 160, 180].iter().filter(|&&t| used > t).count() as i64;
+                fear = read(f.fear)?;
+                religion = step(read(f.religion)?, [25, 50, 75, 95])
+                    + if read(f.church)? != 0 { 1 } else { 0 }
+                    + if read(f.cathedral)? != 0 { 2 } else { 0 };
+                coverage = (read(f.inns)? * 3000 / people).clamp(0, 100);
+                ale = step(coverage, [25, 50, 75, 100]);
+            }
+            done(
+                ok().int("player", player as i64)
+                    .int("food", food)
+                    .int("tax", tax)
+                    .int("crowding", crowding)
+                    .int("fear", fear)
+                    .int("religion", religion)
+                    .int("ale", ale)
+                    .int("total", food + tax + crowding + fear + religion + ale)
+                    .int("ale_coverage", coverage)
+                    .int("inns_serving", read(f.inns).unwrap_or(0))
+                    .int("people", people)
+                    .finish(),
+            )
+        }
         "market" => {
             // market buy|sell GOOD [BATCHES]: trade like the marketplace panel, one batch per
             // click. Refused without a marketplace, as the game's UI would.
@@ -860,6 +928,7 @@ const HELP: &[&str] = &[
     "setup                         the skirmish settings restart uses: map, players' lords and teams",
     "setup map NAME | lord PLAYER LORD | position PLAYER POS | team PLAYER TEAM   change them (offline only)",
     "speed N                       set the game speed: 20..=90 like the game, up to 1000 for training (offline only)",
+    "popularity [PLAYER]           the scribe's popularity factors, in points, and ale coverage",
     "market buy|sell GOOD [N]      trade N batches at your marketplace (offline only)",
     "sleep [KIND [on|off]]         put every building of a kind to sleep or wake it, like ZZZ (offline only)",
     "delete ID                     delete one of your buildings; half its cost comes back (offline only)",

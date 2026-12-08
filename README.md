@@ -54,6 +54,7 @@ shc setup                       # the skirmish settings: map, each player's lord
 shc setup map Aw-Lub-1x1-By_Ahilles   # any map in the maps folder (shc maps lists them)
 shc setup lord 2 sultan         # player 2's AI lord, by name or number (Rat 1 ... Abbot 16)
 shc setup position 1 0          # where player 1 starts: one of the map's start positions 0..7 (swaps with whoever is there)
+shc popularity                  # the scribe's popularity factors: food, tax, crowding, fear, religion, ale (+ coverage)
 shc market buy wood 3           # 3 batches at your marketplace (refused without one, like the game)
 shc market sell metal_armor     # goods by name or number
 shc sleep 3 on                  # every building of kind 3 (woodcutters) sleeps, like ZZZ; `sleep` lists

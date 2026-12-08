@@ -68,6 +68,34 @@ pub struct Setup {
     pub lord_text: (u32, u32, u32),
 }
 
+/// The fields the scribe's popularity report (0x446700..) reads, as offsets in a player's
+/// block. Its factors are in 1/25 of a point; the report shows them divided by 25.
+#[derive(Clone, Copy, Debug)]
+pub struct PopularityFields {
+    /// People counted for popularity; the report shows 0 for every factor while it is 0.
+    pub people: u32,
+    /// Food in the granary (0: -8 whatever the rations).
+    pub food: u32,
+    /// Rations 0 none .. 4 double: -8, -4, 0, +4, +8.
+    pub rations: u32,
+    /// Kinds of food eaten: 2, 3, 4 give +1, +2, +3.
+    pub food_kinds: u32,
+    /// Tax 0..=11: +7 +5 +3 (bribes; +1 with no gold), +1 (none), -2 -4 -6 -8 -12 -16 -20 -24.
+    pub tax: u32,
+    /// Housing use in percent: over 100, 120, 140, 160, 180 gives -2, -4, -6, -8, -10.
+    pub crowding: u32,
+    /// Fear factor -5..=5, worth its value in points.
+    pub fear: u32,
+    /// Religion coverage in percent: 25, 50, 75, 95 and up give +2, +4, +6, +8; a church
+    /// adds +1 and a cathedral +2.
+    pub religion: u32,
+    pub church: u32,
+    pub cathedral: u32,
+    /// Inns serving ale: coverage = inns * 3000 / people percent (one inn per 30 people),
+    /// 25, 50, 75, 100 give +2, +4, +6, +8 (0x458800).
+    pub inns: u32,
+}
+
 /// Everything address-specific about one build.
 #[derive(Clone, Copy, Debug)]
 pub struct Layout {
@@ -140,6 +168,7 @@ pub struct Layout {
     /// Sleep / wake every building of a kind: params [kind]. It flips the player's flag for
     /// that kind: `u8` at block + `sleep_flags` + kind, 1 = asleep; kinds below `sleep_kinds`.
     pub cmd_sleep: u32,
+    pub popularity: PopularityFields,
     pub sleep_flags: u32,
     pub sleep_kinds: u32,
     /// The command handler table: `void handler(void)` per command id, `command_count` of them.
@@ -349,6 +378,19 @@ const CRUSADER_11: Layout = Layout {
     cmd_sleep: 43,    // handler 0x4837D0 -> 0x465BD0 flips 0xD62AC4 + player * stride + kind
     sleep_flags: 0x2AC4,
     sleep_kinds: 0x5B,
+    popularity: PopularityFields {
+        people: 0x2AB0,
+        food: 0x29D0,
+        rations: 0x2ABC,
+        food_kinds: 0x29D8,
+        tax: 0x2AB8,
+        crowding: 0x9B0,
+        fear: 0x2A64,
+        religion: 0x2B70,
+        church: 0x2BBC,
+        cathedral: 0x2BC0,
+        inns: 0x2A54,
+    },
     command_handlers: 0x0066_3434,
     command_count: 119,
     command_mode: 0x016B_4D10,
