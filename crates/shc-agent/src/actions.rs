@@ -42,6 +42,8 @@ pub enum Action {
     /// Record the town (`state` and `popularity`) at this point; plan only.
     /// `snapshot units`: also every unit, as [id, owner, kind, x, y].
     Snapshot { units: bool, buildings: bool },
+    /// Save the game into a slot at the end of this tick (`schedule::Saved`); plan only.
+    Save(usize),
 }
 
 /// What an action did, for callers that then wait for the game to apply it.
@@ -244,6 +246,13 @@ impl Action {
                     }
                 }
                 Action::Snapshot { units, buildings }
+            }
+            "save" => {
+                let slot = req.int(0, "slot (0..=3)")?;
+                if !(0..crate::schedule::SLOTS as i64).contains(&slot) {
+                    return Err(format!("slots are 0..={}", crate::schedule::SLOTS - 1));
+                }
+                Action::Save(slot as usize)
             }
             _ => return Ok(None),
         }))
@@ -472,6 +481,12 @@ impl Action {
                     o = o.raw("buildings", &shc_core::json::array(rows));
                 }
                 Ok(Outcome::Snapshot(o.finish()))
+            }
+            Action::Save(slot) => {
+                offline(l)?;
+                crate::schedule::request_save(slot)?;
+                let tick = Ty::I32.read(l.tick).unwrap_or(0) as i64;
+                Ok(Outcome::Snapshot(Obj::new().bool("ok", true).int("slot", slot as i64).int("tick", tick).finish()))
             }
         }
     }

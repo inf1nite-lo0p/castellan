@@ -10,6 +10,7 @@ mod actions;
 mod gamethread;
 mod log;
 mod mem;
+mod profile;
 mod schedule;
 mod server;
 mod watch;

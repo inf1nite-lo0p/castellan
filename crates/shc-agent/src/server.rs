@@ -971,6 +971,48 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
             let n = schedule::enqueue(lane, rest, step)?;
             done(ok().int("lane", lane as i64).int("queued", n as i64).finish())
         }
+        "load" => {
+            // load SLOT: put the game back as `save SLOT` (or `at TICK save SLOT`) left it, and arm
+            // the plan as it stands now. Write the plan for the ticks after the save first:
+            //     plan clear; at ... ; queue ... ; load 0
+            let l = layout()?;
+            offline(l)?;
+            let slot = req.int(0, "slot (0..=3)")?;
+            if !(0..schedule::SLOTS as i64).contains(&slot) {
+                return Err(format!("slots are 0..={}", schedule::SLOTS - 1));
+            }
+            gamethread::run(move || schedule::install(l))??;
+            let (before, tick) = schedule::request_load(slot as usize)?;
+            let end = Instant::now() + Duration::from_secs(5);
+            while schedule::loads() == before {
+                if Instant::now() > end {
+                    return Err("the game is not ticking (a load happens between two ticks of a running game)".into());
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            done(ok().int("slot", slot).int("tick", tick as i64).finish())
+        }
+        "profile" => {
+            // profile [MS]: sample where the game's main thread is, for MS milliseconds (default 3000).
+            let ms = if req.args.is_empty() { 3000 } else { req.int(0, "milliseconds")? };
+            if !(10..=60_000).contains(&ms) {
+                return Err("10..=60000 milliseconds".into());
+            }
+            done(crate::profile::run(ms as u64)?)
+        }
+        "perf" => {
+            // perf: ticks run and the time spent inside the game's tick step (the rest of the
+            // wall time goes to drawing, input and waiting).
+            let (ticks, ns) = schedule::perf();
+            done(ok().int("ticks", ticks as i64).int("tick_us", (ns / 1000) as i64).raw("gaps", &schedule::gaps()).finish())
+        }
+        "saved" => {
+            // saved: [[slot, tick, bytes]...]; saved drop [SLOT]: free one slot, or all.
+            if req.args.first() == Some(&"drop") {
+                schedule::drop_saved(req.args.get(1).and_then(|v| v.parse().ok()));
+            }
+            done(ok().raw("saved", &schedule::saved()).finish())
+        }
         "plan" => {
             // plan: what is planned; plan clear: drop it all; plan arm: run it in this game.
             let l = layout()?;
@@ -1054,6 +1096,9 @@ const HELP: &[&str] = &[
     "watch                         the commands noted since the last `watch`",
     "seed [N]                      the random seed games start from (restart uses it); set it to replay a recorded game (offline only)",
     "queue [#LANE] ACTION...       plan an action with no tick: it runs when the steps before it in its lane (0..=7) are done and the game allows it (a building: the first tick its cost is in your stores). Also: queue wait tick|people|GOOD N; queue patience TICKS (how long a step may wait before it is dropped; default 4000)",
+    "save SLOT | at TICK save SLOT keep the game as it stands at the end of that tick, in memory (slots 0..=3; offline only)",
+    "load SLOT                     put the game back as saved, at once, and arm the plan written since: plan clear, at ..., queue ..., load SLOT (same match only)",
+    "saved [drop [SLOT]]           what is saved: [[slot, tick, bytes]...]; drop frees it",
     "at TICK ACTION...             plan an action for right after TICK: build, delete, tax, rations, market, sleep KIND on|off, command, commandas, commandat KIND X Y ID ..., norush, aioff, pending, families, speed, snapshot [units] [buildings] (offline only)",
     "commandas PLAYER ID [params]  queue a raw command as another player (replaying a recorded multiplayer game; offline only)",
     "plan [clear|arm]              the plan; clear drops it; arm runs it in this game (restart arms it from tick 0)",

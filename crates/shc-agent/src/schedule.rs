@@ -95,6 +95,166 @@ static NORUSH: AtomicBool = AtomicBool::new(false);
 /// Unit types the sweep also takes out (for experiments: hovels' families offline).
 static EXTRA: Mutex<Vec<i16>> = Mutex::new(Vec::new());
 
+/// A saved game: the game's whole data section as it stood at the end of one tick (after that
+/// tick's timed actions, before the queue), with the little the agent keeps beside it.
+///
+/// The game keeps its state in fixed tables in its data section (25 MB in 1.1), so copying that
+/// section back puts the game back at that tick, in a few milliseconds and without the lobby or
+/// the map loading again. It is only valid in the game process that made it, and only while that
+/// match is still the one running (loading swaps the memory of a running match).
+struct Saved {
+    tick: u32,
+    data: Vec<u8>,
+    norush: bool,
+    extra: Vec<i16>,
+    last_build: Option<u32>,
+}
+
+/// How many saved games are kept (each is the size of the data section).
+pub const SLOTS: usize = 4;
+static SAVED: Mutex<Vec<Option<Saved>>> = Mutex::new(Vec::new());
+/// Slot to save into / load from at the end of the next tick, or -1.
+static SAVE_REQ: AtomicI32 = AtomicI32::new(-1);
+static LOAD_REQ: AtomicI32 = AtomicI32::new(-1);
+/// Saves and loads done so far (callers wait on these).
+static SAVES: AtomicU32 = AtomicU32::new(0);
+static LOADS: AtomicU32 = AtomicU32::new(0);
+
+/// The game's writable data section: (address, size), from the headers of its image.
+fn data_section() -> Option<(u32, u32)> {
+    const BASE: u32 = 0x40_0000;
+    let u32_at = |a: u32| Ty::I32.read(a).map(|v| v as u32);
+    let pe = BASE + u32_at(BASE + 0x3C)?;
+    if crate::mem::read(BASE, 2)? != b"MZ" || crate::mem::read(pe, 4)? != b"PE\0\0" {
+        return None;
+    }
+    let head = crate::mem::read(pe + 4, 20)?;
+    let sections = u16::from_le_bytes([head[2], head[3]]) as u32;
+    let optional = u16::from_le_bytes([head[16], head[17]]) as u32;
+    let table = pe + 24 + optional;
+    for i in 0..sections {
+        let s = crate::mem::read(table + 40 * i, 40)?;
+        if &s[..6] == b".data\0" {
+            let size = u32::from_le_bytes([s[8], s[9], s[10], s[11]]);
+            let at = u32::from_le_bytes([s[12], s[13], s[14], s[15]]);
+            return Some((BASE + at, size));
+        }
+    }
+    None
+}
+
+/// Ask for a save into `slot` at the end of this tick (from a planned action) or of the next
+/// one. Returns the number of saves done so far: it is done when `saves()` passes that.
+pub fn request_save(slot: usize) -> Result<u32, String> {
+    if slot >= SLOTS {
+        return Err(format!("slots are 0..={}", SLOTS - 1));
+    }
+    if data_section().is_none() {
+        return Err("cannot find the game's data section".into());
+    }
+    SAVE_REQ.store(slot as i32, Ordering::Release);
+    Ok(SAVES.load(Ordering::Acquire))
+}
+
+/// Ask for `slot` to be loaded at the end of the next tick; like `request_save`.
+pub fn request_load(slot: usize) -> Result<(u32, u32), String> {
+    let g = SAVED.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(Some(s)) = g.get(slot) else { return Err(format!("nothing is saved in slot {slot}")) };
+    LOAD_REQ.store(slot as i32, Ordering::Release);
+    Ok((LOADS.load(Ordering::Acquire), s.tick))
+}
+
+pub fn loads() -> u32 {
+    LOADS.load(Ordering::Acquire)
+}
+
+/// [[slot, tick, bytes]...] of what is saved.
+pub fn saved() -> String {
+    let g = SAVED.lock().unwrap_or_else(|e| e.into_inner());
+    shc_core::json::array(
+        g.iter().enumerate().filter_map(|(i, s)| s.as_ref().map(|s| format!("[{i},{},{}]", s.tick, s.data.len()))),
+    )
+}
+
+/// Drop one saved game, or all (`None`).
+pub fn drop_saved(slot: Option<usize>) {
+    let mut g = SAVED.lock().unwrap_or_else(|e| e.into_inner());
+    match slot {
+        Some(i) if i < g.len() => g[i] = None,
+        Some(_) => {}
+        None => g.clear(),
+    }
+}
+
+/// Time spent inside the game's tick step, and how many ran (for `perf`).
+static TICK_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static TICKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Upper edges (microseconds) of the gap buckets; the last bucket is everything longer.
+pub const GAP_EDGES: [u64; 6] = [50, 200, 1000, 5000, 20000, 100000];
+type Gaps = (Option<std::time::Instant>, [(u64, u64); 7]);
+static GAPS: Mutex<Gaps> = Mutex::new((None, [(0, 0); 7]));
+
+/// [[count, microseconds]...] of tick-to-tick gaps by bucket.
+pub fn gaps() -> String {
+    let g = GAPS.lock().unwrap_or_else(|e| e.into_inner());
+    shc_core::json::array(g.1.iter().map(|(n, us)| format!("[{n},{us}]")))
+}
+
+/// (ticks run under the hook, nanoseconds spent in the game's tick step) since the agent loaded.
+pub fn perf() -> (u64, u64) {
+    (TICKS.load(Ordering::Relaxed), TICK_NS.load(Ordering::Relaxed))
+}
+
+/// Do the save that was asked for, if any. Game thread, between two ticks.
+fn save_pending(l: &Layout) {
+    let slot = SAVE_REQ.swap(-1, Ordering::AcqRel);
+    if slot < 0 {
+        return;
+    }
+    let Some((at, size)) = data_section() else { return };
+    let mut data = vec![0u8; size as usize];
+    // The section is part of the game's image: always mapped.
+    unsafe { std::ptr::copy_nonoverlapping(at as usize as *const u8, data.as_mut_ptr(), size as usize) };
+    let s = Saved {
+        tick: Ty::I32.read(l.tick).unwrap_or(0) as u32,
+        data,
+        norush: NORUSH.load(Ordering::Acquire),
+        extra: EXTRA.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+        last_build: with(|p| p.last_build),
+    };
+    let mut g = SAVED.lock().unwrap_or_else(|e| e.into_inner());
+    if g.len() < SLOTS {
+        g.resize_with(SLOTS, || None);
+    }
+    g[slot as usize] = Some(s);
+    SAVES.fetch_add(1, Ordering::AcqRel);
+}
+
+/// Do the load that was asked for, if any: the game is back at the saved tick, and the plan as
+/// it stands now (written since) is armed for it. Game thread, between two ticks.
+fn load_pending() {
+    let slot = LOAD_REQ.swap(-1, Ordering::AcqRel);
+    if slot < 0 {
+        return;
+    }
+    let g = SAVED.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(Some(s)) = g.get(slot as usize) else { return };
+    let Some((at, size)) = data_section() else { return };
+    if s.data.len() != size as usize {
+        return;
+    }
+    unsafe { std::ptr::copy_nonoverlapping(s.data.as_ptr(), at as usize as *mut u8, size as usize) };
+    NORUSH.store(s.norush, Ordering::Release);
+    *EXTRA.lock().unwrap_or_else(|e| e.into_inner()) = s.extra.clone();
+    let last_build = s.last_build;
+    with(|p| {
+        p.last_build = last_build;
+        p.armed = true;
+    });
+    LOADS.fetch_add(1, Ordering::AcqRel);
+}
+
 /// Start the no-rush sweep in this game, also taking out units of the `extra` types; returns
 /// the units it took out now. Game thread only.
 pub fn norush(l: &Layout, extra: Vec<i16>) -> i64 {
@@ -143,12 +303,33 @@ fn with<T>(f: impl FnOnce(&mut Plan) -> T) -> T {
 unsafe extern "thiscall" fn tick_hook(this: u32) {
     INSIDE.fetch_add(1, Ordering::AcqRel);
     let orig: unsafe extern "thiscall" fn(u32) = std::mem::transmute(ORIG.load(Ordering::Acquire) as usize);
-    orig(this);
     let l = LAYOUT.load(Ordering::Acquire);
+    // `at 0 save N`: the game as it goes into its first tick. (Not earlier: when the plan is armed
+    // the map is still loading, and a game put back to that point crashes.)
+    if !l.is_null() && SAVE_REQ.load(Ordering::Acquire) >= 0 && Ty::I32.read((*l).tick) == Some(0) {
+        let _ = catch_unwind(AssertUnwindSafe(|| save_pending(&*l)));
+    }
+    // The time from one tick to the next, in buckets: a short gap is the game simulating, a long
+    // one is a frame in between (drawing, input, waiting).
+    let now = std::time::Instant::now();
+    if let Ok(mut g) = GAPS.lock() {
+        if let Some(last) = g.0 {
+            let us = now.duration_since(last).as_micros() as u64;
+            let b = GAP_EDGES.iter().position(|&e| us < e).unwrap_or(GAP_EDGES.len());
+            g.1[b].0 += 1;
+            g.1[b].1 += us;
+        }
+        g.0 = Some(now);
+    }
+    orig(this);
+    TICK_NS.fetch_add(now.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    TICKS.fetch_add(1, Ordering::Relaxed);
     if !l.is_null() {
         // A panic must not cross into the game.
         let _ = catch_unwind(AssertUnwindSafe(|| {
+            load_pending();
             run_due(&*l);
+            save_pending(&*l);
             run_queue(&*l);
             if NORUSH.load(Ordering::Acquire) {
                 let left = Ty::I32.read((*l).norush_left).unwrap_or(0);
