@@ -29,7 +29,7 @@ the menu, and puts itself on core 0 when it starts) and runs below normal priori
 fight each other or the desktop. Cores
 are taken from the highest-numbered down (on hybrid Intel CPUs those are the efficiency cores, which
 leaves the fast ones to the desktop); SHCMAN_CORES=16-23 or 4,6,8 names them instead. At most
-SHCMAN_MAX_GAMES games run (default 8, and never more than there are cores for).
+SHCMAN_MAX_GAMES games run (default 12, and never more than there are cores for).
 
 Each game has its own lock: commands to different games run at the same time, and a game that is
 slow or stuck holds up only its own clients.
@@ -149,7 +149,7 @@ def cores():
 
 
 def max_games():
-    return min(int(os.environ.get("SHCMAN_MAX_GAMES", 8)), len(cores()))
+    return min(int(os.environ.get("SHCMAN_MAX_GAMES", 12)), len(cores()))
 
 
 def pin(pid, core):
