@@ -476,7 +476,7 @@ impl Action {
                     let rows: Vec<String> = crate::server::records(l, None)
                         .iter()
                         .filter(|r| r.owner > 0)
-                        .map(|r| format!("[{},{},{},{},{},{}]", r.id, r.owner, r.kind, r.x, r.y, r.stamp))
+                        .map(|r| format!("[{},{},{},{},{},{},{},{}]", r.id, r.owner, r.kind, r.x, r.y, r.stamp, r.need, r.have))
                         .collect();
                     o = o.raw("buildings", &shc_core::json::array(rows));
                 }

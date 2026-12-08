@@ -312,7 +312,7 @@ impl Wall {
         egui::TopBottomPanel::bottom("play").frame(egui::Frame::none().fill(PANEL).inner_margin(egui::Margin::symmetric(0.0, 8.0))).show_inside(ui, |ui| {
             if let Some(r) = &chosen {
                 ui.label(RichText::new(&r.title).strong());
-                ui.label(RichText::new(format!("score {:.1}   {} gold   {} people", r.score, commas(r.gold), r.people)).color(DIM));
+                ui.label(RichText::new(format!("score {:.2}   {} gold   {} people", r.score, commas(r.gold), r.people)).color(DIM));
             } else {
                 ui.label(RichText::new("No replay matches.").color(DIM));
             }
@@ -357,10 +357,10 @@ impl Wall {
                     "human" => RESEARCH,
                     _ => FG,
                 };
-                p.text(rect.left_top() + egui::vec2(8.0, 4.0), Align2::LEFT_TOP, format!("{:.1}", r.score), FontId::proportional(17.0), colour);
-                p.text(rect.left_top() + egui::vec2(62.0, 5.0), Align2::LEFT_TOP, short(&r.title), FontId::proportional(14.0), FG);
+                p.text(rect.left_top() + egui::vec2(8.0, 4.0), Align2::LEFT_TOP, format!("{:.2}", r.score), FontId::proportional(16.0), colour);
+                p.text(rect.left_top() + egui::vec2(72.0, 5.0), Align2::LEFT_TOP, short(&r.title), FontId::proportional(14.0), FG);
                 p.text(
-                    rect.left_top() + egui::vec2(62.0, 24.0),
+                    rect.left_top() + egui::vec2(72.0, 24.0),
                     Align2::LEFT_TOP,
                     format!("{} gold   {} people   {}", commas(r.gold), r.people, r.file),
                     FontId::proportional(12.0),

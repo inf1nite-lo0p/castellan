@@ -238,8 +238,8 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
                 .iter()
                 .map(|r| {
                     format!(
-                        "{{\"id\":{},\"owner\":{},\"kind\":{},\"x\":{},\"y\":{},\"stamp\":{}}}",
-                        r.id, r.owner, r.kind, r.x, r.y, r.stamp
+                        "{{\"id\":{},\"owner\":{},\"kind\":{},\"x\":{},\"y\":{},\"stamp\":{},\"workers_need\":{},\"workers\":{}}}",
+                        r.id, r.owner, r.kind, r.x, r.y, r.stamp, r.need, r.have
                     )
                 })
                 .collect();
@@ -1061,7 +1061,7 @@ const HELP: &[&str] = &[
     "check TYPE X Y                ask the game whether TYPE can be placed at X Y, and why not",
     "afford TYPE                   ask the game whether you can pay for TYPE now",
     "types                         placeable building types and their sizes: [type, size]",
-    "buildings [PLAYER]            list building records: id, owner, kind, x, y",
+    "buildings [PLAYER]            list building records: id, owner, kind, x, y, workers needed and present",
     "pending PLAYER GOOD N         set what a player has coming of a good (starting goods arrive from it); offline set-up only",
     "families on|off               off: hovels let out no women and children, as in multiplayer (stays until on or the game closes; offline only)",
     "aioff PLAYER                  stop a player's AI for the rest of the game, its town stays: an idle opponent (plan it at tick 1; offline only)",
@@ -1254,6 +1254,9 @@ pub(crate) struct Record {
     pub(crate) y: i64,
     /// The game's stamp for this record (commands about the building carry it).
     pub(crate) stamp: i64,
+    /// Workers the building takes, and has now.
+    pub(crate) need: i64,
+    pub(crate) have: i64,
 }
 
 /// One live unit record, as the `units` command lists it.
@@ -1323,6 +1326,8 @@ pub(crate) fn records(l: &Layout, owner: Option<u32>) -> Vec<Record> {
                 x: word(l.building.x),
                 y: word(l.building.y),
                 stamp: Ty::I32.read(rec + l.building.stamp).unwrap_or(-1),
+                need: word(l.building.workers_need),
+                have: word(l.building.workers_have),
             };
             owner.map_or(true, |o| r.owner == o as i64).then_some(r)
         })

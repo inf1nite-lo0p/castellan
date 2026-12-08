@@ -39,6 +39,11 @@ pub struct BuildingRecord {
     /// game ignores them if the record no longer has it (so a stale command cannot hit a
     /// building built later in the same slot).
     pub stamp: u32,
+    /// How many workers the building takes, and how many it has now (0 and 0 for a building
+    /// with no job: a hovel, a stockpile). Found by building more woodcutter's huts than there
+    /// were people: need 1, have 0 until a peasant is assigned; the worker's unit id follows.
+    pub workers_need: u32,
+    pub workers_have: u32,
 }
 
 /// One unit record's fields: offsets in the record, all 16-bit.
@@ -569,6 +574,8 @@ const CRUSADER_11: Layout = Layout {
         x: 0x102,
         y: 0x104,
         stamp: 0xEC,
+        workers_need: 0x1AC,
+        workers_have: 0x1AE,
     },
     units: 0x0177_F5A8,
     unit_stride: 0x490,
