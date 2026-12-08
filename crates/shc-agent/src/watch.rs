@@ -50,6 +50,7 @@ static LOG: Mutex<VecDeque<Seen>> = Mutex::new(VecDeque::new());
 
 unsafe extern "C" fn thunk<const ID: usize>() -> u32 {
     note(ID as u32);
+    retarget();
     let orig: Handler = std::mem::transmute(ORIG[ID].load(Ordering::Acquire) as usize);
     orig()
 }
@@ -86,6 +87,31 @@ fn note(id: u32) {
             log.pop_front();
         }
         log.push_back(Seen { seq, id, params, tick: Ty::I32.read(l.tick).unwrap_or(-1), run, run_frame, player, frame });
+    }
+}
+
+/// Marks a command queued by `commandas` (in the queue record's player field, which offline
+/// games do not use): the low byte is the player it is for.
+pub const AS_PLAYER: i32 = 0x7E00_0000;
+
+/// Offline, the game runs every command as the local player. When a command queued by
+/// `commandas` runs, point the acting player (set by the runner just before the handler) at the
+/// player it was queued for. Never panics.
+fn retarget() {
+    let l = LAYOUT.load(Ordering::Acquire);
+    if l.is_null() {
+        return;
+    }
+    let l: &Layout = unsafe { &*l };
+    if Ty::I32.read(l.command_mode) == Some(1) {
+        return; // packing, not running
+    }
+    let Some(i) = Ty::I32.read(l.command_queue + l.queue_index) else { return };
+    let rec = l.command_queue + l.queue_records + (i as u32).wrapping_mul(l.queue_stride);
+    let Some(p) = Ty::I32.read(rec + 4) else { return };
+    let p = p as i32;
+    if p & !0xFF == AS_PLAYER {
+        unsafe { ((l.command_queue + l.queue_acting) as usize as *mut i32).write_volatile(p & 0xFF) };
     }
 }
 

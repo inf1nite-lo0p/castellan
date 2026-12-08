@@ -298,12 +298,13 @@ impl Action {
                 Ok(Outcome::Command)
             }
             Action::CommandAs { player, id, params } => {
-                // The queue stamps each command with its own player field (the local player);
-                // point it at `player` for this one command only.
+                // Mark the record with the player (its player field is unused offline); the
+                // watch thunk retargets the acting player when the game runs it.
+                crate::watch::install(l)?;
                 let at = (l.command_queue + l.queue_player) as usize as *mut i32;
                 unsafe {
                     let was = at.read_volatile();
-                    at.write_volatile(player);
+                    at.write_volatile(crate::watch::AS_PLAYER | player);
                     queue(l, id as u32, &params);
                     at.write_volatile(was);
                 }

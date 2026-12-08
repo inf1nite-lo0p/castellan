@@ -832,6 +832,12 @@ fn others_offline_only(l: &Layout) -> Result<(), String> {
 /// Refuse unless the game is in a mode confirmed to be offline.
 pub(crate) fn offline(l: &Layout) -> Result<(), String> {
     let mode = Ty::I32.read(l.game_mode).ok_or("cannot read the game mode")?;
+    let net = Ty::I32.read(l.net_mode).ok_or("cannot read the network mode")?;
+    if net != 0 {
+        return Err(format!(
+            "refused: this is a multiplayer game (network mode {net}); commands never run in multiplayer"
+        ));
+    }
     if l.offline_modes.iter().any(|&m| m as i64 == mode) {
         Ok(())
     } else {

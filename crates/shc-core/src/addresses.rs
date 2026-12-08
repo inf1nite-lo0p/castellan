@@ -151,6 +151,11 @@ pub struct Layout {
     /// Modes confirmed to be offline single-player. Commands that change the game run only in
     /// these: the agent must never act in a multiplayer game.
     pub offline_modes: &'static [u32],
+    /// The network mode (`i32`, the command queue's +0x618): 0 offline, non-zero in a
+    /// multiplayer game. `game_mode` alone does not tell: a local multiplayer game on Aw-Lub
+    /// showed game mode 3, like a skirmish, with this at 1 (2026-12-08). The game itself tests
+    /// this one before sending commands over the network (0x47ABA0, 0x455CA6).
+    pub net_mode: u32,
     /// Tax level shown on the keep's slider: 0..=2 bribes, 3 none, 4..=11 rising taxes.
     pub tax: u32,
     /// The tax level the game last committed; equal to `tax` once a change is taken.
@@ -172,6 +177,10 @@ pub struct Layout {
     pub queue_stride: u32,
     pub queue_player: u32,
     pub queue_delay: u32,
+    /// The player a running command acts for (`i32`, offset from `command_queue`): the runner
+    /// sets it from the record's player field just before calling the handler (0x47ABA0: the
+    /// local player offline, else the slot whose network id matches).
+    pub queue_acting: u32,
     /// The game's frame counter (`i32`), stepped right before each tick (one ahead of `tick`).
     pub frame: u32,
     /// `void __thiscall queue_command(queue, int id)`: queue command `id` with the parameters
@@ -390,6 +399,7 @@ const CRUSADER_11: Layout = Layout {
     local_player: 0x0176_8E54,
     game_mode: 0x00D1_9EA8,
     offline_modes: &[3],
+    net_mode: 0x0168_7BF8,
     tax: 0x944,
     tax_committed: 0x950,
     fn_commit_tax: 0x0046_4C50,
@@ -416,6 +426,7 @@ const CRUSADER_11: Layout = Layout {
     queue_stride: 0x1C8,
     queue_player: 0x6A4,
     queue_delay: 0xE_18E8,
+    queue_acting: 0xE_1870,
     frame: 0x00D1_9ED8,
     fn_queue_command: 0x0048_00F0,
     command_params: 0x016D_9FB8,
