@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use shc_core::addresses::Layout;
 use shc_core::json::{array, string};
 use shc_core::protocol::{error, ok, Request};
-use shc_core::{win, PIPE_NAME};
+use shc_core::{pipe_name, win};
 
 use crate::gamethread;
 use crate::log;
@@ -38,7 +38,7 @@ pub fn run() {
         None => log::line("could not read the game's PE header"),
     }
     let mut store = Store::new();
-    let name = win::wide(PIPE_NAME);
+    let name = win::wide(&pipe_name(unsafe { win::GetCurrentProcessId() }));
     loop {
         let pipe = unsafe {
             win::CreateNamedPipeW(

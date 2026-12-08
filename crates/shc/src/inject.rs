@@ -11,9 +11,8 @@ use std::time::Duration;
 
 use shc_core::win::{self, Owned};
 
-const WINDOW_TITLE: &str = "Crusader";
-
-pub fn run(args: &[String]) -> Result<String, String> {
+/// Load the agent into game process `pid`; returns the agent's `info` reply.
+pub fn run(pid: u32, args: &[String]) -> Result<String, String> {
     let dll = match args {
         [] => default_dll()?,
         [flag, path] if flag == "--dll" => PathBuf::from(path),
@@ -22,16 +21,15 @@ pub fn run(args: &[String]) -> Result<String, String> {
     if !dll.is_file() {
         return Err(format!("agent DLL not found: {}", dll.display()));
     }
-    if crate::connect(Duration::ZERO).is_ok() {
-        return Err("an agent is already serving; run `shc unload` first".into());
+    if crate::connect(pid, Duration::ZERO).is_ok() {
+        return Err("an agent is already serving this game; run `shc unload` first".into());
     }
-    let pid = game_pid()?;
     let copy = std::env::temp_dir().join(format!("shc-agent-{pid}-{}.dll", std::process::id()));
     std::fs::copy(&dll, &copy).map_err(|e| format!("copying the agent to {}: {e}", copy.display()))?;
     load_library(pid, &copy)?;
     // The agent opens its pipe from a new thread: wait for it to answer.
-    let pipe =
-        crate::connect(Duration::from_secs(5)).map_err(|e| format!("loaded, but the agent does not answer: {e}"))?;
+    let pipe = crate::connect(pid, Duration::from_secs(5))
+        .map_err(|e| format!("loaded, but the agent does not answer: {e}"))?;
     let mut out = pipe.try_clone().map_err(|e| e.to_string())?;
     writeln!(out, "info").map_err(|e| e.to_string())?;
     let mut reply = String::new();
@@ -43,20 +41,6 @@ pub fn run(args: &[String]) -> Result<String, String> {
 fn default_dll() -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     Ok(exe.with_file_name("shc_agent.dll"))
-}
-
-fn game_pid() -> Result<u32, String> {
-    let title = win::wide(WINDOW_TITLE);
-    let hwnd = unsafe { win::FindWindowW(null_mut(), title.as_ptr()) };
-    if hwnd.is_null() {
-        return Err(format!("no game window titled {WINDOW_TITLE:?}"));
-    }
-    let mut pid = 0;
-    unsafe { win::GetWindowThreadProcessId(hwnd, &mut pid) };
-    if pid == 0 {
-        return Err("could not get the game's process id".into());
-    }
-    Ok(pid)
 }
 
 fn load_library(pid: u32, dll: &std::path::Path) -> Result<(), String> {

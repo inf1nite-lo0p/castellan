@@ -13,5 +13,11 @@ pub mod version;
 #[cfg(windows)]
 pub mod win;
 
-/// The named pipe the agent serves on.
-pub const PIPE_NAME: &str = r"\\.\pipe\shc-bridge";
+/// The named pipe the agent in game process `pid` serves on: one per game, so several games can
+/// run side by side.
+pub fn pipe_name(pid: u32) -> String {
+    format!(r"\\.\pipe\shc-bridge-{pid}")
+}
+
+/// The game window's title.
+pub const WINDOW_TITLE: &str = "Crusader";

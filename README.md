@@ -13,7 +13,7 @@ Offline only: the agent will refuse to act in a multiplayer game.
                        JSON lines                    reads memory, calls game functions
 ```
 
-* **shc-agent**: a 32-bit DLL loaded into the game. It serves `\\.\pipe\shc-bridge`:
+* **shc-agent**: a 32-bit DLL loaded into the game. It serves `\\.\pipe\shc-bridge-PID`:
   one command per line in, one JSON line out.
 * **shc**: the client. `shc inject` loads the agent; `shc <command>` sends one command;
   `shc -` streams commands from stdin.
@@ -37,6 +37,9 @@ Outputs `target/i686-pc-windows-msvc/release/{shc.exe, shc_agent.dll}`.
 
 ```
 shc inject                      # game running; prints the agent's info
+shc games                       # the running games: {"pid":24248,"agent":true}
+shc --game 24248 state          # with several games running, pick one (or set SHC_GAME=24248)
+shc inject --game all           # load the agent into every running game
 shc state                       # your town: date, speed, tax, rations, people, popularity, gold, goods
 shc state 2                     # another player (players are numbered 1..=8)
 shc tax 4                       # 0-2 bribes, 3 none, 4-11 taxes

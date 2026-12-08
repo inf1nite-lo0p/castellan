@@ -6,7 +6,6 @@
 //! game's message loop delivers it. No game code is patched.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::ptr::null_mut;
 use std::sync::atomic::{AtomicIsize, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{mpsc, Mutex};
 use std::time::Duration;
@@ -33,18 +32,14 @@ unsafe extern "system" fn wndproc(hwnd: win::HWND, msg: u32, w: usize, l: isize)
     win::CallWindowProcW(PREV.load(Ordering::Acquire), hwnd, msg, w, l)
 }
 
+/// This process's game window (other games may be running too).
 fn game_window() -> Result<win::HWND, String> {
-    let title = win::wide("Crusader");
-    let hwnd = unsafe { win::FindWindowW(null_mut(), title.as_ptr()) };
-    if hwnd.is_null() {
-        return Err("the game window is not there".into());
-    }
-    let mut pid = 0;
-    unsafe { win::GetWindowThreadProcessId(hwnd, &mut pid) };
-    if pid != unsafe { win::GetCurrentProcessId() } {
-        return Err("the window titled Crusader belongs to another process".into());
-    }
-    Ok(hwnd)
+    let me = unsafe { win::GetCurrentProcessId() };
+    win::windows_titled(shc_core::WINDOW_TITLE)
+        .into_iter()
+        .find(|&(_, pid)| pid == me)
+        .map(|(hwnd, _)| hwnd)
+        .ok_or_else(|| "this process has no game window".into())
 }
 
 fn install() -> Result<win::HWND, String> {

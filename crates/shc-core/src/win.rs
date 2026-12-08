@@ -112,7 +112,26 @@ extern "system" {
     pub fn PostMessageW(hwnd: HWND, msg: u32, w: usize, l: isize) -> BOOL;
     pub fn RegisterWindowMessageW(name: *const u16) -> u32;
     pub fn FindWindowW(class: *const u16, title: *const u16) -> HWND;
+    pub fn FindWindowExW(parent: HWND, after: HWND, class: *const u16, title: *const u16) -> HWND;
     pub fn GetWindowThreadProcessId(hwnd: HWND, pid: *mut u32) -> u32;
+}
+
+/// Every top-level window titled `title`, with its process id.
+pub fn windows_titled(title: &str) -> Vec<(HWND, u32)> {
+    let title = wide(title);
+    let mut out = Vec::new();
+    let mut after: HWND = std::ptr::null_mut();
+    loop {
+        after = unsafe { FindWindowExW(std::ptr::null_mut(), after, std::ptr::null(), title.as_ptr()) };
+        if after.is_null() || out.len() >= 256 {
+            return out;
+        }
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(after, &mut pid) };
+        if pid != 0 {
+            out.push((after, pid));
+        }
+    }
 }
 
 /// A NUL-terminated UTF-16 copy of `s`, for the W functions.
