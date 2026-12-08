@@ -52,7 +52,8 @@ shc afford 54                   # can you pay for it now? (goods in stores only)
 shc types                       # every placeable building type and its size
 shc setup                       # the skirmish settings: map, each player's lord and team
 shc setup map Aw-Lub-1x1-By_Ahilles   # any map in the maps folder (shc maps lists them)
-shc setup lord 2 sultan         # player 2's AI lord, by name or number (Rat 1 ... Abbot 16)
+shc setup lord 2 sultan         # player 2's AI lord, by name or number (Rat 1 ... Abbot 16); adds player 2 if absent
+shc setup lord 2 remove         # take player 2 out of the game (`none` keeps them, with no AI)
 shc setup position 1 0          # where player 1 starts: one of the map's start positions 0..7 (swaps with whoever is there)
 shc popularity                  # the scribe's popularity factors: food, tax, crowding, fear, religion, ale (+ coverage, good/bad things, work speed)
 shc costs                       # every building kind's cost: wood, stone, iron, pitch, gold
@@ -68,7 +69,8 @@ shc sleep 3 on                  # every building of kind 3 (woodcutters) sleeps,
 shc delete 19                   # delete a building; the game's own delete check decides what may go
 shc command 38 0 2              # low-level: queue player command 38 with parameters, as the UI does (offline only)
 shc setup team 2 1              # teams: not supported yet (the game resets them when a skirmish starts)
-shc restart                     # start a game with those settings; replies once the starting goods are in
+shc restart                     # start a game with those settings (also from the main menu) and check that map loaded
+shc quit                        # to the main menu, from an offline game or the intro
 shc watch on                    # note every command the game runs: then act in the GUI...
 shc watch                       # ...and read them: [{"seq":0,"id":34,"params":[5,0,0,0,0,0]}] (tax 5)
 shc text 77 22                  # a line of the game's text (group 77 holds the placement messages)
@@ -127,5 +129,5 @@ note on how it was confirmed.
 | 2 | Live state: date, speed, tax, rations, people, housing, popularity, gold, goods | done (food types next) |
 | 3 | Commands on the game thread: tax, rations, speed | done |
 | 4 | Building placement through the game's own command queue | done (type table and walls next) |
-| 5 | Skirmish setup and restart without the menus | map, lords, restart done; teams and adding or removing players next |
+| 5 | Skirmish setup and restart without the menus | map, lords, adding and removing players, restart (also from the menu), quit done; teams next |
 | 6 | Map and tile data | |

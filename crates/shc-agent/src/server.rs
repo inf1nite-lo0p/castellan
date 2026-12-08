@@ -249,11 +249,44 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
                     .finish(),
             )
         }
+        "quit" => {
+            // Back to the main menu, the way the game's own menu does it; offline only.
+            let l = layout()?;
+            let at_menu = || Ty::I32.read(l.game_mode) == Some(0) && Ty::I32.read(l.screens + 0x18) == Some(l.menu_screen as i64);
+            if at_menu() {
+                return done(ok().bool("menu", true).str("note", "already at the main menu").finish());
+            }
+            // In an offline game, or on any front-end screen (the intro too) of an offline game.
+            can_start(l)?;
+            gamethread::run(move || -> Result<(), String> {
+                can_start(l)?;
+                schedule::disarm();
+                unsafe {
+                    let set: unsafe extern "thiscall" fn(u32, i32, i32) = std::mem::transmute(l.fn_screen as usize);
+                    set(l.screens, l.menu_screen, 0);
+                }
+                Ok(())
+            })??;
+            let end = Instant::now() + Duration::from_secs(10);
+            let menu = at_menu;
+            while !menu() && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            if !menu() {
+                return Err(format!(
+                    "the main menu did not come up (screen {:?}, game mode {:?})",
+                    Ty::I32.read(l.screens + 0x18),
+                    Ty::I32.read(l.game_mode)
+                ));
+            }
+            done(ok().bool("menu", true).finish())
+        }
         "restart" => {
             let l = layout()?;
-            offline(l)?;
+            can_start(l)?;
+            let want = settings_map(l);
             let start_tick = gamethread::run(move || -> Result<i64, String> {
-                offline(l)?;
+                can_start(l)?;
                 unsafe {
                     let prepare: unsafe extern "thiscall" fn(u32) = std::mem::transmute(l.fn_prepare_settings as usize);
                     let start: unsafe extern "C" fn(i32) = std::mem::transmute(l.fn_start_game as usize);
@@ -271,6 +304,11 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
             })??;
             let name = mem::read(l.map_name, 80).unwrap_or_default();
             let name = String::from_utf8_lossy(name.split(|&b| b == 0).next().unwrap_or(&[])).to_string();
+            // The game loads `map_name`, which prepare_settings copied from the settings: they
+            // must agree, or a different map than the one asked for was started.
+            if !name.eq_ignore_ascii_case(&want) {
+                return Err(format!("started map {name:?}, but the settings name {want:?}"));
+            }
             if req.args.first() == Some(&"nowait") {
                 // Reply as soon as the map is loaded, while the starting goods are still counting
                 // in: moving the starting stockpile is only possible then (deleting a stockpile
@@ -302,7 +340,7 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
             let l = layout()?;
             let what = req.args.first().copied().unwrap_or("");
             if !what.is_empty() {
-                offline(l)?;
+                can_start(l)?;
             }
             let set = l.settings;
             let st = l.setup;
@@ -346,8 +384,17 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
                             let from = (0..st.slots)
                                 .find(|&i| at(i).read_volatile() == who)
                                 .ok_or_else(|| format!("player {player} has no start position in this game"))?;
+                            // Whoever starts at `slot` moves to the player's old position; any
+                            // other (stale) entry for the player is cleared.
                             let other = at(slot).read_volatile();
-                            at(from).write_volatile(other);
+                            for i in 0..st.slots {
+                                if at(i).read_volatile() == who {
+                                    at(i).write_volatile(st.slot_empty);
+                                }
+                            }
+                            if other != who {
+                                at(from).write_volatile(other);
+                            }
                             at(slot).write_volatile(who);
                         }
                         Ok(())
@@ -361,19 +408,33 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
                     }
                     let p = player as u32;
                     let in_game = Ty::U8.read(set + st.team + p).ok_or("cannot read the settings")? != 255;
-                    if !in_game {
-                        return Err(format!(
-                            "player {p} is not in this game (adding players is not mapped yet)"
-                        ));
-                    }
+                    let me = local_player(l).unwrap_or(1);
                     let lord_at = set + st.lord + 4 * p;
-                    if what == "lord" {
+                    if what == "lord" && req.args.get(2) == Some(&"remove") {
+                        // Take the player out of the game: no team, no start position, no lord.
+                        if p == me {
+                            return Err("you cannot remove yourself".into());
+                        }
+                        gamethread::run(move || unsafe {
+                            for i in 0..st.slots {
+                                let at = (set + st.slot + i) as usize as *mut u8;
+                                if at.read_volatile() == (p - 1) as u8 {
+                                    at.write_volatile(st.slot_empty);
+                                }
+                            }
+                            ((set + st.team + p) as usize as *mut u8).write_volatile(255);
+                            (lord_at as usize as *mut i32).write_volatile(0);
+                        })?;
+                    } else if what == "lord" {
                         let arg = req.str(2, "lord (number or name, e.g. 7 or sultan)")?;
-                        if Ty::I32.read(lord_at) == Some(0) {
-                            return Err(format!("player {p} is a human player"));
+                        if p == me {
+                            return Err(format!("player {p} is you"));
                         }
                         let lord = match shc_core::protocol::parse_int(arg) {
                             Some(n) if (1..=st.lords as i64).contains(&n) => n as i32,
+                            // No AI: the player only does what it is told (`commandas`), for
+                            // replaying a recorded multiplayer game.
+                            _ if arg == "none" => 0,
                             Some(_) => return Err(format!("lord must be 1..={}", st.lords)),
                             None => {
                                 let names = gamethread::run(move || lord_names(l))?;
@@ -384,7 +445,29 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
                                 i as i32 + 1
                             }
                         };
-                        gamethread::run(move || unsafe { (lord_at as usize as *mut i32).write_volatile(lord) })?;
+                        gamethread::run(move || -> Result<(), String> {
+                            unsafe {
+                                if !in_game {
+                                    // Add the player: team 0 (for themselves) and one start
+                                    // position, the first free one (`setup position` moves them).
+                                    let at = |i: u32| (set + st.slot + i) as usize as *mut u8;
+                                    for i in 0..st.slots {
+                                        if at(i).read_volatile() == (p - 1) as u8 {
+                                            at(i).write_volatile(st.slot_empty);
+                                        }
+                                    }
+                                    let free = (0..st.slots)
+                                        .find(|&i| at(i).read_volatile() == st.slot_empty)
+                                        .ok_or("no free start position on this map")?;
+                                    at(free).write_volatile((p - 1) as u8);
+                                    ((set + st.team + p) as usize as *mut u8).write_volatile(0);
+                                }
+                                (lord_at as usize as *mut i32).write_volatile(lord);
+                            }
+                            Ok(())
+                        })??;
+                    } else if !in_game {
+                        return Err(format!("player {p} is not in this game"));
                     } else {
                         // Starting a skirmish puts every team back to 0 (checked: both set to 1, both
                         // 0 in the game after `restart`); refuse until the real source is found.
@@ -689,9 +772,9 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
             // A multiplayer game's seed is shared by every player, so a recorded seed and the
             // players' commands replay it.
             let l = layout()?;
-            if let Some(_) = req.args.first() {
+            if !req.args.is_empty() {
                 let v = req.int(0, "seed")?;
-                offline(l)?;
+                can_start(l)?;
                 gamethread::run(move || unsafe { (l.random_seed as usize as *mut i32).write_volatile(v as i32) })?;
             }
             done(ok().int("seed", Ty::I32.read(l.random_seed).ok_or("cannot read the seed")?).finish())
@@ -707,7 +790,9 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
             let sub = Request::parse(&rest).ok_or("missing the action (build, delete, tax, rations, market, sleep, command, speed, snapshot)")?;
             let action = Action::parse(l, &sub)?
                 .ok_or_else(|| format!("{:?} cannot be planned (actions: build, delete, tax, rations, market, sleep KIND on|off, command, speed, snapshot)", sub.cmd))?;
-            offline(l)?;
+            // Planning is allowed wherever a game may be started (also the main menu); each
+            // action still checks the game is offline when it runs.
+            can_start(l)?;
             gamethread::run(move || schedule::install(l))??;
             let n = schedule::add(l, tick as u32, rest, action)?;
             done(ok().int("tick", tick).int("pending", n as i64).finish())
@@ -761,10 +846,11 @@ const HELP: &[&str] = &[
     "afford TYPE                   ask the game whether you can pay for TYPE now",
     "types                         placeable building types and their sizes: [type, size]",
     "buildings [PLAYER]            list building records: id, owner, kind, x, y",
-    "restart [nowait]              start the current map again with the same settings; waits for the starting goods unless nowait (offline only)",
+    "quit                          go to the main menu: from an offline game, or skip the intro",
+    "restart [nowait]              start the settings' map (also from the main menu) and check that map loaded; waits for the starting goods unless nowait (offline only)",
     "maps                          the maps in the game's maps folder",
     "setup                         the skirmish settings restart uses: map, players' lords and teams",
-    "setup map NAME | lord PLAYER LORD | position PLAYER POS | team PLAYER TEAM   change them (offline only)",
+    "setup map NAME | lord PLAYER LORD|none|remove | position PLAYER POS | team PLAYER TEAM   change them (offline only)",
     "speed N                       set the game speed: 20..=90 like the game, up to 100000 for training (offline only)",
     "costs                         every building kind's cost: wood, stone, iron, pitch, gold",
     "prices                        market prices: buy and sell price for 5 units",
@@ -829,11 +915,33 @@ fn others_offline_only(l: &Layout) -> Result<(), String> {
     offline(l).map_err(|_| "other players' towns are only shown in offline games".to_string())
 }
 
+/// The map named in the skirmish settings (what `restart` starts).
+fn settings_map(l: &Layout) -> String {
+    let raw = mem::read(l.settings + l.setup.map, 80).unwrap_or_default();
+    String::from_utf8_lossy(raw.split(|&b| b == 0).next().unwrap_or(&[])).to_string()
+}
+
+/// Refuse unless a single-player game may be set up and started here: offline, and either in
+/// a single-player game or in the main menu (no game running).
+pub(crate) fn can_start(l: &Layout) -> Result<(), String> {
+    if offline(l).is_ok() {
+        return Ok(());
+    }
+    let mode = Ty::I32.read(l.game_mode).ok_or("cannot read the game mode")?;
+    let net = Ty::I32.read(l.net_mode).ok_or("cannot read the network mode")?;
+    if mode == 0 && (net == 0 || net == 0x63) {
+        return Ok(());
+    }
+    offline(l)
+}
+
 /// Refuse unless the game is in a mode confirmed to be offline.
 pub(crate) fn offline(l: &Layout) -> Result<(), String> {
     let mode = Ty::I32.read(l.game_mode).ok_or("cannot read the game mode")?;
     let net = Ty::I32.read(l.net_mode).ok_or("cannot read the network mode")?;
-    if net != 0 {
+    // 0 offline; 0x63 (99) is what an offline game shows after a multiplayer session, and the
+    // game treats it as offline too (0x47ABA0, 0x455CAF).
+    if net != 0 && net != 0x63 {
         return Err(format!(
             "refused: this is a multiplayer game (network mode {net}); commands never run in multiplayer"
         ));

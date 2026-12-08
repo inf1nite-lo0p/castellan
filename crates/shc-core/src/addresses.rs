@@ -151,8 +151,8 @@ pub struct Layout {
     /// Modes confirmed to be offline single-player. Commands that change the game run only in
     /// these: the agent must never act in a multiplayer game.
     pub offline_modes: &'static [u32],
-    /// The network mode (`i32`, the command queue's +0x618): 0 offline, non-zero in a
-    /// multiplayer game. `game_mode` alone does not tell: a local multiplayer game on Aw-Lub
+    /// The network mode (`i32`, the command queue's +0x618): 0 offline (0x63 in an offline game
+    /// after a multiplayer session; the game treats both as offline), else multiplayer. `game_mode` alone does not tell: a local multiplayer game on Aw-Lub
     /// showed game mode 3, like a skirmish, with this at 1 (2026-12-08). The game itself tests
     /// this one before sending commands over the network (0x47ABA0, 0x455CA6).
     pub net_mode: u32,
@@ -281,6 +281,14 @@ pub struct Layout {
     /// `void start_game(int zero)` (cdecl): loads `map_name` + ".map" and starts it with the
     /// settings. Called by the front end (single player) and by the multiplayer start command.
     pub fn_start_game: u32,
+    /// The screen manager (`this` for `fn_screen`); the screen shown is at +0x18.
+    pub screens: u32,
+    /// `void __thiscall set_screen(screens, int screen, int arg)`: switches to `screen` (the game
+    /// loop then runs its enter function). The game's own "back to the main menu" calls it with
+    /// `menu_screen`, 0 (0x426BE9); the menu's enter function (0x426C00) sets `game_mode` to 0.
+    pub fn_screen: u32,
+    /// The main menu screen (41); a game in play shows screen 29.
+    pub menu_screen: i32,
     /// `void commit_tax(void)`: takes the local player's `tax` (plays the speech, stamps the
     /// time). The keep panel calls it after drawing its slider.
     pub fn_commit_tax: u32,
@@ -420,6 +428,9 @@ const CRUSADER_11: Layout = Layout {
     },
     fn_prepare_settings: 0x0048_A000,
     fn_start_game: 0x0042_D690,
+    screens: 0x00D1_9E40,
+    fn_screen: 0x0046_D270,
+    menu_screen: 0x29,
     command_queue: 0x0168_75E0,
     queue_index: 0x2_D72C,
     queue_records: 0x3_C584,

@@ -75,7 +75,7 @@ impl Action {
             }
             "delete" => {
                 let id = req.int(0, "building id (from `buildings`)")?;
-                let last = Ty::I32.read(l.buildings).unwrap_or(0) as i64;
+                let last = Ty::I32.read(l.buildings).unwrap_or(0);
                 if !(1..=last.max(1) + 2000).contains(&id) {
                     return Err(format!("no building {id}"));
                 }
@@ -198,7 +198,7 @@ impl Action {
                 }
             }
             Action::Delete { id } => {
-                let last = Ty::I32.read(l.buildings).unwrap_or(0) as i64;
+                let last = Ty::I32.read(l.buildings).unwrap_or(0);
                 if !(1..=last).contains(&(id as i64)) {
                     return Err(format!("no building {id}"));
                 }
@@ -318,8 +318,19 @@ impl Action {
                 let player = local_player(l)?;
                 let state = crate::server::state_json(l, player);
                 let pop = crate::server::popularity_json(l, player)?;
+                // Every player with a town (offline only, like everything here), for checking
+                // replays of multiplayer games.
+                let others: Vec<String> = (1..=l.max_player)
+                    .filter(|&p| l.addr(p, l.field("housing").map(|f| f.offset).unwrap_or(0)).and_then(|a| Ty::I32.read(a)).unwrap_or(0) > 0)
+                    .map(|p| crate::server::state_json(l, p))
+                    .collect();
                 Ok(Outcome::Snapshot(
-                    Obj::new().bool("ok", true).raw("state", &state).raw("popularity", &pop).finish(),
+                    Obj::new()
+                        .bool("ok", true)
+                        .raw("state", &state)
+                        .raw("popularity", &pop)
+                        .raw("players", &shc_core::json::array(others))
+                        .finish(),
                 ))
             }
         }
