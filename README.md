@@ -47,7 +47,11 @@ shc buildings 1                 # building records: id, owner, kind, x, y
 shc check 54 230 345            # would the game allow a hovel there? if not, the game's own reason
 shc afford 54                   # can you pay for it now? (goods in stores only)
 shc types                       # every placeable building type and its size
-shc restart                     # start the current map again; replies once the starting goods are in
+shc setup                       # the skirmish settings: map, each player's lord and team
+shc setup map Aw-Lub-1x1-By_Ahilles   # any map in the maps folder (shc maps lists them)
+shc setup lord 2 sultan         # player 2's AI lord, by name or number (Rat 1 ... Abbot 16)
+shc setup team 2 1              # allies share a team
+shc restart                     # start a game with those settings; replies once the starting goods are in
 shc text 77 22                  # a line of the game's text (group 77 holds the placement messages)
 shc unload                      # remove the agent (puts the game's window procedure back)
 ```
@@ -104,5 +108,5 @@ note on how it was confirmed.
 | 2 | Live state: date, speed, tax, rations, people, housing, popularity, gold, goods | done (food types next) |
 | 3 | Commands on the game thread: tax, rations, speed | done |
 | 4 | Building placement through the game's own command queue | done (type table and walls next) |
-| 5 | Skirmish setup and restart without the menus | restart done; choosing map, lords, teams next |
+| 5 | Skirmish setup and restart without the menus | map, lords, teams, restart done; adding or removing players next |
 | 6 | Map and tile data | |

@@ -371,6 +371,118 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
                 None => o.finish(),
             })
         }
+        "maps" => {
+            let names = map_files()?;
+            done(
+                ok().int("count", names.len() as i64)
+                    .raw("maps", &array(names.iter().map(|n| string(n))))
+                    .finish(),
+            )
+        }
+        "setup" => {
+            let l = layout()?;
+            let what = req.args.first().copied().unwrap_or("");
+            if !what.is_empty() {
+                offline(l)?;
+            }
+            let set = l.settings;
+            let st = l.setup;
+            match what {
+                "" => {}
+                "map" => {
+                    let want = req.args[1..].join(" ");
+                    if want.is_empty() {
+                        return Err("missing argument: map name (see `maps`)".into());
+                    }
+                    let squash = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+                    let name = map_files()?
+                        .into_iter()
+                        .find(|m| squash(m) == squash(&want))
+                        .ok_or_else(|| format!("no map called {want:?} in the maps folder (see `maps`)"))?;
+                    if name.len() >= st.map_len as usize || !name.is_ascii() {
+                        return Err(format!("map name {name:?} does not fit the game's settings"));
+                    }
+                    gamethread::run(move || unsafe {
+                        let at = (set + st.map) as usize as *mut u8;
+                        for (i, b) in name.bytes().chain(std::iter::once(0)).enumerate() {
+                            at.add(i).write_volatile(b);
+                        }
+                    })?;
+                }
+                "lord" | "team" => {
+                    let player = req.int(1, "player")?;
+                    let (lo, hi) = (1, l.max_player as i64);
+                    if !(lo..=hi).contains(&player) {
+                        return Err(format!("player must be {lo}..={hi}"));
+                    }
+                    let p = player as u32;
+                    let in_game = Ty::U8.read(set + st.slot + p).ok_or("cannot read the settings")? != 255;
+                    if !in_game {
+                        return Err(format!(
+                            "player {p} is not in this game (adding players is not mapped yet)"
+                        ));
+                    }
+                    let lord_at = set + st.lord + 4 * p;
+                    if what == "lord" {
+                        let arg = req.str(2, "lord (number or name, e.g. 7 or sultan)")?;
+                        if Ty::I32.read(lord_at) == Some(0) {
+                            return Err(format!("player {p} is a human player"));
+                        }
+                        let lord = match shc_core::protocol::parse_int(arg) {
+                            Some(n) if (1..=st.lords as i64).contains(&n) => n as i32,
+                            Some(_) => return Err(format!("lord must be 1..={}", st.lords)),
+                            None => {
+                                let names = gamethread::run(move || lord_names(l))?;
+                                let i = names
+                                    .iter()
+                                    .position(|n| n.eq_ignore_ascii_case(arg))
+                                    .ok_or_else(|| format!("no lord called {arg:?}; lords: {}", names.join(", ")))?;
+                                i as i32 + 1
+                            }
+                        };
+                        gamethread::run(move || unsafe { (lord_at as usize as *mut i32).write_volatile(lord) })?;
+                    } else {
+                        let team = req.int(2, "team (1..=8)")?;
+                        if !(1..=8).contains(&team) {
+                            return Err("team must be 1..=8".into());
+                        }
+                        let at = set + st.team + p;
+                        gamethread::run(move || unsafe { (at as usize as *mut i8).write_volatile(team as i8) })?;
+                    }
+                }
+                _ => {
+                    return Err(format!(
+                        "setup takes map NAME, lord PLAYER LORD or team PLAYER TEAM, not {what:?}"
+                    ))
+                }
+            }
+            // Show the settings as they are now; `restart` starts a game with them.
+            let names = gamethread::run(move || lord_names(l))?;
+            let map = mem::read(set + st.map, st.map_len).unwrap_or_default();
+            let map = String::from_utf8_lossy(map.split(|&b| b == 0).next().unwrap_or(&[])).to_string();
+            let mut players = Vec::new();
+            for p in 1..=l.max_player {
+                if Ty::U8.read(set + st.slot + p) == Some(255) {
+                    continue;
+                }
+                let lord = Ty::I32.read(set + st.lord + 4 * p).unwrap_or(-1);
+                let team = Ty::U8.read(set + st.team + p).map(|t| t as i8 as i64).unwrap_or(-1);
+                let name = match lord {
+                    0 => "human".to_string(),
+                    n => names.get(n as usize - 1).cloned().unwrap_or_else(|| "?".into()),
+                };
+                players.push(format!(
+                    "{{\"player\":{p},\"lord\":{lord},\"name\":{},\"team\":{team}}}",
+                    string(&name)
+                ));
+            }
+            done(
+                ok().str("map", &map)
+                    .raw("players", &array(players))
+                    .str("note", "restart starts a game with these")
+                    .finish(),
+            )
+        }
         "speed" => {
             let l = layout()?;
             let speed = req.int(0, "speed (20..=90)")?;
@@ -490,6 +602,9 @@ const HELP: &[&str] = &[
     "types                         placeable building types and their sizes: [type, size]",
     "buildings [PLAYER]            list building records: id, owner, kind, x, y",
     "restart                       start the current map again with the same settings; waits for gold to settle (offline only)",
+    "maps                          the maps in the game's maps folder",
+    "setup                         the skirmish settings restart uses: map, players' lords and teams",
+    "setup map NAME | lord PLAYER LORD | team PLAYER TEAM   change them (offline only)",
     "speed N                       set the game speed, 20..=90 (offline only)",
     "rations LEVEL                 set rations: 0 none, 1 half, 2 normal, 3 extra, 4 double (offline only)",
     "tax LEVEL                     set your tax: 0-2 bribes, 3 none, 4-11 taxes (offline only)",
@@ -671,4 +786,28 @@ fn settle(l: &Layout) -> (bool, Option<i64>) {
         }
     }
     (false, gold(false))
+}
+
+/// The maps in the game's `maps` folder, without `.map`, sorted.
+fn map_files() -> Result<Vec<String>, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("cannot find the game folder: {e}"))?;
+    let dir = exe.with_file_name("maps");
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .map_err(|e| format!("cannot list {}: {e}", dir.display()))?
+        .filter_map(|e| {
+            let name = e.ok()?.file_name().into_string().ok()?;
+            let stem = name.strip_suffix(".map").or_else(|| name.strip_suffix(".MAP"))?;
+            Some(stem.to_string())
+        })
+        .collect();
+    names.sort_by_key(|n| n.to_lowercase());
+    Ok(names)
+}
+
+/// The AI lords' names, lord 1 first, from the game's text.
+fn lord_names(l: &Layout) -> Vec<String> {
+    let (group, first, step) = l.setup.lord_text;
+    (1..=l.setup.lords)
+        .map(|n| unsafe { game_text(l, group, first + step * n) }.unwrap_or_else(|| format!("lord {n}")))
+        .collect()
 }

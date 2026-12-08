@@ -37,6 +37,25 @@ pub struct BuildingRecord {
     pub y: u32,
 }
 
+/// The skirmish settings block's fields: offsets in `settings`, as `prepare_settings` copies
+/// them into the game. Per-player tables are indexed by player number (1..=8; entry 0 unused).
+#[derive(Clone, Copy, Debug)]
+pub struct Setup {
+    /// The map name, NUL-terminated, `map_len` bytes with the NUL.
+    pub map: u32,
+    pub map_len: u32,
+    /// `i8` per player: team. Players with the same team are allies.
+    pub team: u32,
+    /// `u8` per player: 255 where no one plays (inferred: the free slots of a 1v1 hold 255).
+    pub slot: u32,
+    /// `i32` per player: the AI lord, 0 for a human.
+    pub lord: u32,
+    /// Lords are numbered 1..=lords.
+    pub lords: u32,
+    /// Lord `n`'s name is `text(lord_text.0, lord_text.1 + lord_text.2 * n)`.
+    pub lord_text: (u32, u32, u32),
+}
+
 /// Everything address-specific about one build.
 #[derive(Clone, Copy, Debug)]
 pub struct Layout {
@@ -137,6 +156,7 @@ pub struct Layout {
     pub map_name: u32,
     /// The skirmish settings block (`this` for `fn_prepare_settings`).
     pub settings: u32,
+    pub setup: Setup,
     /// `void __thiscall prepare_settings(settings)`: the front end calls it before starting a
     /// single-player game.
     pub fn_prepare_settings: u32,
@@ -191,6 +211,12 @@ impl Layout {
 ///   sizes 4, 6, 9 from `building_size`.
 /// * `buildings`: the stockpile delivery code indexes records by `n * 812` from 0x1A49AD8;
 ///   records 1-9 and 19-22 were ours (owner word +0xEA = 1), 10-18 Sultan's, the header said 22.
+/// * `setup`: `prepare_settings` (0x48A000) copies the name at +8 to `map_name`, and for players
+///   0..=8 the bytes at +0x58 and +0x61 and the ints at +0x84 and +0xA8. The game tests the copy
+///   of +0x84 (`[player*4 + 0x1687CF4]`) against 0 throughout the AI code, and it held 7 for
+///   player 2, our Sultan; text group 79 has the lords' names 9 entries apart from 239 (Rat),
+///   giving Rat 1 ... Sultan 7 ... Abbot 16. The copy of +0x58 is compared between two players
+///   (0x4A56D7) as sides; it held 1 and 2 for the two players of a 1v1.
 /// * `goods_pending`: block snapshots at each step of the starting count-up after `restart`
 ///   showed +0xDD8 = 700, 620, 52, 0 while gold went 2300, 2380, 2948, 3000, and +0xDA4 = 100,
 ///   92, 0 while wood went 50, 58, 150: the array at +0xD9C (wood is good 2) holds what is still
@@ -241,6 +267,15 @@ const CRUSADER_11: Layout = Layout {
     rations: 0x948,
     map_name: 0x0176_4F4C,
     settings: 0x008F_5240,
+    setup: Setup {
+        map: 0x8,
+        map_len: 0x50,
+        team: 0x58,
+        slot: 0x61,
+        lord: 0x84,
+        lords: 16,
+        lord_text: (79, 230, 9),
+    },
     fn_prepare_settings: 0x0048_A000,
     fn_start_game: 0x0042_D690,
     command_queue: 0x0168_75E0,
