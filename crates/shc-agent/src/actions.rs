@@ -32,10 +32,16 @@ pub enum Action {
     /// No-rush like a multiplayer game's: start the game's own countdown and take every
     /// troop out of play (a no-rush start has none).
     NoRush(i32, Vec<i16>),
+    /// Set what a player has coming of a good (the start's goods arrive from here): offline
+    /// set-up, e.g. giving an AI the starting gold a human opponent had.
+    Pending { player: u32, good: u32, value: i32 },
+    /// `families off`: hovels let out no women and children, as in a multiplayer game.
+    Families(bool),
     /// Stop a player's AI for the rest of the game; its town stays (an idle opponent).
     AiOff(u32),
     /// Record the town (`state` and `popularity`) at this point; plan only.
-    Snapshot,
+    /// `snapshot units`: also every unit, as [id, owner, kind, x, y].
+    Snapshot { units: bool },
 }
 
 /// What an action did, for callers that then wait for the game to apply it.
@@ -204,6 +210,23 @@ impl Action {
                 }
                 Action::NoRush(ticks as i32, extra)
             }
+            "pending" => {
+                let p = req.int(0, "player")?;
+                if !(1..=l.max_player as i64).contains(&p) {
+                    return Err(format!("player must be 1..={}", l.max_player));
+                }
+                let good = good_arg(l, req.str(1, "good")?)?;
+                let value = req.int(2, "amount")?;
+                if !(0..=1_000_000).contains(&value) {
+                    return Err("amount must be 0..=1000000".into());
+                }
+                Action::Pending { player: p as u32, good: good.id, value: value as i32 }
+            }
+            "families" => match req.args.first() {
+                Some(&"on") => Action::Families(true),
+                Some(&"off") => Action::Families(false),
+                _ => return Err("families takes on or off".into()),
+            },
             "aioff" => {
                 let p = req.int(0, "player")?;
                 if !(1..=l.max_player as i64).contains(&p) {
@@ -211,7 +234,11 @@ impl Action {
                 }
                 Action::AiOff(p as u32)
             }
-            "snapshot" => Action::Snapshot,
+            "snapshot" => match req.args.first() {
+                None => Action::Snapshot { units: false },
+                Some(&"units") => Action::Snapshot { units: true },
+                Some(other) => return Err(format!("snapshot takes nothing or units, not {other:?}")),
+            },
             _ => return Ok(None),
         }))
     }
@@ -380,6 +407,27 @@ impl Action {
                 }
                 Ok(Outcome::NoRush(crate::schedule::norush(l, extra.clone())))
             }
+            Action::Pending { player, good, value } => {
+                let at = l.addr(player, l.goods_pending + 4 * good).ok_or("no such player")?;
+                unsafe { (at as usize as *mut i32).write_volatile(value) };
+                Ok(Outcome::Command)
+            }
+            Action::Families(on) => {
+                let site = l.families_site;
+                let mut jmp = [0x90u8; 9];
+                jmp[0] = 0xE9;
+                jmp[1..5].copy_from_slice(&((l.families_skip as i64 - (site as i64 + 5)) as i32).to_le_bytes());
+                let now = crate::mem::read(site, 9).ok_or("cannot read the game's code")?;
+                let (from, to) = if on { (jmp, l.families_orig) } else { (l.families_orig, jmp) };
+                if now[..] == to[..] {
+                    return Ok(Outcome::Command);
+                }
+                if now[..] != from[..] {
+                    return Err("the game's code is not what this build expects there".into());
+                }
+                crate::schedule::patch(site, &to)?;
+                Ok(Outcome::Command)
+            }
             Action::AiOff(p) => {
                 if p == local_player(l)? {
                     return Err("that is you".into());
@@ -387,7 +435,7 @@ impl Action {
                 unsafe { ((l.game_lords + 4 * p) as usize as *mut i32).write_volatile(0) };
                 Ok(Outcome::Command)
             }
-            Action::Snapshot => {
+            Action::Snapshot { units } => {
                 let player = local_player(l)?;
                 let state = crate::server::state_json(l, player);
                 let pop = crate::server::popularity_json(l, player)?;
@@ -397,14 +445,19 @@ impl Action {
                     .filter(|&p| l.addr(p, l.field("housing").map(|f| f.offset).unwrap_or(0)).and_then(|a| Ty::I32.read(a)).unwrap_or(0) > 0)
                     .map(|p| crate::server::state_json(l, p))
                     .collect();
-                Ok(Outcome::Snapshot(
-                    Obj::new()
-                        .bool("ok", true)
-                        .raw("state", &state)
-                        .raw("popularity", &pop)
-                        .raw("players", &shc_core::json::array(others))
-                        .finish(),
-                ))
+                let mut o = Obj::new()
+                    .bool("ok", true)
+                    .raw("state", &state)
+                    .raw("popularity", &pop)
+                    .raw("players", &shc_core::json::array(others));
+                if units {
+                    let rows: Vec<String> = crate::server::units(l, None)
+                        .iter()
+                        .map(|u| format!("[{},{},{},{},{}]", u.id, u.owner, u.kind, u.x, u.y))
+                        .collect();
+                    o = o.raw("units", &shc_core::json::array(rows));
+                }
+                Ok(Outcome::Snapshot(o.finish()))
             }
         }
     }

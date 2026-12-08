@@ -301,10 +301,23 @@ pub struct Layout {
     /// multiplayer); the rest of its checks (build menus, attacks) are multiplayer only.
     pub norush_left: u32,
     pub norush_total: u32,
+    /// `void show_panel(int id, int on)` (cdecl) and the "No Rush" bar's panel: a multiplayer
+    /// game shows it while the countdown runs (0x437254); its draw routine (0x4A9700) hides it
+    /// at 0. Offline nothing shows it, so `norush` does.
+    pub fn_show_panel: u32,
+    pub norush_panel: i32,
     /// `i32` per player (1..=8): the game's copy of each player's lord (`Setup::lord`), 0 for a
     /// human. The AI code skips players whose entry is 0, so zeroing it in a game leaves that
     /// player's town standing with nobody playing it (an idle multiplayer opponent).
     pub game_lords: u32,
+    /// Families (women 63, children 64) come out of hovels from a per-player loop over the
+    /// buildings (0x457B00, from the game update at 0x455B75). Offline it takes its own branch
+    /// here (`cmp [net_mode], 0x63; jne`), a multiplayer game another; a recorded multiplayer
+    /// game had none. `families off` puts a `jmp families_skip` (the loop's next player) at
+    /// this site, after checking these bytes; `families on` puts them back.
+    pub families_site: u32,
+    pub families_orig: [u8; 9],
+    pub families_skip: u32,
     /// Build menu types that need menu state not mapped yet (walls, gates and the like);
     /// `build` refuses them.
     pub unsupported_build_types: &'static [(u32, u32)],
@@ -565,7 +578,12 @@ const CRUSADER_11: Layout = Layout {
     troop_units: &[(22, 30), (70, 79)],
     norush_left: 0x00D8_3AAC,
     norush_total: 0x00D8_3AB0,
+    fn_show_panel: 0x004A_7F30,
+    norush_panel: 0x1E,
     game_lords: 0x0168_7CF4,
+    families_site: 0x0045_7B63,
+    families_orig: [0x83, 0x3D, 0xF8, 0x7B, 0x68, 0x01, 0x63, 0x75, 0x29],
+    families_skip: 0x0045_7E1D,
     unsupported_build_types: &[(0x65, 0x65), (0x8C, 0x93)],
     text: 0x00CC_27E0,
     fn_text: 0x0046_BDC0,

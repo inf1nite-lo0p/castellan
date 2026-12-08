@@ -62,7 +62,16 @@ static EXTRA: Mutex<Vec<i16>> = Mutex::new(Vec::new());
 pub fn norush(l: &Layout, extra: Vec<i16>) -> i64 {
     *EXTRA.lock().unwrap_or_else(|e| e.into_inner()) = extra;
     NORUSH.store(true, Ordering::Release);
+    show_bar(l);
     sweep(l)
+}
+
+/// Show the game's own "No Rush" bar (it hides itself when the countdown ends).
+fn show_bar(l: &Layout) {
+    unsafe {
+        let show: unsafe extern "C" fn(i32, i32) = std::mem::transmute(l.fn_show_panel as usize);
+        show(l.norush_panel, 1);
+    }
 }
 
 /// Take every live troop out of play. Game thread only.
@@ -103,8 +112,12 @@ unsafe extern "thiscall" fn tick_hook(this: u32) {
         let _ = catch_unwind(AssertUnwindSafe(|| {
             run_due(&*l);
             if NORUSH.load(Ordering::Acquire) {
-                if Ty::I32.read((*l).norush_left).unwrap_or(0) > 0 {
+                let left = Ty::I32.read((*l).norush_left).unwrap_or(0);
+                if left > 0 {
                     sweep(&*l);
+                    if left % 200 == 0 {
+                        show_bar(&*l); // in case a screen change hid it
+                    }
                 } else {
                     NORUSH.store(false, Ordering::Release);
                 }
@@ -194,6 +207,23 @@ fn write_call(site: u32, to: u32) -> Result<(), String> {
         let mut back = 0u32;
         shc_core::win::VirtualProtect(at, 4, old, &mut back);
         shc_core::win::FlushInstructionCache(shc_core::win::GetCurrentProcess(), at, 4);
+    }
+    Ok(())
+}
+
+/// Write `bytes` over the game's code at `site`. Game thread only.
+pub fn patch(site: u32, bytes: &[u8]) -> Result<(), String> {
+    unsafe {
+        let at = site as usize as *mut core::ffi::c_void;
+        let n = bytes.len();
+        let mut old = 0u32;
+        if shc_core::win::VirtualProtect(at, n, shc_core::win::PAGE_EXECUTE_READWRITE, &mut old) == 0 {
+            return Err(format!("VirtualProtect failed: {}", shc_core::win::GetLastError()));
+        }
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), at as *mut u8, n);
+        let mut back = 0u32;
+        shc_core::win::VirtualProtect(at, n, old, &mut back);
+        shc_core::win::FlushInstructionCache(shc_core::win::GetCurrentProcess(), at, n);
     }
     Ok(())
 }
