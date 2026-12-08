@@ -130,6 +130,10 @@ pub struct Layout {
     pub year: u32,
     /// The in-game month (`u32`), 0 = January.
     pub month: u32,
+    /// Game ticks since the map started (`u32`, the economy object's +0x51A24, stepped once per
+    /// tick at 0x455D0D). Ticks per second equal the speed setting (measured 49.8 at 50, 995 at
+    /// 1000); a month is 800 ticks.
+    pub tick: u32,
     /// The number of the player at this computer (`u32`).
     pub local_player: u32,
     /// The game mode (`u32`); see [`Layout::offline_modes`].
@@ -358,6 +362,7 @@ const CRUSADER_11: Layout = Layout {
     speed: 0x00D1_9F08,
     year: 0x0176_8CB8,
     month: 0x0176_8CBC,
+    tick: 0x00D8_1614,
     local_player: 0x0176_8E54,
     game_mode: 0x00D1_9EA8,
     offline_modes: &[3],

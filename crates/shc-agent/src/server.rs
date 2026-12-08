@@ -136,7 +136,7 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
             let mut o = ok()
                 .int("player", player as i64)
                 .bool("local", local_player(l).ok() == Some(player));
-            for (name, at) in [("year", l.year), ("month", l.month), ("speed", l.speed)] {
+            for (name, at) in [("tick", l.tick), ("year", l.year), ("month", l.month), ("speed", l.speed)] {
                 o = match Ty::I32.read(at) {
                     Some(v) => o.int(name, v),
                     None => o.raw(name, "null"),
