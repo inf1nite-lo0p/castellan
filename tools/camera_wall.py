@@ -25,6 +25,10 @@ the left/right arrow keys move through them (1 per page is a gallery), and "Auto
 page every few seconds by itself (zoomed: it steps the large camera through the games).
 
 "Hide the game windows" moves them off the screen (not minimised: a minimised game stops), so only
+Training and research windows are kept apart: the trainer and the lab write what each window is
+used for (roles.json in the manager's folder), and the wall shows training games first, in green,
+then research windows, in amber, each labelled.
+
 the wall is in view (nothing to click by accident) while the games keep running at full speed.
 Untick it or close the wall and they come back where they were.
 """
@@ -133,6 +137,21 @@ def send(cmds, timeout=8):
 END = 24_000            # the benchmark game's length, for the progress figure
 TAX = ["bribe 3", "bribe 2", "bribe 1", "none", "1", "2", "3", "4", "5", "6", "7", "8"]
 RATIONS = ["none", "half", "normal", "extra", "double"]
+GROUPS = [("training", "#7ee08a"), ("research", "#ffc861"), ("", FG)]    # role prefix, colour; in this order on the wall
+
+
+def roles():
+    """{pid: role} from the file the trainer and the lab write (shcman's folder, roles.json)."""
+    try:
+        return {int(k): v for k, v in json.loads((QUEUE / "roles.json").read_text()).items()}
+    except (OSError, ValueError):
+        return {}
+
+
+def group_of(role):
+    return next(i for i, (name, _) in enumerate(GROUPS) if (role or "").startswith(name))
+
+
 SCREENS = {14: "", 41: "main menu", 29: "end of game (stats)"}
 
 
@@ -184,6 +203,7 @@ class Wall:
         self.cells = {}         # pid -> (x, y, w, h) of the picture, canvas coordinates
         self.info = {}          # pid -> text
         self.order = []
+        self.roles = {}         # pid -> what the window is used for ("training econ2", "research view")
         self.big = None         # the camera shown large (click), or None: the grid
         self.split = 0.76       # the large camera's share of the width
         self.cols = 0           # cameras per row in the grid (0: the best fit)
@@ -219,9 +239,13 @@ class Wall:
                     self.thumbs[pid] = (hwnd, t)
         if self.hide.get():
             self.apply_hide()       # games opened since
-        before = list(self.order)
+        before, was = list(self.order), self.roles
+        self.roles = roles()
         self.order = [p for p in self.order if p in self.thumbs] + sorted(p for p in self.thumbs if p not in self.order)
-        if self.order != before or not self.cells:
+        if self.roles != was or len(self.order) != len(before):
+            # Training games first, then research, then the rest (a stable sort: your own swaps stay within a group).
+            self.order.sort(key=lambda p: group_of(self.roles.get(p)))
+        if self.order != before or self.roles != was or not self.cells:
             self.set_page(self.page.get())      # (not on every pass: it would cut a drag short)
         if not self.check:
             self.root.after(1500, self.refresh)
@@ -338,13 +362,16 @@ class Wall:
             hr = dwm.DwmUpdateThumbnailProperties(t, ctypes.byref(p))
             if self.check:
                 print(f"game {pid}: source {sw}x{sh} -> picture {w}x{h} at {px},{py} {'ok' if hr == 0 else 'FAILED'}")
+            role = self.roles.get(pid)
+            colour = GROUPS[group_of(role)][1]
             c.create_rectangle(px - 1, py - 1, px + w, py + h, outline="#4c8dff" if pid == self.big else "#2a2e36")
+            c.create_rectangle(px - 1, py - STRIP + 2, px + 2, py - 3, fill=colour if role else "#2a2e36", outline="")
             small = user32.IsIconic(hwnd)
-            self.widths[pid] = w - 4
+            self.widths[pid] = w - 9
             font = self.font_big if pid == self.big else self.font
-            c.create_text(px + 2, py - STRIP * 3 // 4 + 1, anchor="w", fill=DIM if small else FG, font=font,
+            c.create_text(px + 7, py - STRIP * 3 // 4 + 1, anchor="w", fill=DIM if small else colour, font=font,
                           text=self.fit(pid, 0, "minimised: no live picture" if small else None), tags=(f"t{pid}",))
-            c.create_text(px + 2, py - STRIP // 4 - 1, anchor="w", fill=DIM, font=font, text=self.fit(pid, 1),
+            c.create_text(px + 7, py - STRIP // 4 - 1, anchor="w", fill=DIM, font=font, text=self.fit(pid, 1),
                           tags=(f"u{pid}",))
         if self.divider:
             c.create_rectangle(self.divider[0] + 1, GAP, self.divider[1] - 1, H - GAP, fill="#2a2e36", outline="")
@@ -353,6 +380,15 @@ class Wall:
         """One of the camera's two text lines, cut from the end until it fits above its picture."""
         info = self.info.get(pid) or ([f"game {pid}"], [])
         parts = list(info[line]) + ([note] if note and line == 0 else [])
+        role = self.roles.get(pid)
+        if line == 0:
+            # Short, so the figures still fit: the run's name shows when the camera is large.
+            tag = "OTHER" if not role else "TRAIN" if role.startswith("training") else role.upper()
+            parts.insert(0, tag)
+            if role and role.startswith("training"):
+                parts.append(role)
+        elif role and not role.startswith("training") and parts:
+            parts.insert(0, "(not a benchmark game)")
         font = self.font_big if pid == self.big else self.font
         while len(parts) > 1 and font.measure("   ".join(parts)) > self.widths.get(pid, 9999):
             parts.pop()
