@@ -235,6 +235,11 @@ VIEW_HOME = (704, 2232)                 # where a game starts: centred on the ke
 EDGE_AT, EDGE_ON, EDGE_OFF = 0x467BE8, (0x7F, 0x06), (0xEB, 0x38)
 
 REPLAYS = Path(__file__).resolve().parent.parent / "replays"
+# Sort the cameras by one of these, highest first ("score" is the trainer's: gold and people as shares
+# of the human reference game, multiplied; 100 is the human's result).
+SORTS = [("score", "score"), ("gold", "gold"), ("people", "people"), ("progress", "progress")]
+SORT_START = 1
+HUMAN_GOLD, HUMAN_PEOPLE = 13017, 304
 GROUPS = [("replay", "#6fb7ff"), ("training", "#7ee08a"), ("research", "#ffc861"), ("", FG)]    # role prefix, colour; in this order on the wall
 
 
@@ -281,6 +286,12 @@ class Wall:
         tk.Checkbutton(bar, text="Keep the game windows behind this wall", variable=self.hide, command=self.apply_hide,
                        bg=BG, fg=FG, selectcolor=BG, activebackground=BG, activeforeground=FG,
                        font=("Segoe UI", 10)).pack(side="left", padx=6, pady=3)
+        tk.Label(bar, text="Sort:", bg=BG, fg=DIM, font=("Segoe UI", 10)).pack(side="left", padx=(14, 2))
+        self.sort = ttk.Combobox(bar, state="readonly", width=9, values=["as placed"] + [k for k, _ in SORTS])
+        self.sort.current(SORT_START)
+        self.sort.pack(side="left")
+        self.sort.bind("<<ComboboxSelected>>", lambda e: self.resort())
+        self.nums = {}          # pid -> {"score", "gold", "people", "progress"} of the game it is playing now
         tk.Label(bar, text="Show:", bg=BG, fg=DIM, font=("Segoe UI", 10)).pack(side="left", padx=(14, 2))
         self.per = tk.IntVar(value=0)       # cameras per page; 0 = all of them
         for text, n in (("All", 0), ("1", 1), ("2", 2), ("3", 3), ("4", 4), ("6", 6)):
@@ -327,7 +338,7 @@ class Wall:
                   font=("Segoe UI", 10)).pack(side="left", padx=(10, 2), pady=2)
         tk.Button(rp, text="Stop", command=self.replay_stop, bg="#22262e", fg=FG, relief="flat", width=7,
                   font=("Segoe UI", 10)).pack(side="left", padx=2)
-        self.replay_status = tk.Label(rp, text="plays in a window that is not training", bg=BG, fg=DIM,
+        self.replay_status = tk.Label(rp, text="plays in a new game window of its own", bg=BG, fg=DIM,
                                       font=("Segoe UI", 10), anchor="w")
         self.replay_status.pack(side="left", padx=10)
         self.replay_files, self.replay_pid = [], None
@@ -401,6 +412,10 @@ class Wall:
         if self.roles != was or len(self.order) != len(before):
             # Training games first, then research, then the rest (a stable sort: your own swaps stay within a group).
             self.order.sort(key=lambda p: group_of(self.roles.get(p)))
+        key = self.sort.get()
+        if key != "as placed" and not self.drag:
+            # Highest first, within the groups; games between two runs (no numbers) keep their place at the end.
+            self.order.sort(key=lambda p: (group_of(self.roles.get(p)), -self.nums.get(p, {}).get(key, -1)))
         if self.order != before or self.roles != was or not self.cells:
             self.set_page(self.page.get())      # (not on every pass: it would cut a drag short)
         if not self.check:
@@ -885,10 +900,14 @@ class Wall:
                     screen = SCREENS.get(g.get("screen"), "menus (between games)")
                     if screen:
                         one.append(screen)
+                        self.nums.pop(g["pid"], None)
                     elif s and s.get("ok"):
                         t = s.get("tick", 0)
                         # The most telling first: what does not fit above a small picture is cut from the end.
-                        one = [f"{min(100, t * 100 // END)}%", f"gold {s.get('gold', 0):,}",
+                        score = 100 * (max(s.get("gold", 0), 0) / HUMAN_GOLD * s.get("people", 0) / HUMAN_PEOPLE) ** 0.5
+                        self.nums[g["pid"]] = {"score": score, "gold": s.get("gold", 0), "people": s.get("people", 0),
+                                               "progress": t}
+                        one = [f"{min(100, t * 100 // END)}%", f"score {score:.1f}", f"gold {s.get('gold', 0):,}",
                                f"people {s.get('people', 0)}/{s.get('housing', 0)}"]
                         if pk and pk.get("ok") and pop and pop.get("ok"):
                             tot = pop.get("total", 0)
@@ -916,6 +935,12 @@ class Wall:
             except Exception:
                 pass
             time.sleep(1.0)
+
+    def resort(self):
+        self.root.focus_set()       # (or the arrow keys would change the sort, not the page)
+        key = self.sort.get()
+        self.order.sort(key=lambda p: (group_of(self.roles.get(p)), -self.nums.get(p, {}).get(key, -1)))
+        self.set_page(self.page.get())
 
     def show_info(self):
         for pid in self.order:
