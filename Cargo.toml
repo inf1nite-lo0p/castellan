@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["crates/shc-core", "crates/shc-agent", "crates/shc"]
+exclude = ["wall"]
 
 [workspace.package]
 version = "0.1.0"
