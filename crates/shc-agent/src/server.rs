@@ -640,6 +640,10 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
                     .int("ale_coverage", coverage)
                     .int("inns_serving", read(f.inns).unwrap_or(0))
                     .int("people", people)
+                    .int("good_things", read(f.good_things).unwrap_or(0))
+                    .int("bad_things", read(f.bad_things).unwrap_or(0))
+                    .int("things_per_fear_level", people / 16 + 1)
+                    .int("work_speed", read(f.work_speed).unwrap_or(100))
                     .finish(),
             )
         }

@@ -84,8 +84,15 @@ pub struct PopularityFields {
     pub tax: u32,
     /// Housing use in percent: over 100, 120, 140, 160, 180 gives -2, -4, -6, -8, -10.
     pub crowding: u32,
-    /// Fear factor -5..=5, worth its value in points.
+    /// Fear factor -5..=5, worth its value in points: (good - bad) / (people / 16 + 1), rounded
+    /// toward zero and clamped (0x40CBE0). Every good thing (maypole, garden, statue, shrine...)
+    /// and every bad thing (gallows, stocks, cesspit, dungeon...) counts one, whatever it costs.
     pub fear: u32,
+    pub good_things: u32,
+    pub bad_things: u32,
+    /// Work speed in percent, 100 - 10 * fear: 150 at -5 (workers make more per trip,
+    /// 0x56A000), 50 at +5 (workers stop for breaks, 0x569D60).
+    pub work_speed: u32,
     /// Religion coverage in percent: 25, 50, 75, 95 and up give +2, +4, +6, +8; a church
     /// adds +1 and a cathedral +2.
     pub religion: u32,
@@ -401,6 +408,9 @@ const CRUSADER_11: Layout = Layout {
         tax: 0x2AB8,
         crowding: 0x9B0,
         fear: 0x2A64,
+        good_things: 0x2A60,
+        bad_things: 0x2A5C,
+        work_speed: 0x2A4C,
         religion: 0x2B70,
         church: 0x2BBC,
         cathedral: 0x2BC0,
