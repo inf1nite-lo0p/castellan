@@ -134,6 +134,11 @@ pub struct Layout {
     /// tick at 0x455D0D). Ticks per second equal the speed setting (measured 49.8 at 50, 995 at
     /// 1000); a month is 800 ticks.
     pub tick: u32,
+    /// The game's update calls the tick step here: `call fn_tick` (E8 rel32), with `this` =
+    /// `economy`. The agent's plan hook redirects this one call to run planned actions right
+    /// after the tick counter steps, and puts it back on unload.
+    pub tick_call: u32,
+    pub fn_tick: u32,
     /// The number of the player at this computer (`u32`).
     pub local_player: u32,
     /// The game mode (`u32`); see [`Layout::offline_modes`].
@@ -363,6 +368,8 @@ const CRUSADER_11: Layout = Layout {
     year: 0x0176_8CB8,
     month: 0x0176_8CBC,
     tick: 0x00D8_1614,
+    tick_call: 0x0045_4ADA,
+    fn_tick: 0x0045_5A80,
     local_player: 0x0176_8E54,
     game_mode: 0x00D1_9EA8,
     offline_modes: &[3],

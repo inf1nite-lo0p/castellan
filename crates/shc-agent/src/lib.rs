@@ -6,9 +6,11 @@
 //! Commands that change the game run on the game's own thread (see [`gamethread`]) and only
 //! in game modes confirmed to be offline: the agent refuses to act in a multiplayer game.
 
+mod actions;
 mod gamethread;
 mod log;
 mod mem;
+mod schedule;
 mod server;
 mod watch;
 

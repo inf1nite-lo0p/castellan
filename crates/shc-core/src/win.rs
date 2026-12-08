@@ -21,6 +21,7 @@ pub const MEM_COMMIT: u32 = 0x1000;
 pub const MEM_RESERVE: u32 = 0x2000;
 pub const MEM_RELEASE: u32 = 0x8000;
 pub const PAGE_READWRITE: u32 = 0x04;
+pub const PAGE_EXECUTE_READWRITE: u32 = 0x40;
 pub const PAGE_GUARD: u32 = 0x100;
 pub const PAGE_NOACCESS: u32 = 0x01;
 
@@ -70,6 +71,8 @@ extern "system" {
     pub fn DisableThreadLibraryCalls(module: HMODULE) -> BOOL;
     pub fn FreeLibraryAndExitThread(module: HMODULE, code: u32) -> !;
     pub fn VirtualQuery(addr: *const c_void, info: *mut MEMORY_BASIC_INFORMATION, len: usize) -> usize;
+    pub fn VirtualProtect(addr: *mut c_void, size: usize, protect: u32, old: *mut u32) -> BOOL;
+    pub fn FlushInstructionCache(p: HANDLE, addr: *const c_void, size: usize) -> BOOL;
 
     pub fn OpenProcess(access: u32, inherit: BOOL, pid: u32) -> HANDLE;
     pub fn VirtualAllocEx(p: HANDLE, addr: *mut c_void, size: usize, kind: u32, protect: u32) -> *mut c_void;

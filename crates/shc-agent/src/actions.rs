@@ -1,0 +1,294 @@
+//! Player actions as single game-thread steps that never wait.
+//!
+//! Each action does what the matching command does on the game thread (the same checks, then
+//! queueing the game's own command) and returns at once. The direct commands in `server` run
+//! one through `gamethread::run` and then wait for the game to apply it; the plan (see
+//! `schedule`) runs them from the tick hook, on an exact tick.
+
+use shc_core::addresses::{Good, Layout};
+use shc_core::json::Obj;
+use shc_core::protocol::{ok, Request};
+
+use crate::mem::Ty;
+use crate::server::{game_text, good_arg, local_player, offline, placement, queue, records, Placement, Record};
+
+/// One player action, checked and ready to run.
+pub enum Action {
+    Build { ty: i32, x: i32, y: i32 },
+    Delete { id: u32 },
+    Tax(i32),
+    Rations(i32),
+    Market { side: i32, good: &'static Good, batches: i64 },
+    Sleep { kind: u32, on: bool },
+    Command { id: i32, params: [i32; 6] },
+    Speed(i32),
+    /// Record the town (`state` and `popularity`) at this point; plan only.
+    Snapshot,
+}
+
+/// What an action did, for callers that then wait for the game to apply it.
+pub enum Outcome {
+    Build { player: u32, size: i32, before: Vec<Record> },
+    Delete { stamp: i64 },
+    Tax(i64),
+    Rations(i64),
+    Market { player: u32, before: (i64, i64) },
+    Sleep,
+    Command,
+    Speed(i64),
+    Snapshot(String),
+}
+
+impl Outcome {
+    /// A short JSON reply, for the plan's results.
+    pub fn json(&self) -> String {
+        match self {
+            Outcome::Build { size, .. } => ok().int("size", *size as i64).finish(),
+            Outcome::Delete { .. } | Outcome::Sleep | Outcome::Command => ok().finish(),
+            Outcome::Tax(v) => ok().int("tax", *v).finish(),
+            Outcome::Rations(v) => ok().int("rations", *v).finish(),
+            Outcome::Market { .. } => ok().finish(),
+            Outcome::Speed(v) => ok().int("speed", *v).finish(),
+            Outcome::Snapshot(s) => s.clone(),
+        }
+    }
+}
+
+impl Action {
+    /// Parse `req` as an action; `None` if its command is not one (or, for `sleep`, is only a
+    /// question).
+    pub fn parse(l: &'static Layout, req: &Request) -> Result<Option<Action>, String> {
+        Ok(Some(match req.cmd {
+            "build" => {
+                let ty = req.int(0, "building type (hovel 54, chapel 95, church 96)")?;
+                let x = req.int(1, "x (map tile)")?;
+                let y = req.int(2, "y (map tile)")?;
+                if !(0..=400).contains(&x) || !(0..=400).contains(&y) {
+                    return Err("x and y must be map tiles, 0..=400".into());
+                }
+                if l.unsupported_build_types.iter().any(|&(a, b)| (a as i64..=b as i64).contains(&ty)) {
+                    return Err(format!("building type {ty} needs extra parameters that are not mapped yet"));
+                }
+                Action::Build { ty: ty as i32, x: x as i32, y: y as i32 }
+            }
+            "delete" => {
+                let id = req.int(0, "building id (from `buildings`)")?;
+                let last = Ty::I32.read(l.buildings).unwrap_or(0) as i64;
+                if !(1..=last.max(1) + 2000).contains(&id) {
+                    return Err(format!("no building {id}"));
+                }
+                Action::Delete { id: id as u32 }
+            }
+            "tax" => {
+                let level = req.int(0, "level (0..=11; 3 = no taxes)")?;
+                if !(0..=11).contains(&level) {
+                    return Err("tax level must be 0..=11 (0-2 bribes, 3 none, 4-11 taxes)".into());
+                }
+                Action::Tax(level as i32)
+            }
+            "rations" => {
+                let level = req.int(0, "level (0 none, 1 half, 2 normal, 3 extra, 4 double)")?;
+                if !(0..=4).contains(&level) {
+                    return Err("rations must be 0..=4 (0 none, 1 half, 2 normal, 3 extra, 4 double)".into());
+                }
+                Action::Rations(level as i32)
+            }
+            "market" => {
+                let side = match req.str(0, "buy or sell")? {
+                    "buy" => 0,
+                    "sell" => 1,
+                    other => return Err(format!("market takes buy or sell, not {other:?}")),
+                };
+                let good = good_arg(l, req.str(1, "good (name or number)")?)?;
+                let batches = if req.args.len() > 2 { req.int(2, "batches")? } else { 1 };
+                if !(1..=50).contains(&batches) {
+                    return Err("batches must be 1..=50".into());
+                }
+                Action::Market { side, good, batches }
+            }
+            "sleep" => {
+                if req.args.len() < 2 {
+                    return Ok(None);
+                }
+                let kind = req.int(0, "building kind (as `buildings` shows it)")?;
+                if !(0..l.sleep_kinds as i64).contains(&kind) {
+                    return Err(format!("kind must be 0..{}", l.sleep_kinds));
+                }
+                let on = match req.args[1] {
+                    "on" => true,
+                    "off" => false,
+                    other => return Err(format!("sleep takes on or off, not {other:?}")),
+                };
+                Action::Sleep { kind: kind as u32, on }
+            }
+            "command" => {
+                let id = req.int(0, "command id")?;
+                if !(0..l.command_count as i64).contains(&id) {
+                    return Err(format!("command id must be 0..{}", l.command_count));
+                }
+                if req.args.len() > 7 {
+                    return Err("at most six parameters".into());
+                }
+                let mut params = [0i32; 6];
+                for (i, p) in params.iter_mut().enumerate().take(req.args.len() - 1) {
+                    *p = req.int(i + 1, "parameter")? as i32;
+                }
+                Action::Command { id: id as i32, params }
+            }
+            "speed" => {
+                let speed = req.int(0, "speed (20..=100000)")?;
+                // The game's +/- keys stop at 90; it runs above that too (more ticks per
+                // second), which is for training only: real games are played at 90 or less.
+                if !(20..=100000).contains(&speed) {
+                    return Err("speed must be 20..=100000 (the game's own keys go 20..=90)".into());
+                }
+                Action::Speed(speed as i32)
+            }
+            "snapshot" => Action::Snapshot,
+            _ => return Ok(None),
+        }))
+    }
+
+    /// Run it: game thread only. Offline games only, like every write.
+    pub fn apply(&self, l: &'static Layout) -> Result<Outcome, String> {
+        offline(l)?;
+        match *self {
+            Action::Build { ty, x, y } => {
+                let player = local_player(l)?;
+                unsafe {
+                    let size = match placement(l, player as i32, ty, x, y)? {
+                        Placement::Allowed(size) => size,
+                        Placement::Refused { reason, text } => {
+                            return Err(format!("the game refuses {ty} at {x},{y}: {text} (reason {reason})"))
+                        }
+                    };
+                    let afford: unsafe extern "thiscall" fn(u32, i32, i32, i32) -> i32 =
+                        std::mem::transmute(l.fn_can_afford as usize);
+                    if afford(l.costs, ty, player as i32, 0) == 0 {
+                        return Err(format!("cannot afford building type {ty} (goods must be in your stores)"));
+                    }
+                    let before = records(l, Some(player));
+                    let read = |a: u32| (a as usize as *const i32).read_volatile();
+                    queue(
+                        l,
+                        l.cmd_build,
+                        &[x, y, ty, size, read(l.ui_build_param5), read(l.ui_build_param6)],
+                    );
+                    Ok(Outcome::Build { player, size, before })
+                }
+            }
+            Action::Delete { id } => {
+                let last = Ty::I32.read(l.buildings).unwrap_or(0) as i64;
+                if !(1..=last).contains(&(id as i64)) {
+                    return Err(format!("no building {id}"));
+                }
+                let rec = l.buildings + id * l.building_stride;
+                let player = local_player(l)?;
+                if Ty::I16.read(rec + l.building.owner) != Some(player as i64) {
+                    return Err(format!("building {id} is not yours"));
+                }
+                let stamp = Ty::I32.read(rec + l.building.stamp).ok_or("cannot read the building")?;
+                // Ask the delete tool's own check, at the building's tile: some buildings (the
+                // keep and its parts) cannot be deleted, and the command does not check.
+                let x = Ty::I16.read(rec + l.building.x).unwrap_or(-1) as i32;
+                let y = Ty::I16.read(rec + l.building.y).unwrap_or(-1) as i32;
+                let read = |a: u32| Ty::I32.read(a).unwrap_or(-1);
+                let blocked = l.map + l.placement_blocked;
+                let (refused, reason, target) = unsafe {
+                    let hover = l.hover_building as usize as *mut i32;
+                    let was = hover.read_volatile();
+                    hover.write_volatile(id as i32);
+                    ((blocked + 4) as usize as *mut i32).write_volatile(0);
+                    ((l.map + l.delete_target) as usize as *mut i32).write_volatile(0);
+                    let check: unsafe extern "thiscall" fn(u32, i32, i32, i32) =
+                        std::mem::transmute(l.fn_check_delete as usize);
+                    check(l.map, player as i32, x, y);
+                    hover.write_volatile(was);
+                    (read(blocked), read(blocked + 4), read(l.map + l.delete_target))
+                };
+                if refused != 0 {
+                    let text = match u32::try_from(reason) {
+                        Ok(r) if r == l.placement_reason_alt => unsafe {
+                            game_text(l, l.placement_text_alt.0, l.placement_text_alt.1)
+                        },
+                        Ok(r) if r > 0 && r < 1000 => unsafe { game_text(l, l.placement_text, r) },
+                        _ => None,
+                    };
+                    return Err(format!(
+                        "the game will not delete building {id}: {}",
+                        text.unwrap_or_else(|| "the delete tool refuses it (no message)".into())
+                    ));
+                }
+                if target != id as i64 {
+                    return Err(format!("the delete tool would not pick building {id} (it picks {target})"));
+                }
+                queue(l, l.cmd_delete, &[id as i32, l.delete_param as i32, stamp as i32]);
+                Ok(Outcome::Delete { stamp })
+            }
+            Action::Tax(level) => {
+                let player = local_player(l)?;
+                let tax = l.addr(player, l.tax).ok_or("no local player")?;
+                unsafe {
+                    (tax as usize as *mut i32).write_volatile(level);
+                    let commit: unsafe extern "C" fn() = std::mem::transmute(l.fn_commit_tax as usize);
+                    commit();
+                }
+                let committed = l.addr(player, l.tax_committed).ok_or("no local player")?;
+                let now = Ty::I32.read(committed).ok_or("could not read the tax back")?;
+                if now != level as i64 {
+                    return Err(format!("the game kept tax level {now}"));
+                }
+                Ok(Outcome::Tax(now))
+            }
+            Action::Rations(level) => {
+                let player = local_player(l)?;
+                unsafe {
+                    let set: unsafe extern "C" fn(i32) = std::mem::transmute(l.fn_set_rations as usize);
+                    set(level);
+                }
+                let at = l.addr(player, l.rations).ok_or("no local player")?;
+                let now = Ty::I32.read(at).ok_or("could not read the rations back")?;
+                if now != level as i64 {
+                    return Err(format!("the game kept rations at {now}"));
+                }
+                Ok(Outcome::Rations(now))
+            }
+            Action::Market { side, good, batches } => {
+                let player = local_player(l)?;
+                if !records(l, Some(player)).iter().any(|r| r.kind == l.market_kind as i64) {
+                    return Err("you have no marketplace (build type 77)".into());
+                }
+                let before = crate::server::stock(l, player, good.id);
+                for _ in 0..batches {
+                    queue(l, l.cmd_market, &[side, good.id as i32]);
+                }
+                Ok(Outcome::Market { player, before })
+            }
+            Action::Sleep { kind, on } => {
+                let player = local_player(l)?;
+                let flag = l.addr(player, l.sleep_flags + kind).and_then(|a| Ty::U8.read(a));
+                if flag != Some(on as i64) {
+                    queue(l, l.cmd_sleep, &[kind as i32]);
+                }
+                Ok(Outcome::Sleep)
+            }
+            Action::Command { id, params } => {
+                local_player(l)?;
+                queue(l, id as u32, &params);
+                Ok(Outcome::Command)
+            }
+            Action::Speed(speed) => {
+                unsafe { (l.speed as usize as *mut i32).write_volatile(speed) };
+                Ok(Outcome::Speed(Ty::I32.read(l.speed).ok_or("could not read the speed back")?))
+            }
+            Action::Snapshot => {
+                let player = local_player(l)?;
+                let state = crate::server::state_json(l, player);
+                let pop = crate::server::popularity_json(l, player)?;
+                Ok(Outcome::Snapshot(
+                    Obj::new().bool("ok", true).raw("state", &state).raw("popularity", &pop).finish(),
+                ))
+            }
+        }
+    }
+}

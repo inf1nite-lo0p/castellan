@@ -58,6 +58,10 @@ shc popularity                  # the scribe's popularity factors: food, tax, cr
 shc costs                       # every building kind's cost: wood, stone, iron, pitch, gold
 shc prices                      # market buy and sell price for 5 units of each good
 shc market buy wood 3           # 3 batches at your marketplace (refused without one, like the game)
+shc at 1200 build 54 190 318    # plan: run an action right after tick 1200, inside the game (exact, replayable)
+shc at 30000 snapshot           # plan: record the town at tick 30000
+shc plan                        # what is planned; `plan clear` drops it; `plan arm` runs it in this game
+shc results                     # what planned actions did: tick, cmd, ok, reply or error
 shc market sell metal_armor     # goods by name or number
 shc sleep 3 on                  # every building of kind 3 (woodcutters) sleeps, like ZZZ; `sleep` lists
 shc delete 19                   # delete a building; the game's own delete check decides what may go

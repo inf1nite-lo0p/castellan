@@ -1,0 +1,226 @@
+//! The plan: actions that run on exact game ticks.
+//!
+//! The game's update calls its tick step (`fn_tick`) from one place (`tick_call`, `call rel32`).
+//! `install` points that one call at [`tick_hook`], which calls the game's tick step and then
+//! runs the actions planned for the tick that just ended, still on the game thread and before
+//! the next tick. The game is deterministic (the same start and the same commands on the same
+//! ticks give the same game at any speed), so a plan replays exactly. `uninstall` puts the call
+//! back.
+//!
+//! A plan is armed or not. `at` adds actions; `restart` disarms, starts the map and arms again
+//! before the first tick, so a plan written before a restart runs from tick 0 of the new game.
+//! An action whose tick has already passed when the hook sees it is recorded as missed, never
+//! run late.
+
+use std::collections::BTreeMap;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicI32, AtomicPtr, AtomicU32, Ordering};
+use std::sync::Mutex;
+
+use shc_core::addresses::Layout;
+use shc_core::json::{string, Obj};
+
+use crate::actions::Action;
+use crate::mem::Ty;
+
+/// Results kept (the oldest go first).
+const KEEP: usize = 200_000;
+
+struct Entry {
+    text: String,
+    action: Action,
+}
+
+#[derive(Default)]
+struct Plan {
+    armed: bool,
+    /// By (tick, order added).
+    pending: BTreeMap<(u32, u64), Entry>,
+    next: u64,
+    /// JSON lines: {"tick", "cmd", "ok", ...reply or "error"}.
+    results: Vec<String>,
+    /// Results dropped from the front once over `KEEP`.
+    dropped: usize,
+}
+
+static PLAN: Mutex<Option<Plan>> = Mutex::new(None);
+static LAYOUT: AtomicPtr<Layout> = AtomicPtr::new(std::ptr::null_mut());
+/// The call's original target, 0 while not installed.
+static ORIG: AtomicU32 = AtomicU32::new(0);
+/// How many tick hooks are running (the game may pump messages inside its tick step).
+static INSIDE: AtomicI32 = AtomicI32::new(0);
+
+fn with<T>(f: impl FnOnce(&mut Plan) -> T) -> T {
+    let mut g = PLAN.lock().unwrap_or_else(|e| e.into_inner());
+    f(g.get_or_insert_with(Plan::default))
+}
+
+unsafe extern "thiscall" fn tick_hook(this: u32) {
+    INSIDE.fetch_add(1, Ordering::AcqRel);
+    let orig: unsafe extern "thiscall" fn(u32) = std::mem::transmute(ORIG.load(Ordering::Acquire) as usize);
+    orig(this);
+    let l = LAYOUT.load(Ordering::Acquire);
+    if !l.is_null() {
+        // A panic must not cross into the game.
+        let _ = catch_unwind(AssertUnwindSafe(|| run_due(&*l)));
+    }
+    INSIDE.fetch_sub(1, Ordering::AcqRel);
+}
+
+/// Run what is due at the current tick; record what was missed. Game thread only.
+fn run_due(l: &'static Layout) {
+    let Some(tick) = Ty::I32.read(l.tick) else { return };
+    let tick = tick as u32;
+    with(|p| {
+        if !p.armed || p.pending.is_empty() {
+            return;
+        }
+        let first = *p.pending.keys().next().expect("not empty");
+        if first.0 > tick {
+            return;
+        }
+        let later = p.pending.split_off(&(tick + 1, 0));
+        let due = std::mem::replace(&mut p.pending, later);
+        for ((at, _), e) in due {
+            let o = Obj::new().int("tick", at as i64).raw("cmd", &string(&e.text));
+            let line = if at < tick {
+                o.bool("ok", false).str("error", &format!("missed: the game was already at tick {tick}")).finish()
+            } else {
+                match e.action.apply(l) {
+                    Ok(out) => o.bool("ok", true).raw("reply", &out.json()).finish(),
+                    Err(err) => o.bool("ok", false).str("error", &err).finish(),
+                }
+            };
+            p.results.push(line);
+        }
+        if p.results.len() > KEEP {
+            let n = p.results.len() - KEEP;
+            p.results.drain(..n);
+            p.dropped += n;
+        }
+    });
+}
+
+/// Point the game's tick call at the hook. Game thread only.
+pub fn install(l: &'static Layout) -> Result<(), String> {
+    LAYOUT.store(l as *const Layout as *mut Layout, Ordering::Release);
+    if ORIG.load(Ordering::Acquire) != 0 {
+        return Ok(());
+    }
+    let site = l.tick_call;
+    let bytes = crate::mem::read(site, 5).ok_or("cannot read the tick call")?;
+    let rel = i32::from_le_bytes([bytes[1], bytes[2], bytes[3], bytes[4]]);
+    let target = (site as i64 + 5 + rel as i64) as u32;
+    if bytes[0] != 0xE8 || target != l.fn_tick {
+        return Err(format!(
+            "the tick call at {site:#x} is not `call {:#x}` (found {bytes:02x?}); another tool may have changed it",
+            l.fn_tick
+        ));
+    }
+    ORIG.store(target, Ordering::Release);
+    write_call(site, tick_hook as unsafe extern "thiscall" fn(u32) as usize as u32)
+}
+
+/// Put the game's tick call back. Game thread only; refuses while a hook is on the stack.
+pub fn uninstall(l: &Layout) -> Result<(), String> {
+    if ORIG.load(Ordering::Acquire) == 0 {
+        return Ok(());
+    }
+    if INSIDE.load(Ordering::Acquire) != 0 {
+        return Err("the tick hook is running; try again".into());
+    }
+    write_call(l.tick_call, l.fn_tick)?;
+    ORIG.store(0, Ordering::Release);
+    Ok(())
+}
+
+fn write_call(site: u32, to: u32) -> Result<(), String> {
+    let rel = (to as i64 - (site as i64 + 5)) as i32;
+    unsafe {
+        let at = (site + 1) as usize as *mut core::ffi::c_void;
+        let mut old = 0u32;
+        if shc_core::win::VirtualProtect(at, 4, shc_core::win::PAGE_EXECUTE_READWRITE, &mut old) == 0 {
+            return Err(format!("VirtualProtect failed: {}", shc_core::win::GetLastError()));
+        }
+        // One aligned-enough 4-byte store on the only thread that runs this code.
+        (at as *mut i32).write_unaligned(rel);
+        let mut back = 0u32;
+        shc_core::win::VirtualProtect(at, 4, old, &mut back);
+        shc_core::win::FlushInstructionCache(shc_core::win::GetCurrentProcess(), at, 4);
+    }
+    Ok(())
+}
+
+/// Whether the hook is installed.
+pub fn installed() -> bool {
+    ORIG.load(Ordering::Acquire) != 0
+}
+
+/// Add an action for `tick`. Refused if the plan is armed and that tick has passed.
+pub fn add(l: &Layout, tick: u32, text: String, action: Action) -> Result<usize, String> {
+    let now = Ty::I32.read(l.tick).unwrap_or(0) as u32;
+    with(|p| {
+        if p.armed && tick <= now {
+            return Err(format!("tick {tick} has passed (the game is at {now})"));
+        }
+        let n = p.next;
+        p.next += 1;
+        p.pending.insert((tick, n), Entry { text, action });
+        Ok(p.pending.len())
+    })
+}
+
+/// Drop every planned action and result, and disarm.
+pub fn clear() {
+    with(|p| *p = Plan::default());
+}
+
+/// Disarm and drop the results (a new game is starting). Game thread only.
+pub fn disarm() -> usize {
+    with(|p| {
+        p.armed = false;
+        p.results.clear();
+        p.dropped = 0;
+        p.pending.len()
+    })
+}
+
+/// Arm the plan in the current game and run what is due now. Game thread only.
+pub fn arm(l: &'static Layout) {
+    with(|p| p.armed = true);
+    run_due(l);
+}
+
+/// {"armed", "pending", "next": [[tick, cmd]...] (first 50)}.
+pub fn status() -> String {
+    with(|p| {
+        let next: Vec<String> = p
+            .pending
+            .iter()
+            .take(50)
+            .map(|((t, _), e)| format!("[{t},{}]", string(&e.text)))
+            .collect();
+        Obj::new()
+            .bool("ok", true)
+            .bool("armed", p.armed)
+            .bool("hooked", installed())
+            .int("pending", p.pending.len() as i64)
+            .raw("next", &shc_core::json::array(next))
+            .finish()
+    })
+}
+
+/// Results from number `from` on (numbering counts dropped ones too), at most `max`.
+pub fn results(from: usize, max: usize) -> String {
+    with(|p| {
+        let start = from.saturating_sub(p.dropped).min(p.results.len());
+        let end = (start + max).min(p.results.len());
+        Obj::new()
+            .bool("ok", true)
+            .int("from", (start + p.dropped) as i64)
+            .int("next", (end + p.dropped) as i64)
+            .int("pending", p.pending.len() as i64)
+            .raw("results", &shc_core::json::array(p.results[start..end].iter().cloned()))
+            .finish()
+    })
+}
