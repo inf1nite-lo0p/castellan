@@ -11,8 +11,16 @@
 //! before the first tick, so a plan written before a restart runs from tick 0 of the new game.
 //! An action whose tick has already passed when the hook sees it is recorded as missed, never
 //! run late.
+//!
+//! The queue is the plan's other half: ordered steps with no ticks. Each tick, after the timed
+//! actions, the step at the head of each lane runs if the game allows it now, and otherwise
+//! waits there: a building is placed on the first tick its cost is in the stores, as a player
+//! clicking as soon as they can would. A step the game refuses for another reason (the ground is
+//! taken) is recorded as failed and the lane moves on. So a build order is an order, not a
+//! timetable: changing one step does not break the timing of the rest. What the queue did is
+//! recorded with the tick it happened on, and `at` those ticks replays the same game.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU32, Ordering};
 use std::sync::Mutex;
@@ -31,6 +39,30 @@ struct Entry {
     action: Action,
 }
 
+/// Lanes of the queue: each runs its own steps in order, all lanes side by side.
+pub const LANES: usize = 8;
+/// Ticks a step may wait at the head of its lane before it is dropped as failed (5 months).
+const PATIENCE: u32 = 4000;
+
+/// One queued step.
+pub enum Step {
+    /// A player action: runs when the game allows it.
+    Do(Action),
+    /// Wait until the game reaches this tick.
+    Tick(u32),
+    /// Wait until this much of a good is in the stores.
+    Good { id: u32, n: i64 },
+    /// Wait until the town has this many people.
+    People(i64),
+}
+
+struct Queued {
+    text: String,
+    step: Step,
+    /// The tick it reached the head of its lane.
+    since: Option<u32>,
+}
+
 #[derive(Default)]
 struct Plan {
     armed: bool,
@@ -41,6 +73,12 @@ struct Plan {
     results: Vec<String>,
     /// Results dropped from the front once over `KEEP`.
     dropped: usize,
+    /// The queue's lanes (see the module notes).
+    lanes: Vec<VecDeque<Queued>>,
+    /// Ticks a queued step may wait before it is dropped; `None` = `PATIENCE`.
+    patience: Option<u32>,
+    /// The tick the queue last placed a building.
+    last_build: Option<u32>,
 }
 
 static PLAN: Mutex<Option<Plan>> = Mutex::new(None);
@@ -111,6 +149,7 @@ unsafe extern "thiscall" fn tick_hook(this: u32) {
         // A panic must not cross into the game.
         let _ = catch_unwind(AssertUnwindSafe(|| {
             run_due(&*l);
+            run_queue(&*l);
             if NORUSH.load(Ordering::Acquire) {
                 let left = Ty::I32.read((*l).norush_left).unwrap_or(0);
                 if left > 0 {
@@ -159,6 +198,113 @@ fn run_due(l: &'static Layout) {
             p.dropped += n;
         }
     });
+}
+
+/// Run the head of each queue lane if the game allows it now. Game thread only.
+fn run_queue(l: &'static Layout) {
+    let Some(tick) = Ty::I32.read(l.tick) else { return };
+    let tick = tick as u32;
+    with(|p| {
+        if !p.armed || p.lanes.iter().all(|q| q.is_empty()) {
+            return;
+        }
+        let patience = p.patience.unwrap_or(PATIENCE);
+        let player = crate::server::local_player(l).ok();
+        // A building is placed, and paid for, over the two ticks after its command: the next one
+        // waits for that, so its checks see the ground and the stores as they will be (a granary
+        // placed the very next tick is refused as "not adjacent" to the one before it).
+        let mut built = p.last_build.is_some_and(|t| tick < t + 2);
+        for lane in 0..p.lanes.len() {
+            while let Some(mut q) = p.lanes[lane].pop_front() {
+                let since = *q.since.get_or_insert(tick);
+                let late = tick.saturating_sub(since) > patience;
+                let have = |want: Option<i64>, n: i64| want.is_some_and(|v| v >= n);
+                // Some(Ok/Err) = done (recorded), None = satisfied wait; `wait` = stay at the head.
+                let mut wait = false;
+                let done: Option<Result<String, String>> = match &q.step {
+                    Step::Tick(t) => {
+                        wait = tick < *t;
+                        None
+                    }
+                    Step::Good { id, n } => {
+                        let now = player.map(|pl| crate::server::stock(l, pl, *id).1);
+                        wait = !have(now, *n);
+                        if wait && late { Some(Err(format!("gave up after {patience} ticks"))) } else { None }
+                    }
+                    Step::People(n) => {
+                        let now = player.and_then(|pl| {
+                            l.addr(pl, l.field("people").map(|f| f.offset).unwrap_or(0)).and_then(|a| Ty::I32.read(a))
+                        });
+                        wait = !have(now, *n);
+                        if wait && late { Some(Err(format!("gave up after {patience} ticks"))) } else { None }
+                    }
+                    Step::Do(a) => {
+                        let build = matches!(a, Action::Build { .. });
+                        if build && built {
+                            wait = true;
+                            None
+                        } else {
+                            match a.apply(l) {
+                                Ok(out) => {
+                                    if build {
+                                        built = true;
+                                        p.last_build = Some(tick);
+                                    }
+                                    Some(Ok(out.json()))
+                                }
+                                Err(e) if e.starts_with("cannot afford") && !late => {
+                                    wait = true;
+                                    None
+                                }
+                                Err(e) => Some(Err(e)),
+                            }
+                        }
+                    }
+                };
+                let acted = matches!(&done, Some(Ok(_)));
+                match done {
+                    None if wait => {
+                        p.lanes[lane].push_front(q);
+                        break;
+                    }
+                    None => continue, // a wait that is over: on to the next step, this tick
+                    Some(r) => {
+                        let o = Obj::new()
+                            .int("tick", tick as i64)
+                            .raw("cmd", &string(&q.text))
+                            .int("lane", lane as i64)
+                            .int("waited", tick.saturating_sub(since) as i64);
+                        p.results.push(match r {
+                            Ok(reply) => o.bool("ok", true).raw("reply", &reply).finish(),
+                            Err(err) => o.bool("ok", false).str("error", &err).finish(),
+                        });
+                    }
+                }
+                if acted {
+                    break; // one action a tick in each lane; a refused step costs no time
+                }
+            }
+        }
+    });
+}
+
+/// Add a step to the end of a queue lane.
+pub fn enqueue(lane: usize, text: String, step: Step) -> Result<usize, String> {
+    if lane >= LANES {
+        return Err(format!("lanes are 0..={}", LANES - 1));
+    }
+    with(|p| {
+        if p.lanes.len() < LANES {
+            p.lanes.resize_with(LANES, VecDeque::new);
+        }
+        p.lanes[lane].push_back(Queued { text, step, since: None });
+        Ok(p.lanes[lane].len())
+    })
+}
+
+/// How long a queued step may wait at the head of its lane before it is dropped as failed.
+pub fn set_patience(ticks: u32) {
+    with(|p| p.patience = Some(ticks));
 }
 
 /// Point the game's tick call at the hook. Game thread only.
@@ -257,6 +403,7 @@ pub fn disarm() -> usize {
     NORUSH.store(false, Ordering::Release);
     with(|p| {
         p.armed = false;
+        p.last_build = None;
         p.results.clear();
         p.dropped = 0;
         p.pending.len()
@@ -267,6 +414,7 @@ pub fn disarm() -> usize {
 pub fn arm(l: &'static Layout) {
     with(|p| p.armed = true);
     run_due(l);
+    run_queue(l);
 }
 
 /// {"armed", "pending", "next": [[tick, cmd]...] (first 50)}.
@@ -283,6 +431,7 @@ pub fn status() -> String {
             .bool("armed", p.armed)
             .bool("hooked", installed())
             .int("pending", p.pending.len() as i64)
+            .raw("queued", &shc_core::json::array(p.lanes.iter().map(|q| q.len().to_string())))
             .raw("next", &shc_core::json::array(next))
             .finish()
     })

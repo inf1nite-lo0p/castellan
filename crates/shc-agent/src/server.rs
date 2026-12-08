@@ -913,6 +913,45 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
             let n = schedule::add(l, tick as u32, rest, action)?;
             done(ok().int("tick", tick).int("pending", n as i64).finish())
         }
+        "queue" => {
+            // queue [#LANE] ACTION... | queue [#LANE] wait tick|people|GOOD N | queue patience N
+            let l = layout()?;
+            let mut args = &req.args[..];
+            if args.first() == Some(&"patience") {
+                let n = req.int(1, "ticks")?;
+                if !(1..=1_000_000).contains(&n) {
+                    return Err("patience must be 1..=1000000 ticks".into());
+                }
+                schedule::set_patience(n as u32);
+                return done(schedule::status());
+            }
+            let mut lane = 0usize;
+            if let Some(n) = args.first().and_then(|a| a.strip_prefix('#')) {
+                lane = n.parse().map_err(|_| format!("lane must be #0..=#{}", schedule::LANES - 1))?;
+                args = &args[1..];
+            }
+            let rest = args.join(" ");
+            let sub = Request::parse(&rest).ok_or("missing the step (an action, or wait tick|people|GOOD N)")?;
+            let step = if sub.cmd == "wait" {
+                let n = sub.int(1, "amount")?;
+                if !(0..=u32::MAX as i64).contains(&n) {
+                    return Err("the amount must be 0 or more".into());
+                }
+                match sub.str(0, "tick, people or a good")? {
+                    "tick" => schedule::Step::Tick(n as u32),
+                    "people" => schedule::Step::People(n),
+                    good => schedule::Step::Good { id: good_arg(l, good)?.id, n },
+                }
+            } else {
+                schedule::Step::Do(
+                    Action::parse(l, &sub)?.ok_or_else(|| format!("{:?} cannot be queued (see `at` for the actions)", sub.cmd))?,
+                )
+            };
+            can_start(l)?;
+            gamethread::run(move || schedule::install(l))??;
+            let n = schedule::enqueue(lane, rest, step)?;
+            done(ok().int("lane", lane as i64).int("queued", n as i64).finish())
+        }
         "plan" => {
             // plan: what is planned; plan clear: drop it all; plan arm: run it in this game.
             let l = layout()?;
@@ -994,6 +1033,7 @@ const HELP: &[&str] = &[
     "watch on|off                  note every command the game runs (its id and parameters)",
     "watch                         the commands noted since the last `watch`",
     "seed [N]                      the random seed games start from (restart uses it); set it to replay a recorded game (offline only)",
+    "queue [#LANE] ACTION...       plan an action with no tick: it runs when the steps before it in its lane (0..=7) are done and the game allows it (a building: the first tick its cost is in your stores). Also: queue wait tick|people|GOOD N; queue patience TICKS (how long a step may wait before it is dropped; default 4000)",
     "at TICK ACTION...             plan an action for right after TICK: build, delete, tax, rations, market, sleep KIND on|off, command, commandas, commandat KIND X Y ID ..., norush, aioff, pending, families, speed, snapshot [units] [buildings] (offline only)",
     "commandas PLAYER ID [params]  queue a raw command as another player (replaying a recorded multiplayer game; offline only)",
     "plan [clear|arm]              the plan; clear drops it; arm runs it in this game (restart arms it from tick 0)",
