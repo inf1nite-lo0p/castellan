@@ -298,6 +298,11 @@ pub struct Layout {
     /// loop then runs its enter function). The game's own "back to the main menu" calls it with
     /// `menu_screen`, 0 (0x426BE9); the menu's enter function (0x426C00) sets `game_mode` to 0.
     pub fn_screen: u32,
+    /// `void open_skirmish(int ai_players)` (cdecl): what the menu runs to open the offline
+    /// skirmish lobby (screen 20). It sets the lobby's offline mode (network mode 0x63), marks
+    /// the local player and the lobby's flags; a game started from a fresh process without it
+    /// gives the local player nothing. `ai_players` of them get random lords.
+    pub fn_open_skirmish: u32,
     /// The main menu screen (41); a game in play shows screen 29.
     pub menu_screen: i32,
     /// `void commit_tax(void)`: takes the local player's `tax` (plays the speech, stamps the
@@ -445,6 +450,7 @@ const CRUSADER_11: Layout = Layout {
     screens: 0x00D1_9E40,
     fn_screen: 0x0046_D270,
     menu_screen: 0x29,
+    fn_open_skirmish: 0x0042_FAF0,
     command_queue: 0x0168_75E0,
     queue_index: 0x2_D72C,
     queue_records: 0x3_C584,

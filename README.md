@@ -71,6 +71,9 @@ shc command 38 0 2              # low-level: queue player command 38 with parame
 shc setup team 2 1              # teams: not supported yet (the game resets them when a skirmish starts)
 shc restart                     # start a game with those settings (also from the main menu) and check that map loaded
 shc quit                        # to the main menu, from an offline game or the intro
+shc lobby                       # from the main menu: open the offline skirmish lobby as the menu does (a fresh
+                                #   process must do this once, or its games give you nothing); then restart
+shc setup raw [HEX]              # the whole settings block: save a preset made in the game's skirmish screen, or load it
 shc watch on                    # note every command the game runs: then act in the GUI...
 shc watch                       # ...and read them: [{"seq":0,"id":34,"params":[5,0,0,0,0,0]}] (tax 5)
 shc text 77 22                  # a line of the game's text (group 77 holds the placement messages)

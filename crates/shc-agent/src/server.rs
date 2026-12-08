@@ -270,6 +270,21 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
             }
             done(ok().int("screen", Ty::I32.read(l.screens + 0x18).unwrap_or(-1)).int("game_mode", Ty::I32.read(l.game_mode).unwrap_or(-1)).finish())
         }
+        "lobby" => {
+            // Open the offline skirmish lobby the way the menu does (from the main menu only):
+            // `restart` then starts games with the lobby's setup, as a real skirmish does.
+            let l = layout()?;
+            can_start(l)?;
+            if Ty::I32.read(l.game_mode) != Some(0) {
+                return Err("only from the main menu (use quit first)".into());
+            }
+            gamethread::run(move || unsafe {
+                let open: unsafe extern "C" fn(i32) = std::mem::transmute(l.fn_open_skirmish as usize);
+                open(0);
+            })?;
+            done(ok().int("screen", Ty::I32.read(l.screens + 0x18).unwrap_or(-1))
+                .int("network_mode", Ty::I32.read(l.net_mode).unwrap_or(-1)).finish())
+        }
         "quit" => {
             // Back to the main menu, the way the game's own menu does it; offline only.
             let l = layout()?;
@@ -923,6 +938,7 @@ const HELP: &[&str] = &[
     "types                         placeable building types and their sizes: [type, size]",
     "buildings [PLAYER]            list building records: id, owner, kind, x, y",
     "screen [N]                    the front-end screen shown; N switches to it (menus of an offline game only)",
+    "lobby                         open the offline skirmish lobby, as the menu does (from the main menu); then restart",
     "quit                          go to the main menu: from an offline game, or skip the intro",
     "restart [nowait]              start the settings' map (also from the main menu) and check that map loaded; waits for the starting goods unless nowait (offline only)",
     "maps                          the maps in the game's maps folder",
