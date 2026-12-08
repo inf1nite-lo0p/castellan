@@ -41,7 +41,7 @@ pub enum Action {
     AiOff(u32),
     /// Record the town (`state` and `popularity`) at this point; plan only.
     /// `snapshot units`: also every unit, as [id, owner, kind, x, y].
-    Snapshot { units: bool },
+    Snapshot { units: bool, buildings: bool },
 }
 
 /// What an action did, for callers that then wait for the game to apply it.
@@ -234,11 +234,17 @@ impl Action {
                 }
                 Action::AiOff(p as u32)
             }
-            "snapshot" => match req.args.first() {
-                None => Action::Snapshot { units: false },
-                Some(&"units") => Action::Snapshot { units: true },
-                Some(other) => return Err(format!("snapshot takes nothing or units, not {other:?}")),
-            },
+            "snapshot" => {
+                let (mut units, mut buildings) = (false, false);
+                for a in &req.args {
+                    match *a {
+                        "units" => units = true,
+                        "buildings" => buildings = true,
+                        other => return Err(format!("snapshot takes units and/or buildings, not {other:?}")),
+                    }
+                }
+                Action::Snapshot { units, buildings }
+            }
             _ => return Ok(None),
         }))
     }
@@ -435,7 +441,7 @@ impl Action {
                 unsafe { ((l.game_lords + 4 * p) as usize as *mut i32).write_volatile(0) };
                 Ok(Outcome::Command)
             }
-            Action::Snapshot { units } => {
+            Action::Snapshot { units, buildings } => {
                 let player = local_player(l)?;
                 let state = crate::server::state_json(l, player);
                 let pop = crate::server::popularity_json(l, player)?;
@@ -456,6 +462,14 @@ impl Action {
                         .map(|u| format!("[{},{},{},{},{}]", u.id, u.owner, u.kind, u.x, u.y))
                         .collect();
                     o = o.raw("units", &shc_core::json::array(rows));
+                }
+                if buildings {
+                    let rows: Vec<String> = crate::server::records(l, None)
+                        .iter()
+                        .filter(|r| r.owner > 0)
+                        .map(|r| format!("[{},{},{},{},{},{}]", r.id, r.owner, r.kind, r.x, r.y, r.stamp))
+                        .collect();
+                    o = o.raw("buildings", &shc_core::json::array(rows));
                 }
                 Ok(Outcome::Snapshot(o.finish()))
             }

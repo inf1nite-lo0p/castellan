@@ -238,8 +238,8 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
                 .iter()
                 .map(|r| {
                     format!(
-                        "{{\"id\":{},\"owner\":{},\"kind\":{},\"x\":{},\"y\":{}}}",
-                        r.id, r.owner, r.kind, r.x, r.y
+                        "{{\"id\":{},\"owner\":{},\"kind\":{},\"x\":{},\"y\":{},\"stamp\":{}}}",
+                        r.id, r.owner, r.kind, r.x, r.y, r.stamp
                     )
                 })
                 .collect();
@@ -994,7 +994,7 @@ const HELP: &[&str] = &[
     "watch on|off                  note every command the game runs (its id and parameters)",
     "watch                         the commands noted since the last `watch`",
     "seed [N]                      the random seed games start from (restart uses it); set it to replay a recorded game (offline only)",
-    "at TICK ACTION...             plan an action for right after TICK: build, delete, tax, rations, market, sleep KIND on|off, command, commandas, commandat KIND X Y ID ..., norush, aioff, pending, families, speed, snapshot (offline only)",
+    "at TICK ACTION...             plan an action for right after TICK: build, delete, tax, rations, market, sleep KIND on|off, command, commandas, commandat KIND X Y ID ..., norush, aioff, pending, families, speed, snapshot [units] [buildings] (offline only)",
     "commandas PLAYER ID [params]  queue a raw command as another player (replaying a recorded multiplayer game; offline only)",
     "plan [clear|arm]              the plan; clear drops it; arm runs it in this game (restart arms it from tick 0)",
     "results [FROM [MAX]]          what planned actions did, in order: tick, cmd, ok, reply or error",
@@ -1147,6 +1147,8 @@ pub(crate) struct Record {
     pub(crate) kind: i64,
     pub(crate) x: i64,
     pub(crate) y: i64,
+    /// The game's stamp for this record (commands about the building carry it).
+    pub(crate) stamp: i64,
 }
 
 /// One live unit record, as the `units` command lists it.
@@ -1215,6 +1217,7 @@ pub(crate) fn records(l: &Layout, owner: Option<u32>) -> Vec<Record> {
                 kind: word(l.building.kind),
                 x: word(l.building.x),
                 y: word(l.building.y),
+                stamp: Ty::I32.read(rec + l.building.stamp).unwrap_or(-1),
             };
             owner.map_or(true, |o| r.owner == o as i64).then_some(r)
         })
