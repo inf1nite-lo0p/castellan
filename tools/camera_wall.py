@@ -764,11 +764,22 @@ class Wall:
         say = lambda t: self.root.after(0, lambda: self.replay_status.configure(text=t))
         try:
             r = json.loads(path.read_text())            # read now: the trainer rewrites its best as it improves
-            now = roles()
-            free = [p for p in self.order if not (now.get(p) or "").startswith(("training", "research"))]
-            pid = self.replay_pid if self.replay_pid in free else (free[0] if free else None)
+            # A replay gets a game window of its own, opened here and closed by Stop: it never
+            # borrows one from the trainer. The wall's own replay window is used again while it lives.
+            games = send(["games"], timeout=15)
+            alive = {g["pid"] for g in games[0].get("games", [])} if games and games[0].get("ok") else set()
+            pid = self.replay_pid if self.replay_pid in alive else None
             if pid is None:
-                return say("every window is training: none is free for a replay (the trainer must leave one)")
+                say("opening a new game window for the replay...")
+                out = send(["launch 1"], timeout=240)
+                if not out or not out[0].get("ok"):
+                    return say("cannot open a new window: " + (out[0].get("error") if out else "no answer from the game manager"))
+                new = out[0]["launched"][0]
+                pid = new["pid"]
+                if not new.get("menu"):
+                    send([f"kill {pid}"], timeout=60)
+                    return say("the new game window did not reach the main menu; try again")
+                say("setting up the game...")
 
             def agent(cmd, timeout=120):
                 out = send([f"agent {pid} {cmd}"], timeout=timeout)
@@ -796,18 +807,21 @@ class Wall:
         except Exception as err:
             say(f"could not play: {err}")
 
-    def replay_show(self, pid):
+    def replay_show(self, pid, tries=40):
         if pid in self.order:
             self.big = pid          # the replay large, the other cameras in the strip
             self.layout()
+        elif tries and pid == self.replay_pid:      # a new window: wait until the wall has its camera
+            self.root.after(500, self.replay_show, pid, tries - 1)
 
     def replay_stop(self):
         pid = self.replay_pid
         if pid is None:
             return
-        send([f"agent {pid} quit"], timeout=30)
+        self.replay_pid = None
         set_role(pid, None)
-        self.replay_status.configure(text="stopped")
+        self.replay_status.configure(text="stopped: the replay's window is closed")
+        threading.Thread(target=send, args=([f"kill {pid}"], 60), daemon=True).start()
         if self.big == pid:
             self.big = None
             self.layout()
