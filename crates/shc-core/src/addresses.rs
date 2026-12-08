@@ -109,6 +109,11 @@ pub struct Layout {
     pub command_params: u32,
     /// Command ids (index into the handler table at 0x663434).
     pub cmd_build: u32,
+    /// The command handler table: `void handler(void)` per command id, `command_count` of them.
+    pub command_handlers: u32,
+    pub command_count: u32,
+    /// 1 while a handler is packing its caller's parameters (its first call per command).
+    pub command_mode: u32,
     /// The map object (`this` for `fn_building_size`).
     pub map: u32,
     /// `int __thiscall building_size(map, int type)`: footprint size of a building type; < 0
@@ -217,6 +222,9 @@ impl Layout {
 ///   player 2, our Sultan; text group 79 has the lords' names 9 entries apart from 239 (Rat),
 ///   giving Rat 1 ... Sultan 7 ... Abbot 16. The copy of +0x58 is compared between two players
 ///   (0x4A56D7) as sides; it held 1 and 2 for the two players of a 1v1.
+/// * The command queue (0x4800F0) writes the id into its current entry, then calls the handler
+///   with `[queue + 0x2D730]` (0x16B4D10) = 1, in which mode handlers pack the parameters
+///   (the build handler 0x482850 tests it first). 119 entries, then a null.
 /// * `goods_pending`: block snapshots at each step of the starting count-up after `restart`
 ///   showed +0xDD8 = 700, 620, 52, 0 while gold went 2300, 2380, 2948, 3000, and +0xDA4 = 100,
 ///   92, 0 while wood went 50, 58, 150: the array at +0xD9C (wood is good 2) holds what is still
@@ -282,6 +290,9 @@ const CRUSADER_11: Layout = Layout {
     fn_queue_command: 0x0048_00F0,
     command_params: 0x016D_9FB8,
     cmd_build: 0x1C,
+    command_handlers: 0x0066_3434,
+    command_count: 119,
+    command_mode: 0x016B_4D10,
     map: 0x00FB_B5E8,
     fn_building_size: 0x004F_C470,
     fn_check_placement: 0x004F_7D70,

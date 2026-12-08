@@ -15,6 +15,7 @@ use shc_core::{win, PIPE_NAME};
 use crate::gamethread;
 use crate::log;
 use crate::mem::{self, Area, Candidates, Filter, Store, Ty};
+use crate::watch;
 
 const MAX_READ: i64 = 64 * 1024;
 const MAX_LISTED: usize = 64;
@@ -584,7 +585,37 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
             let name = req.str(0, "name")?;
             done(ok().bool("forgot", store.remove(name).is_some()).finish())
         }
+        "watch" => {
+            let l = layout()?;
+            match req.args.first().copied() {
+                Some("on") => {
+                    let n = gamethread::run(move || watch::install(l))??;
+                    return done(ok().bool("watching", true).int("handlers", n as i64).finish());
+                }
+                Some("off") => gamethread::run(move || watch::uninstall(l))?,
+                Some(other) => return Err(format!("watch takes on or off, not {other:?}")),
+                None => {}
+            }
+            let seen = watch::take();
+            let rows = seen.iter().map(|c| {
+                format!(
+                    "{{\"seq\":{},\"id\":{},\"params\":[{}]}}",
+                    c.seq,
+                    c.id,
+                    c.params.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(",")
+                )
+            });
+            done(
+                ok().bool("watching", watch::watching())
+                    .raw("commands", &array(rows))
+                    .finish(),
+            )
+        }
         "unload" => {
+            // The game must not call into this DLL once it is gone: put the handlers back first.
+            if let Ok(l) = layout() {
+                gamethread::run(move || watch::uninstall(l))?;
+            }
             gamethread::uninstall()?;
             Ok((ok().bool("unloading", true).finish(), After::Unload))
         }
@@ -615,6 +646,8 @@ const HELP: &[&str] = &[
     "keep NAME VALUE|changed|same|up|down   narrow it",
     "list NAME                     show candidates",
     "forget NAME",
+    "watch on|off                  note every command the game runs (its id and parameters)",
+    "watch                         the commands noted since the last `watch`",
     "unload                        remove the agent from the game",
 ];
 

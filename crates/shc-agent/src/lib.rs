@@ -10,6 +10,7 @@ mod gamethread;
 mod log;
 mod mem;
 mod server;
+mod watch;
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};

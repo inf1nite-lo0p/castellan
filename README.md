@@ -52,6 +52,8 @@ shc setup map Aw-Lub-1x1-By_Ahilles   # any map in the maps folder (shc maps lis
 shc setup lord 2 sultan         # player 2's AI lord, by name or number (Rat 1 ... Abbot 16)
 shc setup team 2 1              # allies share a team
 shc restart                     # start a game with those settings; replies once the starting goods are in
+shc watch on                    # note every command the game runs: then act in the GUI...
+shc watch                       # ...and read them: [{"seq":0,"id":34,"params":[5,0,0,0,0,0]}] (tax 5)
 shc text 77 22                  # a line of the game's text (group 77 holds the placement messages)
 shc unload                      # remove the agent (puts the game's window procedure back)
 ```

@@ -1,0 +1,129 @@
+//! Watching the commands the game runs. Every player action is a numbered command whose handler
+//! the game calls through a table of function pointers; `install` points each entry at a thunk
+//! that notes the command and its parameters and then calls the game's own handler. Only the
+//! table (data) changes, never the game's code, and `uninstall` puts the entries back.
+//!
+//! A handler is called twice for a command: first to pack the caller's parameters (the mode
+//! flag is 1), then to run it. Only the first call is noted: the parameters are then exactly
+//! what the caller (the UI) filled in.
+
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
+use std::sync::Mutex;
+
+use shc_core::addresses::Layout;
+use shc_core::win;
+
+use crate::mem::Ty;
+
+/// Table entries the thunks can cover.
+const SLOTS: usize = 128;
+/// Noted commands kept until read.
+const KEEP: usize = 1000;
+
+type Handler = unsafe extern "C" fn() -> u32;
+
+/// One command the game ran.
+#[derive(Clone, Debug)]
+pub struct Seen {
+    pub seq: u64,
+    pub id: u32,
+    pub params: [i32; 6],
+}
+
+static ORIG: [AtomicU32; SLOTS] = [const { AtomicU32::new(0) }; SLOTS];
+static LAYOUT: AtomicPtr<Layout> = AtomicPtr::new(std::ptr::null_mut());
+static ON: AtomicBool = AtomicBool::new(false);
+static SEQ: AtomicU64 = AtomicU64::new(0);
+static LOG: Mutex<VecDeque<Seen>> = Mutex::new(VecDeque::new());
+
+unsafe extern "C" fn thunk<const ID: usize>() -> u32 {
+    note(ID as u32);
+    let orig: Handler = std::mem::transmute(ORIG[ID].load(Ordering::Acquire) as usize);
+    orig()
+}
+
+macro_rules! thunks {
+    ($($n:literal)*) => { [$(thunk::<$n> as Handler),*] };
+}
+static THUNKS: [Handler; SLOTS] = thunks!(0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80 81 82 83 84 85 86 87 88 89 90 91 92 93 94 95 96 97 98 99 100 101 102 103 104 105 106 107 108 109 110 111 112 113 114 115 116 117 118 119 120 121 122 123 124 125 126 127);
+
+/// Note a command if its handler is packing the caller's parameters. Never panics.
+fn note(id: u32) {
+    let l = LAYOUT.load(Ordering::Acquire);
+    if l.is_null() {
+        return;
+    }
+    let l: &Layout = unsafe { &*l };
+    if Ty::I32.read(l.command_mode) != Some(1) {
+        return;
+    }
+    let mut params = [0i32; 6];
+    for (i, p) in params.iter_mut().enumerate() {
+        *p = Ty::I32.read(l.command_params + 4 * i as u32).unwrap_or(0) as i32;
+    }
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    if let Ok(mut log) = LOG.lock() {
+        if log.len() >= KEEP {
+            log.pop_front();
+        }
+        log.push_back(Seen { seq, id, params });
+    }
+}
+
+/// Point the handler table at the thunks (writable or copy-on-write data). Game thread only.
+pub fn install(l: &'static Layout) -> Result<u32, String> {
+    let n = l.command_count as usize;
+    if n > SLOTS {
+        return Err(format!("{n} commands, but only {SLOTS} thunks"));
+    }
+    if ON.load(Ordering::Acquire) {
+        return Ok(n as u32);
+    }
+    let table = l.command_handlers;
+    let mut info: win::MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+    let got = unsafe { win::VirtualQuery(table as usize as *const _, &mut info, std::mem::size_of_val(&info)) };
+    let end = info.BaseAddress as usize + info.RegionSize;
+    if got == 0 || !matches!(info.Protect & 0xFF, 0x04 | 0x08 | 0x40 | 0x80) || end < table as usize + 4 * n {
+        return Err("the command table is not writable data; not touching it".into());
+    }
+    LAYOUT.store(l as *const Layout as *mut Layout, Ordering::Release);
+    for (i, slot) in ORIG.iter().enumerate().take(n) {
+        let at = (table + 4 * i as u32) as usize as *mut u32;
+        unsafe {
+            let orig = at.read_volatile();
+            if orig == 0 {
+                continue;
+            }
+            slot.store(orig, Ordering::Release);
+            at.write_volatile(THUNKS[i] as usize as u32);
+        }
+    }
+    ON.store(true, Ordering::Release);
+    Ok(n as u32)
+}
+
+/// Put the game's handlers back. Game thread only, so no thunk is running.
+pub fn uninstall(l: &Layout) {
+    if !ON.load(Ordering::Acquire) {
+        return;
+    }
+    for (i, slot) in ORIG.iter().enumerate().take(l.command_count as usize) {
+        let at = (l.command_handlers + 4 * i as u32) as usize as *mut u32;
+        unsafe {
+            if at.read_volatile() == THUNKS[i] as usize as u32 {
+                at.write_volatile(slot.load(Ordering::Acquire));
+            }
+        }
+    }
+    ON.store(false, Ordering::Release);
+}
+
+pub fn watching() -> bool {
+    ON.load(Ordering::Acquire)
+}
+
+/// The commands noted since the last call.
+pub fn take() -> Vec<Seen> {
+    LOG.lock().map(|mut l| l.drain(..).collect()).unwrap_or_default()
+}
