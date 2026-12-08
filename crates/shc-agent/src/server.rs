@@ -374,6 +374,16 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
             })??;
             let name = mem::read(l.map_name, 80).unwrap_or_default();
             let name = String::from_utf8_lossy(name.split(|&b| b == 0).next().unwrap_or(&[])).to_string();
+            if req.args.first() == Some(&"nowait") {
+                // Reply as soon as the map is loaded, while the starting goods are still counting
+                // in: moving the starting stockpile is only possible then (deleting a stockpile
+                // loses what is in it).
+                let end = Instant::now() + Duration::from_secs(30);
+                while Ty::I32.read(l.year).unwrap_or(0) <= 0 && Instant::now() < end {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                return done(ok().str("map", &name).bool("loaded", Ty::I32.read(l.year).unwrap_or(0) > 0).finish());
+            }
             // Starting goods count in over several seconds (gold in steps up to 8 s apart): reply
             // once the map is loaded, no gold is pending and the other pending goods stand still.
             let (settled, gold) = settle(l);
@@ -845,7 +855,7 @@ const HELP: &[&str] = &[
     "afford TYPE                   ask the game whether you can pay for TYPE now",
     "types                         placeable building types and their sizes: [type, size]",
     "buildings [PLAYER]            list building records: id, owner, kind, x, y",
-    "restart                       start the current map again with the same settings; waits for gold to settle (offline only)",
+    "restart [nowait]              start the current map again with the same settings; waits for the starting goods unless nowait (offline only)",
     "maps                          the maps in the game's maps folder",
     "setup                         the skirmish settings restart uses: map, players' lords and teams",
     "setup map NAME | lord PLAYER LORD | position PLAYER POS | team PLAYER TEAM   change them (offline only)",
