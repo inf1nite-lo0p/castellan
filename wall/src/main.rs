@@ -299,6 +299,7 @@ impl Wall {
                 if c.live && c.per_min > 0.0 {
                     figure("/ min", format!("{:.0}", c.per_min), FG);
                 }
+                figure("since best", commas(c.since_best as i64), FG);
                 figure("best", format!("{:.2}", c.best.0), TRAIN);
                 figure("games", commas(c.games as i64), FG);
                 ui.label(RichText::new(format!("{}{}", c.name, if c.live { "" } else { " (stopped)" })).color(if c.live { TRAIN } else { DIM }));
@@ -403,7 +404,7 @@ impl Wall {
                 p.text(
                     rect.left_top() + egui::vec2(72.0, 24.0),
                     Align2::LEFT_TOP,
-                    format!("{} gold   {} people   {}", commas(r.gold), r.people, r.file),
+                    format!("{}   ·   {} gold   {} people   {}", win::local_time(r.modified), commas(r.gold), r.people, r.file),
                     FontId::proportional(12.0),
                     DIM,
                 );

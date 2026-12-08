@@ -49,6 +49,8 @@ extern "system" {
 
 #[link(name = "kernel32")]
 extern "system" {
+    fn FileTimeToLocalFileTime(utc: *const u64, local: *mut u64) -> i32;
+    fn FileTimeToSystemTime(ft: *const u64, st: *mut [u16; 8]) -> i32;
     fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
     fn CloseHandle(h: *mut c_void) -> i32;
     fn QueryFullProcessImageNameW(h: *mut c_void, flags: u32, name: *mut u16, len: *mut u32) -> i32;
@@ -160,4 +162,19 @@ impl Drop for Thumb {
     fn drop(&mut self) {
         unsafe { DwmUnregisterThumbnail(self.0) };
     }
+}
+
+/// A time as this PC's clock shows it: "Dec 9 02:41".
+pub fn local_time(t: std::time::SystemTime) -> String {
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let secs = t.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let utc: u64 = (secs + 11_644_473_600) * 10_000_000; // 100 ns steps since 1601
+    let (mut local, mut st) = (0u64, [0u16; 8]);
+    unsafe {
+        if FileTimeToLocalFileTime(&utc, &mut local) == 0 || FileTimeToSystemTime(&local, &mut st) == 0 {
+            return String::new();
+        }
+    }
+    // year, month, weekday, day, hour, minute, ...
+    format!("{} {} {:02}:{:02}", MONTHS[(st[1] as usize).clamp(1, 12) - 1], st[3], st[4], st[5])
 }
