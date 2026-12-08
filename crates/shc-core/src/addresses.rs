@@ -41,6 +41,23 @@ pub struct BuildingRecord {
     pub stamp: u32,
 }
 
+/// One unit record's fields: offsets in the record, all 16-bit.
+#[derive(Clone, Copy, Debug)]
+pub struct UnitRecord {
+    /// 0 for a free record; 2 for a live unit. The game writes `unit_remove` to take a unit
+    /// out of play (the code at 0x4310DE does it for special units it tracks per player).
+    pub state: u32,
+    /// Unit type: 1 peasant, 22 archer, 24 spearman (European); 72, 76 the Sultan's troops.
+    pub kind: u32,
+    /// Owning player, 1..=8.
+    pub owner: u32,
+    /// `i32` stamp, like a building's: the per-player unit slots store it with the record.
+    pub stamp: u32,
+    /// The tile the unit stands on.
+    pub x: u32,
+    pub y: u32,
+}
+
 /// The skirmish settings block's fields: offsets in `settings`, as `prepare_settings` copies
 /// them into the game. Per-player tables are indexed by player number (1..=8; entry 0 unused).
 #[derive(Clone, Copy, Debug)]
@@ -265,6 +282,29 @@ pub struct Layout {
     pub building_stride: u32,
     /// Where the fields of one building record are.
     pub building: BuildingRecord,
+    /// The unit records: record `i` (1..`unit_count`) at `units + i * unit_stride`.
+    pub units: u32,
+    pub unit_stride: u32,
+    pub unit_count: u32,
+    pub unit: UnitRecord,
+    /// The state that takes a unit out of play (see `UnitRecord::state`).
+    pub unit_remove: i16,
+    /// Troop unit types (inclusive ranges), which a multiplayer no-rush start does not have:
+    /// European 22 archer, 24 spearman ...; Arabian (the Sultan's 72, 76). A town at tick
+    /// 20,000 had workers and families of types 1, 3-15, 31-36, 55, 57, 62-64 and no other
+    /// troops than the start's.
+    pub troop_units: &'static [(i16, i16)],
+    /// No-rush: ticks left (`i32`, the game counts it down once a tick, 0x455C97) and the
+    /// length it started at. A multiplayer start sets both from the lobby's choice
+    /// (0x42E3D7: `[0x17682AC]` indexes 0, 12000, 24000, 48000, 72000, 144000 at 0x5EC990).
+    /// While it is not 0 the AI skips its military routines (0x4C3122, not limited to
+    /// multiplayer); the rest of its checks (build menus, attacks) are multiplayer only.
+    pub norush_left: u32,
+    pub norush_total: u32,
+    /// `i32` per player (1..=8): the game's copy of each player's lord (`Setup::lord`), 0 for a
+    /// human. The AI code skips players whose entry is 0, so zeroing it in a game leaves that
+    /// player's town standing with nobody playing it (an idle multiplayer opponent).
+    pub game_lords: u32,
     /// Build menu types that need menu state not mapped yet (walls, gates and the like);
     /// `build` refuses them.
     pub unsupported_build_types: &'static [(u32, u32)],
@@ -353,6 +393,10 @@ impl Layout {
 ///   sizes 4, 6, 9 from `building_size`.
 /// * `buildings`: the stockpile delivery code indexes records by `n * 812` from 0x1A49AD8;
 ///   records 1-9 and 19-22 were ours (owner word +0xEA = 1), 10-18 Sultan's, the header said 22.
+/// * `units`: loops over all units step 0x490 from 0x177FD86 (record 1's type) to 0x1A48736
+///   (0x431058); a skirmish start had, per player, 10 peasants (type 1), types 55 and 57, and
+///   troops: ours 5 archers (22) and 7 spearmen (24) as the game showed them, the Sultan's 8 of
+///   type 72 and 4 of type 76. Tiles at +0x384/+0x386 matched each side's keep.
 /// * `setup`: `prepare_settings` (0x48A000) copies the name at +8 to `map_name`, and for players
 ///   0..=8 the bytes at +0x58 and +0x61 and the ints at +0x84 and +0xA8. The game tests the copy
 ///   of +0x84 (`[player*4 + 0x1687CF4]`) against 0 throughout the AI code, and it held 7 for
@@ -513,6 +557,15 @@ const CRUSADER_11: Layout = Layout {
         y: 0x104,
         stamp: 0xEC,
     },
+    units: 0x0177_F5A8,
+    unit_stride: 0x490,
+    unit_count: 2500,
+    unit: UnitRecord { state: 0x34C, kind: 0x34E, owner: 0x340, stamp: 0x358, x: 0x384, y: 0x386 },
+    unit_remove: 3,
+    troop_units: &[(22, 30), (70, 79)],
+    norush_left: 0x00D8_3AAC,
+    norush_total: 0x00D8_3AB0,
+    game_lords: 0x0168_7CF4,
     unsupported_build_types: &[(0x65, 0x65), (0x8C, 0x93)],
     text: 0x00CC_27E0,
     fn_text: 0x0046_BDC0,

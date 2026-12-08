@@ -14,7 +14,7 @@
 
 use std::collections::BTreeMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicI32, AtomicPtr, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU32, Ordering};
 use std::sync::Mutex;
 
 use shc_core::addresses::Layout;
@@ -50,6 +50,44 @@ static ORIG: AtomicU32 = AtomicU32::new(0);
 /// How many tick hooks are running (the game may pump messages inside its tick step).
 static INSIDE: AtomicI32 = AtomicI32::new(0);
 
+/// Set by the `norush` action: until the game's no-rush countdown ends, every tick takes any
+/// troop out of play (the start's troops arrive over the first ticks; a multiplayer no-rush
+/// game has none until it ends). Cleared when a new game starts.
+static NORUSH: AtomicBool = AtomicBool::new(false);
+/// Unit types the sweep also takes out (for experiments: hovels' families offline).
+static EXTRA: Mutex<Vec<i16>> = Mutex::new(Vec::new());
+
+/// Start the no-rush sweep in this game, also taking out units of the `extra` types; returns
+/// the units it took out now. Game thread only.
+pub fn norush(l: &Layout, extra: Vec<i16>) -> i64 {
+    *EXTRA.lock().unwrap_or_else(|e| e.into_inner()) = extra;
+    NORUSH.store(true, Ordering::Release);
+    sweep(l)
+}
+
+/// Take every live troop out of play. Game thread only.
+fn sweep(l: &Layout) -> i64 {
+    let mut removed = 0;
+    let extra = EXTRA.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    for id in 1..l.unit_count {
+        let rec = (l.units + id * l.unit_stride) as usize;
+        // The unit table is a fixed part of the game's data: always mapped.
+        unsafe {
+            let state = (rec + l.unit.state as usize) as *mut i16;
+            if state.read_volatile() == 0 {
+                continue;
+            }
+            let kind = ((rec + l.unit.kind as usize) as *const i16).read_volatile();
+            let troop = l.troop_units.iter().any(|&(lo, hi)| (lo..=hi).contains(&kind)) || extra.contains(&kind);
+            if troop && state.read_volatile() != l.unit_remove {
+                state.write_volatile(l.unit_remove);
+                removed += 1;
+            }
+        }
+    }
+    removed
+}
+
 fn with<T>(f: impl FnOnce(&mut Plan) -> T) -> T {
     let mut g = PLAN.lock().unwrap_or_else(|e| e.into_inner());
     f(g.get_or_insert_with(Plan::default))
@@ -62,7 +100,16 @@ unsafe extern "thiscall" fn tick_hook(this: u32) {
     let l = LAYOUT.load(Ordering::Acquire);
     if !l.is_null() {
         // A panic must not cross into the game.
-        let _ = catch_unwind(AssertUnwindSafe(|| run_due(&*l)));
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            run_due(&*l);
+            if NORUSH.load(Ordering::Acquire) {
+                if Ty::I32.read((*l).norush_left).unwrap_or(0) > 0 {
+                    sweep(&*l);
+                } else {
+                    NORUSH.store(false, Ordering::Release);
+                }
+            }
+        }));
     }
     INSIDE.fetch_sub(1, Ordering::AcqRel);
 }
@@ -177,6 +224,7 @@ pub fn clear() {
 
 /// Disarm and drop the results (a new game is starting). Game thread only.
 pub fn disarm() -> usize {
+    NORUSH.store(false, Ordering::Release);
     with(|p| {
         p.armed = false;
         p.results.clear();

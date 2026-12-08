@@ -21,9 +21,19 @@ pub enum Action {
     Market { side: i32, good: &'static Good, batches: i64 },
     Sleep { kind: u32, on: bool },
     Command { id: i32, params: [i32; 6] },
+    /// A raw command about one of the local player's buildings, named by its kind and origin
+    /// tile instead of its record: record numbers are shared by every player, so they differ
+    /// between games. Run time puts the record in params[0] and its stamp in params[2], the
+    /// layout of delete (29) and production choice (33).
+    CommandAt { kind: i64, x: i64, y: i64, id: i32, params: [i32; 6] },
     /// A raw command for another player: replaying a recorded multiplayer game offline.
     CommandAs { player: i32, id: i32, params: [i32; 6] },
     Speed(i32),
+    /// No-rush like a multiplayer game's: start the game's own countdown and take every
+    /// troop out of play (a no-rush start has none).
+    NoRush(i32, Vec<i16>),
+    /// Stop a player's AI for the rest of the game; its town stays (an idle opponent).
+    AiOff(u32),
     /// Record the town (`state` and `popularity`) at this point; plan only.
     Snapshot,
 }
@@ -38,6 +48,7 @@ pub enum Outcome {
     Sleep,
     Command,
     Speed(i64),
+    NoRush(i64),
     Snapshot(String),
 }
 
@@ -51,6 +62,7 @@ impl Outcome {
             Outcome::Rations(v) => ok().int("rations", *v).finish(),
             Outcome::Market { .. } => ok().finish(),
             Outcome::Speed(v) => ok().int("speed", *v).finish(),
+            Outcome::NoRush(v) => ok().int("removed", *v).finish(),
             Outcome::Snapshot(s) => s.clone(),
         }
     }
@@ -137,6 +149,23 @@ impl Action {
                 }
                 Action::Command { id: id as i32, params }
             }
+            "commandat" => {
+                let kind = req.int(0, "building kind (as `buildings` lists it)")?;
+                let x = req.int(1, "x")?;
+                let y = req.int(2, "y")?;
+                let id = req.int(3, "command id")?;
+                if !(0..l.command_count as i64).contains(&id) {
+                    return Err(format!("command id must be 0..{}", l.command_count));
+                }
+                if req.args.len() > 10 {
+                    return Err("at most six parameters".into());
+                }
+                let mut params = [0i32; 6];
+                for (i, p) in params.iter_mut().enumerate().take(req.args.len() - 4) {
+                    *p = req.int(i + 4, "parameter")? as i32;
+                }
+                Action::CommandAt { kind, x, y, id: id as i32, params }
+            }
             "commandas" => {
                 let player = req.int(0, "player")?;
                 if !(1..=l.max_player as i64).contains(&player) {
@@ -163,6 +192,24 @@ impl Action {
                     return Err("speed must be 20..=100000 (the game's own keys go 20..=90)".into());
                 }
                 Action::Speed(speed as i32)
+            }
+            "norush" => {
+                let ticks = req.int(0, "ticks (24000 = 10 minutes)")?;
+                if !(0..=1_000_000).contains(&ticks) {
+                    return Err("norush takes 0..=1000000 ticks".into());
+                }
+                let mut extra = Vec::new();
+                for i in 1..req.args.len() {
+                    extra.push(req.int(i, "unit type")? as i16);
+                }
+                Action::NoRush(ticks as i32, extra)
+            }
+            "aioff" => {
+                let p = req.int(0, "player")?;
+                if !(1..=l.max_player as i64).contains(&p) {
+                    return Err(format!("player must be 1..={}", l.max_player));
+                }
+                Action::AiOff(p as u32)
             }
             "snapshot" => Action::Snapshot,
             _ => return Ok(None),
@@ -297,6 +344,18 @@ impl Action {
                 queue(l, id as u32, &params);
                 Ok(Outcome::Command)
             }
+            Action::CommandAt { kind, x, y, id, mut params } => {
+                let player = local_player(l)?;
+                let rec = records(l, Some(player))
+                    .into_iter()
+                    .find(|r| r.kind == kind && r.x == x && r.y == y)
+                    .ok_or_else(|| format!("no building of kind {kind} of yours at ({x}, {y})"))?;
+                let at = l.buildings + rec.id * l.building_stride;
+                params[0] = rec.id as i32;
+                params[2] = Ty::I32.read(at + l.building.stamp).ok_or("cannot read the building")? as i32;
+                queue(l, id as u32, &params);
+                Ok(Outcome::Command)
+            }
             Action::CommandAs { player, id, params } => {
                 // Mark the record with the player (its player field is unused offline); the
                 // watch thunk retargets the acting player when the game runs it.
@@ -313,6 +372,20 @@ impl Action {
             Action::Speed(speed) => {
                 unsafe { (l.speed as usize as *mut i32).write_volatile(speed) };
                 Ok(Outcome::Speed(Ty::I32.read(l.speed).ok_or("could not read the speed back")?))
+            }
+            Action::NoRush(ticks, ref extra) => {
+                unsafe {
+                    (l.norush_left as usize as *mut i32).write_volatile(ticks);
+                    (l.norush_total as usize as *mut i32).write_volatile(ticks);
+                }
+                Ok(Outcome::NoRush(crate::schedule::norush(l, extra.clone())))
+            }
+            Action::AiOff(p) => {
+                if p == local_player(l)? {
+                    return Err("that is you".into());
+                }
+                unsafe { ((l.game_lords + 4 * p) as usize as *mut i32).write_volatile(0) };
+                Ok(Outcome::Command)
             }
             Action::Snapshot => {
                 let player = local_player(l)?;

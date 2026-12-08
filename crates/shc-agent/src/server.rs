@@ -249,6 +249,31 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
                     .finish(),
             )
         }
+        "units" => {
+            let l = layout()?;
+            let want = match req.args.first() {
+                Some(_) => Some(req.int(0, "player")?),
+                None => None,
+            };
+            // Outside offline games only your own units are listed, like buildings.
+            let mine = local_player(l).ok().map(|p| p as i64);
+            let want = match (want, offline(l).is_ok()) {
+                (w, true) => w,
+                (None, false) => Some(mine.ok_or("no game in progress")?),
+                (Some(w), false) if Some(w) == mine => Some(w),
+                (Some(_), false) => return Err(others_offline_only(l).unwrap_err()),
+            };
+            let rows: Vec<String> = units(l, want.map(|w| w as u32))
+                .iter()
+                .map(|u| {
+                    format!(
+                        "{{\"id\":{},\"owner\":{},\"kind\":{},\"x\":{},\"y\":{}}}",
+                        u.id, u.owner, u.kind, u.x, u.y
+                    )
+                })
+                .collect();
+            done(ok().int("count", rows.len() as i64).raw("units", &array(rows)).finish())
+        }
         "screen" => {
             // screen: the screen shown; screen N: switch the front end to screen N (from the menus
             // of an offline game only, never in a game).
@@ -937,6 +962,9 @@ const HELP: &[&str] = &[
     "afford TYPE                   ask the game whether you can pay for TYPE now",
     "types                         placeable building types and their sizes: [type, size]",
     "buildings [PLAYER]            list building records: id, owner, kind, x, y",
+    "aioff PLAYER                  stop a player's AI for the rest of the game, its town stays: an idle opponent (plan it at tick 1; offline only)",
+    "units [PLAYER]                list live units: id, owner, kind (1 peasant, 22 archer, 24 spearman ...), x, y",
+    "norush TICKS [TYPE...]        a multiplayer-style no-rush: no troops at the start, the AI makes none for TICKS (24000 = 10 min); TYPEs: also take out these unit types meanwhile; plan it at tick 1 (offline only)",
     "screen [N]                    the front-end screen shown; N switches to it (menus of an offline game only)",
     "lobby                         open the offline skirmish lobby, as the menu does (from the main menu); then restart",
     "quit                          go to the main menu: from an offline game, or skip the intro",
@@ -964,7 +992,7 @@ const HELP: &[&str] = &[
     "watch on|off                  note every command the game runs (its id and parameters)",
     "watch                         the commands noted since the last `watch`",
     "seed [N]                      the random seed games start from (restart uses it); set it to replay a recorded game (offline only)",
-    "at TICK ACTION...             plan an action for right after TICK: build, delete, tax, rations, market, sleep KIND on|off, command, commandas, speed, snapshot (offline only)",
+    "at TICK ACTION...             plan an action for right after TICK: build, delete, tax, rations, market, sleep KIND on|off, command, commandas, commandat KIND X Y ID ..., norush, aioff, speed, snapshot (offline only)",
     "commandas PLAYER ID [params]  queue a raw command as another player (replaying a recorded multiplayer game; offline only)",
     "plan [clear|arm]              the plan; clear drops it; arm runs it in this game (restart arms it from tick 0)",
     "results [FROM [MAX]]          what planned actions did, in order: tick, cmd, ok, reply or error",
@@ -1117,6 +1145,30 @@ pub(crate) struct Record {
     pub(crate) kind: i64,
     pub(crate) x: i64,
     pub(crate) y: i64,
+}
+
+/// One live unit record, as the `units` command lists it.
+pub(crate) struct Unit {
+    pub(crate) id: u32,
+    pub(crate) owner: i64,
+    pub(crate) kind: i64,
+    pub(crate) x: i64,
+    pub(crate) y: i64,
+}
+
+/// The live units, optionally only one player's.
+pub(crate) fn units(l: &Layout, owner: Option<u32>) -> Vec<Unit> {
+    (1..l.unit_count)
+        .filter_map(|id| {
+            let rec = l.units + id * l.unit_stride;
+            let word = |off: u32| Ty::I16.read(rec + off).unwrap_or(-1);
+            if word(l.unit.state) == 0 {
+                return None;
+            }
+            let u = Unit { id, owner: word(l.unit.owner), kind: word(l.unit.kind), x: word(l.unit.x), y: word(l.unit.y) };
+            owner.map_or(true, |o| u.owner == o as i64).then_some(u)
+        })
+        .collect()
 }
 
 /// Queue player command `id` with `params` (the rest zero), as the UI does. Game thread only.
