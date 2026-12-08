@@ -24,6 +24,16 @@ Commands:
                               again (games keep their state)
     log [N]                   the last N lines of the manager's log (default 30)
 
+Each game is pinned to its own CPU core (the game is one busy loop: it uses a whole core even at
+the menu, and puts itself on core 0 when it starts) and runs below normal priority, so games do not
+fight each other or the desktop. Cores
+are taken from the highest-numbered down (on hybrid Intel CPUs those are the efficiency cores, which
+leaves the fast ones to the desktop); SHCMAN_CORES=16-23 or 4,6,8 names them instead. At most
+SHCMAN_MAX_GAMES games run (default 8, and never more than there are cores for).
+
+Each game has its own lock: commands to different games run at the same time, and a game that is
+slow or stuck holds up only its own clients.
+
 A heartbeat file (%TEMP%\\shcman\\alive.json) is rewritten every second while it runs.
 Only one manager runs at a time (a named mutex); a second one exits with code 3.
 """
@@ -49,6 +59,7 @@ QUEUE = TEMP / "shcman"
 STATE = QUEUE / "state.json"        # the games it launched, so a restarted manager adopts them
 LOG = QUEUE / "shcman.log"
 NO_WINDOW = 0x08000000              # CREATE_NO_WINDOW
+BELOW_NORMAL = 0x00004000           # BELOW_NORMAL_PRIORITY_CLASS
 AGENT_TIMEOUT = 120                 # seconds for one agent command (restart waits for the goods)
 
 user32, kernel32 = ctypes.windll.user32, ctypes.windll.kernel32
@@ -124,6 +135,45 @@ def shc(*args, timeout=60):
         return {"ok": False, "error": (p.stderr or p.stdout).strip()[-400:]}
 
 
+def cores():
+    """The CPU cores games may be pinned to, best first."""
+    n = os.cpu_count() or 1
+    spec = os.environ.get("SHCMAN_CORES")
+    if spec:
+        out = []
+        for part in spec.split(","):
+            lo, _, hi = part.partition("-")
+            out += range(int(lo), int(hi or lo) + 1)
+        return [c for c in out if 0 <= c < n]
+    return list(range(n - 1, max(1, n // 2) - 1, -1)) or [0]     # the upper half, highest first
+
+
+def max_games():
+    return min(int(os.environ.get("SHCMAN_MAX_GAMES", 8)), len(cores()))
+
+
+def pin(pid, core):
+    """Pin a process to one core, below normal priority."""
+    h = kernel32.OpenProcess(0x0200 | 0x1000, False, pid)       # SET_INFORMATION | QUERY_LIMITED
+    if not h:
+        return False
+    ok = kernel32.SetProcessAffinityMask(h, ctypes.c_size_t(1 << core))
+    kernel32.SetPriorityClass(h, BELOW_NORMAL)
+    kernel32.CloseHandle(h)
+    return bool(ok)
+
+
+def pinned_to(pid):
+    """The process's affinity mask, or None."""
+    h = kernel32.OpenProcess(0x1000, False, pid)
+    if not h:
+        return None
+    mine, system = ctypes.c_size_t(), ctypes.c_size_t()
+    ok = kernel32.GetProcessAffinityMask(h, ctypes.byref(mine), ctypes.byref(system))
+    kernel32.CloseHandle(h)
+    return mine.value if ok else None
+
+
 class AgentLink:
     """One persistent `shc.exe --game PID -` connection: one command per line, one reply each."""
 
@@ -173,7 +223,9 @@ class Manager:
         self.links = {}         # pid -> AgentLink
         self.keep = 0
         self.misses = {}        # pid -> health checks failed in a row
-        self.lock = threading.RLock()
+        self.lock = threading.RLock()       # the tables above: held only briefly
+        self.locks = {}                     # pid -> that game's lock: one command at a time per game
+        self.building = threading.Lock()    # `build` and `launch` take turns (both are heavy)
         self._load()
 
     # --- state -------------------------------------------------------------------------------
@@ -186,44 +238,76 @@ class Manager:
         for pid, g in st.get("games", {}).items():
             pid = int(pid)
             if alive(pid) and created(pid) == g["created"]:
+                if g.get("core") is None:       # launched by an older manager: give it a core
+                    used = {x.get("core") for x in self.games.values()}
+                    g["core"] = next((c for c in cores() if c not in used), None)
                 self.games[pid] = g
                 log(f"adopted game {pid}")
 
     def _save(self):
-        tmp = STATE.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"keep": self.keep, "games": {str(p): g for p, g in self.games.items()}}))
-        tmp.replace(STATE)
+        with self.lock:
+            tmp = STATE.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"keep": self.keep, "games": {str(p): g for p, g in self.games.items()}}))
+            tmp.replace(STATE)
 
     def _forget(self, pid):
-        link = self.links.pop(pid, None)
+        with self.lock:
+            link = self.links.pop(pid, None)
+            self.games.pop(pid, None)
+            self.misses.pop(pid, None)
+            self.locks.pop(pid, None)
+            self._save()
         if link:
             link.close()
-        self.games.pop(pid, None)
-        self.misses.pop(pid, None)
-        self._save()
 
-    # --- games -------------------------------------------------------------------------------
+    def game_lock(self, pid):
+        with self.lock:
+            return self.locks.setdefault(pid, threading.RLock())
+
+    def free_core(self):
+        """A core no managed game is pinned to (the best one), or None."""
+        with self.lock:
+            used = {g.get("core") for g in self.games.values()}
+        return next((c for c in cores() if c not in used), None)
+
     def link(self, pid):
-        if pid not in self.games:
-            raise ValueError(f"game {pid} is not one this manager launched (see `games`)")
-        if pid not in self.links:
-            self.links[pid] = AgentLink(pid)
-        return self.links[pid]
+        with self.lock:
+            if pid not in self.games:
+                raise ValueError(f"game {pid} is not one this manager launched (see `games`)")
+            if pid not in self.links:
+                self.links[pid] = AgentLink(pid)
+            return self.links[pid]
 
-    def agent(self, pid, cmd, timeout=AGENT_TIMEOUT):
+    def agent(self, pid, cmd, timeout=AGENT_TIMEOUT, wait=None):
+        """One command to a game's agent. `wait`: seconds to wait for the game when another
+        command is running in it (None: as long as it takes); busy past that is an error reply."""
+        lock = self.game_lock(pid)
+        if not lock.acquire(timeout=-1 if wait is None else wait):
+            return {"ok": False, "busy": True, "error": f"game {pid} is busy with another command"}
         try:
             return self.link(pid).send(cmd, timeout)
-        except (RuntimeError, TimeoutError, OSError) as e:
-            link = self.links.pop(pid, None)
+        except (RuntimeError, TimeoutError, OSError, ValueError) as e:
+            with self.lock:
+                link = self.links.pop(pid, None)
             if link:
                 link.close()
             return {"ok": False, "error": str(e)}
+        finally:
+            lock.release()
 
     def launch_one(self):
-        p = subprocess.Popen([str(GAME_EXE)], cwd=str(GAME_DIR))
-        pid = p.pid
-        self.games[pid] = {"created": created(pid), "launched": time.time()}
-        self._save()
+        with self.lock:
+            if len(self.games) >= max_games():
+                raise RuntimeError(f"{len(self.games)} games are running: that is the limit "
+                                   f"(SHCMAN_MAX_GAMES, and one core each)")
+            core = self.free_core()
+            si = subprocess.STARTUPINFO()
+            si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            si.wShowWindow = 4                      # SW_SHOWNOACTIVATE: do not take the user's focus
+            p = subprocess.Popen([str(GAME_EXE)], cwd=str(GAME_DIR), startupinfo=si)
+            pid = p.pid
+            self.games[pid] = {"created": created(pid), "launched": time.time(), "core": core}
+            self._save()
         log(f"launched game {pid}")
         end = time.time() + 60
         while not window_of(pid):
@@ -256,10 +340,20 @@ class Manager:
             log(f"game {pid}: cannot reach the main menu: {r.get('error')}")
         else:
             log(f"game {pid} is at the main menu")
-        return {"pid": pid, "menu": bool(r.get("ok"))}
+        # The game puts itself on core 0 while it starts (every game on one core): pin it now that
+        # it is up. The health check pins it again should it move.
+        self.repin(pid)
+        return {"pid": pid, "menu": bool(r.get("ok")), "core": core}
+
+    def repin(self, pid):
+        with self.lock:
+            core = self.games.get(pid, {}).get("core")
+        if core is not None and pinned_to(pid) != 1 << core:
+            log(f"game {pid} pinned to core {core}" if pin(pid, core) else f"game {pid}: cannot pin to core {core}")
 
     def kill(self, pid):
-        link = self.links.pop(pid, None)
+        with self.lock:
+            link = self.links.pop(pid, None)
         if link:
             link.close()
         gone = terminate(pid)
@@ -268,66 +362,91 @@ class Manager:
         return gone
 
     def describe(self, pid):
-        d = {"pid": pid, "running": alive(pid), "window": bool(window_of(pid))}
+        with self.lock:
+            core = self.games.get(pid, {}).get("core")
+        d = {"pid": pid, "running": alive(pid), "window": bool(window_of(pid)), "core": core}
         if d["running"]:
-            r = self.agent(pid, "peek i32 0xD19EA8 0xD19E58 0xD81614", timeout=10)
+            r = self.agent(pid, "peek i32 0xD19EA8 0xD19E58 0xD81614", timeout=10, wait=2)
             if r.get("ok"):
                 mode, screen, tick = r["values"]
                 d.update(agent=True, game_mode=mode, screen=screen, tick=tick,
                          at_menu=(mode == 0 and screen == 41))
+            elif r.get("busy"):
+                d.update(agent=True, busy=True)
             else:
                 d.update(agent=False, error=r.get("error"))
         return d
 
     def health(self):
-        """Every few seconds: drop dead games, relaunch to `keep`, kill a game that stops answering."""
+        """Every few seconds: drop dead games, relaunch to `keep`, kill a game that stops answering.
+        A game busy with a command is in use, so it is not pinged (and not counted as stuck)."""
         with self.lock:
-            for pid in list(self.games):
-                if not alive(pid):
-                    log(f"game {pid} is gone")
-                    self._forget(pid)
-                    continue
-                r = self.agent(pid, "ping", timeout=15)
-                if r.get("ok"):
-                    self.misses[pid] = 0
-                    continue
-                self.misses[pid] = self.misses.get(pid, 0) + 1
-                log(f"game {pid} did not answer ({self.misses[pid]}): {r.get('error')}")
-                if self.misses[pid] >= 3:
-                    log(f"game {pid} is stuck: ending it")
-                    self.kill(pid)
-            while len(self.games) < self.keep:
-                try:
+            pids = list(self.games)
+        for pid in pids:
+            if not alive(pid):
+                log(f"game {pid} is gone")
+                self._forget(pid)
+                continue
+            self.repin(pid)
+            r = self.agent(pid, "ping", timeout=15, wait=0)
+            if r.get("ok") or r.get("busy"):
+                self.misses[pid] = 0
+                continue
+            self.misses[pid] = self.misses.get(pid, 0) + 1
+            log(f"game {pid} did not answer ({self.misses[pid]}): {r.get('error')}")
+            if self.misses[pid] >= 3:
+                log(f"game {pid} is stuck: ending it")
+                self.kill(pid)
+        while len(self.games) < min(self.keep, max_games()):
+            try:
+                with self.building:
                     self.launch_one()
-                except Exception as e:
-                    log(f"relaunch failed: {e}")
-                    break
+            except Exception as e:
+                log(f"relaunch failed: {e}")
+                break
 
     def build(self):
-        pids = list(self.games)
-        for pid in pids:
-            self.agent(pid, "unload", timeout=20)
-            link = self.links.pop(pid, None)
-            if link:
-                link.close()
-        p = subprocess.run([str(CARGO), "build", "--release"], cwd=str(REPO), capture_output=True,
-                           text=True, creationflags=NO_WINDOW)
-        out = (p.stdout + p.stderr).strip().splitlines()
-        loaded = {pid: shc("--game", pid, "inject", timeout=30).get("ok", False) for pid in pids}
-        return {"ok": p.returncode == 0, "cargo": out[-15:], "reloaded": loaded}
+        """Unload the agent everywhere, build, load it again. Waits for running commands to end."""
+        with self.building:
+            with self.lock:
+                pids = list(self.games)
+            locks = [self.game_lock(pid) for pid in pids]
+            for l in locks:
+                l.acquire()
+            try:
+                for pid in pids:
+                    self.agent(pid, "unload", timeout=20)
+                    with self.lock:
+                        link = self.links.pop(pid, None)
+                    if link:
+                        link.close()
+                p = subprocess.run([str(CARGO), "build", "--release"], cwd=str(REPO), capture_output=True,
+                                   text=True, creationflags=NO_WINDOW)
+                out = (p.stdout + p.stderr).strip().splitlines()
+                loaded = {pid: shc("--game", pid, "inject", timeout=30).get("ok", False) for pid in pids}
+                return {"ok": p.returncode == 0, "cargo": out[-15:], "reloaded": loaded}
+            finally:
+                for l in locks:
+                    l.release()
 
     # --- commands ----------------------------------------------------------------------------
     def run(self, cmd):
         op, *a = cmd.split()
-        with self.lock:
-            if op == "ping":
-                return {"ok": True, "games": len(self.games), "keep": self.keep}
-            if op == "games":
-                return {"ok": True, "keep": self.keep, "games": [self.describe(p) for p in sorted(self.games)]}
-            if op == "launch":
-                n = int(a[0]) if a else 1
-                return {"ok": True, "launched": [self.launch_one() for _ in range(n)]}
-            if op == "kill":
+        if op == "ping":
+            return {"ok": True, "games": len(self.games), "keep": self.keep, "max": max_games()}
+        if op == "games":
+            with self.lock:
+                pids = sorted(self.games)
+            return {"ok": True, "keep": self.keep, "max": max_games(), "games": [self.describe(p) for p in pids]}
+        if op == "launch":
+            n = int(a[0]) if a else 1
+            out = []
+            with self.building:         # one game starts at a time
+                for _ in range(n):
+                    out.append(self.launch_one())
+            return {"ok": True, "launched": out}
+        if op == "kill":
+            with self.lock:
                 pids = list(self.games) if a == ["all"] else [int(a[0])]
                 for pid in pids:
                     if pid not in self.games:
@@ -335,24 +454,25 @@ class Manager:
                 if a == ["all"]:
                     self.keep = 0       # otherwise the health check would bring them back
                     self._save()
-                return {"ok": True, "killed": {pid: self.kill(pid) for pid in pids}}
-            if op == "agent":
-                return self.agent(int(a[0]), " ".join(a[1:]))
-            if op == "release":
+            return {"ok": True, "killed": {pid: self.kill(pid) for pid in pids}}
+        if op == "agent":
+            return self.agent(int(a[0]), " ".join(a[1:]))
+        if op == "release":
+            with self.lock:
                 link = self.links.pop(int(a[0]), None)
-                if link:
-                    link.close()
-                return {"ok": True}
-            if op == "keep":
-                self.keep = max(0, int(a[0]))
-                self._save()
-                return {"ok": True, "keep": self.keep}
-            if op == "build":
-                return self.build()
-            if op == "log":
-                n = int(a[0]) if a else 30
-                lines = LOG.read_text(encoding="utf-8").splitlines() if LOG.exists() else []
-                return {"ok": True, "log": lines[-n:]}
+            if link:
+                link.close()
+            return {"ok": True}
+        if op == "keep":
+            self.keep = max(0, int(a[0]))
+            self._save()
+            return {"ok": True, "keep": self.keep}
+        if op == "build":
+            return self.build()
+        if op == "log":
+            n = int(a[0]) if a else 30
+            lines = LOG.read_text(encoding="utf-8").splitlines() if LOG.exists() else []
+            return {"ok": True, "log": lines[-n:]}
         return {"ok": False, "error": f"unknown command {op!r}"}
 
 
@@ -399,8 +519,20 @@ def main():
     threading.Thread(target=background, daemon=True).start()
     threading.Thread(target=watchdog, daemon=True).start()
 
-    # Requests run one at a time, in order, each on its own thread so a slow one (a launch, a
-    # restart) does not hold the queue reader; the manager's lock keeps them in sequence.
+    # Each request runs on its own thread, its commands in order. Commands to one game queue on
+    # that game's lock; requests for different games do not wait for each other.
+    def serve(req, cmds):
+        t0, out = time.time(), []
+        for c in cmds:
+            try:
+                out.append(m.run(c))
+            except Exception as e:
+                out.append({"ok": False, "error": f"{type(e).__name__}: {e}"})
+        res = QUEUE / req.name.replace("req-", "res-")
+        tmp = res.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"results": out, "ms": round((time.time() - t0) * 1000)}))
+        tmp.replace(res)
+
     while True:
         reqs = sorted(QUEUE.glob("req-*.json"))
         if not reqs:
@@ -412,16 +544,7 @@ def main():
             except (OSError, ValueError):
                 continue        # still being written
             req.unlink()
-            t0, out = time.time(), []
-            for c in cmds:
-                try:
-                    out.append(m.run(c))
-                except Exception as e:
-                    out.append({"ok": False, "error": f"{type(e).__name__}: {e}"})
-            res = QUEUE / req.name.replace("req-", "res-")
-            tmp = res.with_suffix(".tmp")
-            tmp.write_text(json.dumps({"results": out, "ms": round((time.time() - t0) * 1000)}))
-            tmp.replace(res)
+            threading.Thread(target=serve, args=(req, cmds), daemon=True).start()
 
 
 if __name__ == "__main__":
