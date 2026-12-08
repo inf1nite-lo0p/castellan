@@ -374,9 +374,17 @@ class Wall:
 
     # --- which windows ---
     def refresh(self):
-        now = game_windows()
+        # A replay plays in its own game window, watched there: no camera for it, and not tucked away.
+        away = {p for p, r in roles().items() if (r or "").startswith("replay")} | ({self.replay_pid} - {None})
+        every = game_windows()
+        if self.replay_pid is None:         # a replay window an earlier wall opened: Stop closes it too
+            self.replay_pid = next((p for p in away if p in every), None)
+        now = {p: h for p, h in every.items() if p not in away}
         for pid in [p for p, (hwnd, _) in self.thumbs.items() if now.get(p) != hwnd]:
-            dwm.DwmUnregisterThumbnail(self.thumbs.pop(pid)[1])
+            hwnd, t = self.thumbs.pop(pid)
+            dwm.DwmUnregisterThumbnail(t)
+            if pid in away:
+                self.bring_back(hwnd)
         for pid, hwnd in now.items():
             if pid not in self.thumbs:
                 t = wintypes.HANDLE()
@@ -776,6 +784,7 @@ class Wall:
                     return say("cannot open a new window: " + (out[0].get("error") if out else "no answer from the game manager"))
                 new = out[0]["launched"][0]
                 pid = new["pid"]
+                self.replay_pid = pid       # from here on the wall leaves this window alone
                 if not new.get("menu"):
                     send([f"kill {pid}"], timeout=60)
                     return say("the new game window did not reach the main menu; try again")
@@ -800,19 +809,22 @@ class Wall:
                 for cmd, out in zip(part, send([f"agent {pid} {c}" for c in part], timeout=120) or []):
                     if not out.get("ok"):
                         raise RuntimeError(f"cannot plan {cmd!r}: {out.get('error')}")
+            # The wall may have switched edge scrolling off in it before it knew: the window is yours to use.
+            send([f"agent {pid} poke u8 {EDGE_AT} {EDGE_ON[0]}", f"agent {pid} poke u8 {EDGE_AT + 1} {EDGE_ON[1]}"], timeout=5)
             agent("restart nowait", timeout=180)
             self.root.after(0, self.replay_show, pid)
-            say(f"playing in game {pid} at speed {speed}; it should end with {r['end'].get('gold', 0):,} gold, "
+            say(f"playing in its own window (game {pid}) at speed {speed}; it should end with {r['end'].get('gold', 0):,} gold, "
                 f"{r['end'].get('people', 0)} people")
         except Exception as err:
             say(f"could not play: {err}")
 
-    def replay_show(self, pid, tries=40):
-        if pid in self.order:
-            self.big = pid          # the replay large, the other cameras in the strip
-            self.layout()
-        elif tries and pid == self.replay_pid:      # a new window: wait until the wall has its camera
-            self.root.after(500, self.replay_show, pid, tries - 1)
+    def replay_show(self, pid):
+        """The replay's own game window in front of everything, the wall included."""
+        hwnd = game_windows().get(pid)
+        if hwnd:
+            self.bring_back(hwnd)
+            user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0001 | 0x0002)     # top of the stack; no move, no resize
+            user32.SetForegroundWindow(hwnd)
 
     def replay_stop(self):
         pid = self.replay_pid
@@ -935,6 +947,9 @@ def main():
     if "--zoom" in sys.argv and wall.order:
         wall.big = wall.order[0]
         wall.layout()
+    if "--play" in sys.argv:                # start the newest replay at once, as the Play button would
+        wall.list_replays()
+        wall.root.after(1500, wall.replay_play)
     if check:
         wall.root.update()
         r = send(["games"])
