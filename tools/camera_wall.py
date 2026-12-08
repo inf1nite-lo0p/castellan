@@ -21,7 +21,8 @@ wheel changes the number of cameras per row in the grid, or the large camera's s
 between the large camera and the strip to resize; resize the window and everything scales.
 
 The middle mouse button moves a game's map: drag on a camera to pan it, double-click to go back to
-the keep. "No edge scrolling in the games" (on by default) stops the games' maps from sliding away
+the keep. The game's own minimap works on the camera too: click or drag on it (left or middle
+button) and that game's map goes there, as in the game. "No edge scrolling in the games" (on by default) stops the games' maps from sliding away
 because the mouse is outside their window; closing the wall turns edge scrolling back on. Both act
 on the game's view only, which is not part of the game (measured: the same game with the view left
 alone and with it moved ends identically). Everything else on the wall stays watch-only.
@@ -91,6 +92,69 @@ def write_view(handle, x, y):
     buf = (ctypes.c_int32 * 4)(x, y, 150 + (x & 31), 16 + (y & 15))
     n = ctypes.c_size_t()
     kernel32.WriteProcessMemory(handle, VIEW_X, ctypes.byref(buf), 16, ctypes.byref(n))
+
+
+kernel32.ReadProcessMemory.argtypes = [wintypes.HANDLE, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t,
+                                       ctypes.POINTER(ctypes.c_size_t)]
+gdi32 = ctypes.windll.gdi32
+user32.GetDC.restype = wintypes.HDC
+user32.GetDC.argtypes = [wintypes.HWND]
+user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+user32.PrintWindow.argtypes = [wintypes.HWND, wintypes.HDC, wintypes.UINT]
+gdi32.CreateCompatibleDC.restype = wintypes.HDC
+gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
+gdi32.CreateCompatibleBitmap.restype = wintypes.HBITMAP
+gdi32.CreateCompatibleBitmap.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int]
+gdi32.SelectObject.argtypes = [wintypes.HDC, wintypes.HANDLE]
+gdi32.DeleteObject.argtypes = [wintypes.HANDLE]
+gdi32.DeleteDC.argtypes = [wintypes.HDC]
+gdi32.GetDIBits.argtypes = [wintypes.HDC, wintypes.HBITMAP, wintypes.UINT, wintypes.UINT, ctypes.c_void_p,
+                            ctypes.c_void_p, wintypes.UINT]
+# The game's minimap at 1024x768: its inside, and what one minimap pixel is in view pixels (the white
+# rectangle is 33x42 for a view of 37 columns of 32 px and 84 rows of 8 px). The minimap shows the
+# surroundings and re-centres as the view moves, so a point on it has no fixed place on the map:
+# what is fixed is the distance from the white rectangle (the view) to the point.
+MINIMAP = (683, 632, 812, 752)
+MINIMAP_SCALE = (36, 16)
+
+
+def read_view(handle):
+    buf, n = (ctypes.c_int32 * 2)(), ctypes.c_size_t()
+    ok = kernel32.ReadProcessMemory(handle, VIEW_X, ctypes.byref(buf), 8, ctypes.byref(n))
+    return (buf[0], buf[1]) if ok else None
+
+
+def view_rectangle(hwnd):
+    """The centre of the white view rectangle on the game's minimap, in game pixels, from a picture
+    of the game window (PrintWindow: only that window, also when it is covered)."""
+    w, h = 1024, 768
+    sdc = user32.GetDC(hwnd)
+    mdc = gdi32.CreateCompatibleDC(sdc)
+    bmp = gdi32.CreateCompatibleBitmap(sdc, w, h)
+    old = gdi32.SelectObject(mdc, bmp)
+    try:
+        user32.PrintWindow(hwnd, mdc, 1 | 2)        # client area, full content
+        import struct
+        info = struct.pack("<IiiHHIIiiII", 40, w, -h, 1, 32, 0, 0, 0, 0, 0, 0)
+        buf = ctypes.create_string_buffer(w * h * 4)
+        gdi32.GetDIBits(mdc, bmp, 0, h, buf, info, 0)
+    finally:
+        gdi32.SelectObject(mdc, old)
+        gdi32.DeleteObject(bmp)
+        gdi32.DeleteDC(mdc)
+        user32.ReleaseDC(hwnd, sdc)
+    x0, y0, x1, y1 = MINIMAP
+    raw = buf.raw
+    xs, ys = [], []
+    for y in range(y0, y1 + 1):
+        row = raw[(y * w + x0) * 4:(y * w + x1 + 1) * 4]
+        for i in range(0, len(row), 4):
+            if row[i] > 235 and row[i + 1] > 235 and row[i + 2] > 235:
+                xs.append(x0 + i // 4)
+                ys.append(y)
+    if len(xs) < 40:
+        return None
+    return (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
 
 
 def exe_of(pid):
@@ -213,6 +277,7 @@ class Wall:
                        bg=BG, fg=FG, selectcolor=BG, activebackground=BG, activeforeground=FG,
                        font=("Segoe UI", 10)).pack(side="left", padx=(14, 4))
         self.edge_done = {}     # pid -> the setting last written to that game
+        self.mm = None          # a click or drag on a camera's minimap: (pid, process handle, last time)
         self.pan = None         # a middle-button drag: (pid, start x, start y, view x, view y, scale, process handle)
         self.pan_want = {}      # pid -> (x, y): the view to write, newest only
         self.cycle = tk.BooleanVar(value=False)
@@ -223,7 +288,7 @@ class Wall:
         self.every.pack(side="left")
         tk.Label(bar, text="s", bg=BG, fg=DIM, font=("Segoe UI", 10)).pack(side="left")
         tk.Label(self.root, bg=BG, fg=DIM, font=("Segoe UI", 9), anchor="w",
-                 text="  click a camera: zoom    drag onto another: swap    middle-button drag: move that game's map (double: back to the keep)    wheel: size / pages    "
+                 text="  click a camera: zoom    drag onto another: swap    middle-button drag, or click the minimap: move that game's map (double middle: the keep)    wheel: size / pages    "
                       "\u2190 \u2192: pages    Esc: grid"
                  ).pack(fill="x", side="bottom")
         self.home = {}          # hwnd -> (x, y) where a hidden window was
@@ -446,10 +511,15 @@ class Wall:
         return None
 
     def press(self, e):
+        if self.mm_press(e):            # on a camera's minimap: move that game's map, nothing else
+            self.drag = None
+            return
         on_bar = self.divider and self.divider[0] - 3 <= e.x <= self.divider[1] + 3
         self.drag = ("bar", None, e.x, e.y) if on_bar else ("cell", self.cell_at(e.x, e.y), e.x, e.y)
 
     def motion(self, e):
+        if self.mm:
+            return self.mm_go(e)
         if not self.drag:
             return
         kind, pid, x, y = self.drag
@@ -465,6 +535,8 @@ class Wall:
             self.canvas.configure(cursor="fleur")
 
     def release(self, e):
+        if self.mm:
+            return self.mm_release()
         drag, self.drag = self.drag, None
         self.canvas.configure(cursor="")
         self.canvas.delete("ghost")
@@ -484,6 +556,8 @@ class Wall:
 
     # --- the map view of a game: the middle button drags it (the view is not part of the game) ---
     def pan_press(self, e):
+        if self.mm_press(e):
+            return
         pid = self.cell_at(e.x, e.y)
         if pid is None:
             return
@@ -505,6 +579,8 @@ class Wall:
         self.canvas.configure(cursor="fleur")
 
     def pan_move(self, e):
+        if self.mm:
+            return self.mm_go(e)
         if not self.pan:
             return
         pid, x0, y0, vx, vy, k, h = self.pan
@@ -513,10 +589,57 @@ class Wall:
         write_view(h, x, y)
 
     def pan_release(self, e):
+        self.mm_release()
         if self.pan:
             kernel32.CloseHandle(self.pan[6])
         self.pan = None
         self.canvas.configure(cursor="")
+
+    # --- the game's own minimap, on the camera: click or drag on it to move that game's map ---
+    def on_minimap(self, e):
+        """(pid, game x, game y) when the mouse is on a camera's minimap, else None."""
+        pid = self.cell_at(e.x, e.y)
+        if pid is None or self.src.get(pid) != (1024, 768):
+            return None
+        px, py, w, h = self.cells[pid]
+        gx, gy = (e.x - px) * 1024 / max(1, w), (e.y - py) * 768 / max(1, h)
+        x0, y0, x1, y1 = MINIMAP
+        return (pid, gx, gy) if x0 <= gx <= x1 and y0 <= gy <= y1 else None
+
+    def mm_press(self, e):
+        hit = self.on_minimap(e)
+        if not hit:
+            return False
+        pid = hit[0]
+        r = send([f"agent {pid} peek i32 {VIEW_X}"], timeout=2)
+        if not r or not r[0].get("ok") or r[0]["values"][0] is None:
+            return True
+        ok = send([f"agent {pid} poke i32 {VIEW_X} {r[0]['values'][0]}"], timeout=2)     # offline games only
+        if not ok or not ok[0].get("ok"):
+            return True
+        h = kernel32.OpenProcess(0x0008 | 0x0010 | 0x0020, False, pid)
+        if h:
+            self.mm = (pid, h, 0.0)
+            self.mm_go(e)
+        return True
+
+    def mm_go(self, e):
+        if not self.mm or time.time() - self.mm[2] < 0.06:
+            return
+        pid, h, _ = self.mm
+        hit = self.on_minimap(e)
+        at = view_rectangle(self.thumbs[pid][0]) if hit and hit[0] == pid else None
+        v = read_view(h)
+        if at and v:
+            x = max(VIEW_MIN[0], min(VIEW_MAX[0], int(v[0] + (hit[1] - at[0]) * MINIMAP_SCALE[0])))
+            y = max(VIEW_MIN[1], min(VIEW_MAX[1], int(v[1] + (hit[2] - at[1]) * MINIMAP_SCALE[1])))
+            write_view(h, x, y)
+        self.mm = (pid, h, time.time())
+
+    def mm_release(self):
+        if self.mm:
+            kernel32.CloseHandle(self.mm[1])
+        self.mm = None
 
     def pan_home(self, e):
         pid = self.cell_at(e.x, e.y)
