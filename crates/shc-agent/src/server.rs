@@ -660,8 +660,10 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
             let seen = watch::take();
             let rows = seen.iter().map(|c| {
                 format!(
-                    "{{\"seq\":{},\"id\":{},\"params\":[{}]}}",
+                    "{{\"seq\":{},\"tick\":{},\"run\":{},\"id\":{},\"params\":[{}]}}",
                     c.seq,
+                    c.tick,
+                    c.run,
                     c.id,
                     c.params.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(",")
                 )
@@ -671,6 +673,18 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
                     .raw("commands", &array(rows))
                     .finish(),
             )
+        }
+        "seed" => {
+            // seed: the random seed the next game (restart) starts from; seed N: set it.
+            // A multiplayer game's seed is shared by every player, so a recorded seed and the
+            // players' commands replay it.
+            let l = layout()?;
+            if let Some(_) = req.args.first() {
+                let v = req.int(0, "seed")?;
+                offline(l)?;
+                gamethread::run(move || unsafe { (l.random_seed as usize as *mut i32).write_volatile(v as i32) })?;
+            }
+            done(ok().int("seed", Ty::I32.read(l.random_seed).ok_or("cannot read the seed")?).finish())
         }
         "at" => {
             // at TICK ACTION...: run an action right after the game reaches TICK (see `plan`).
@@ -759,6 +773,7 @@ const HELP: &[&str] = &[
     "forget NAME",
     "watch on|off                  note every command the game runs (its id and parameters)",
     "watch                         the commands noted since the last `watch`",
+    "seed [N]                      the random seed games start from (restart uses it); set it to replay a recorded game (offline only)",
     "at TICK ACTION...             plan an action for right after TICK: build, delete, tax, rations, market, sleep KIND on|off, command, speed, snapshot (offline only)",
     "plan [clear|arm]              the plan; clear drops it; arm runs it in this game (restart arms it from tick 0)",
     "results [FROM [MAX]]          what planned actions did, in order: tick, cmd, ok, reply or error",

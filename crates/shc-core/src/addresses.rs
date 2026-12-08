@@ -138,6 +138,11 @@ pub struct Layout {
     /// `economy`. The agent's plan hook redirects this one call to run planned actions right
     /// after the tick counter steps, and puts it back on unload.
     pub tick_call: u32,
+    /// The random table's seed (`i32`; the table object is 4 bytes before it). Each new game
+    /// fills the game's 20,000-number random table from it (0x42D958 -> 0x46C600); it starts
+    /// as time(NULL) when the game is launched and a multiplayer host sends its own, so every
+    /// player's game draws the same numbers. Set it before a restart to replay a game.
+    pub random_seed: u32,
     pub fn_tick: u32,
     /// The number of the player at this computer (`u32`).
     pub local_player: u32,
@@ -369,6 +374,7 @@ const CRUSADER_11: Layout = Layout {
     month: 0x0176_8CBC,
     tick: 0x00D8_1614,
     tick_call: 0x0045_4ADA,
+    random_seed: 0x00EF_B0D4,
     fn_tick: 0x0045_5A80,
     local_player: 0x0176_8E54,
     game_mode: 0x00D1_9EA8,
