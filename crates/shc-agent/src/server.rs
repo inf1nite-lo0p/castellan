@@ -530,6 +530,51 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
                     .finish(),
             )
         }
+        "costs" => {
+            // What every building kind costs: [kind, name, wood, stone, iron, pitch, gold].
+            let l = layout()?;
+            let rows = gamethread::run(move || {
+                let mut rows = Vec::new();
+                for k in 0..l.building_kinds {
+                    let c: Vec<i64> =
+                        (0..5).map(|i| Ty::I32.read(l.building_costs + k * 20 + 4 * i).unwrap_or(0)).collect();
+                    if c.iter().all(|&v| v == 0) {
+                        continue;
+                    }
+                    let name = unsafe { game_text(l, l.kind_text, k) }.unwrap_or_default();
+                    let name = name.trim_start_matches("This was ").trim_start_matches("an ").trim_start_matches("a ");
+                    rows.push(format!(
+                        "[{k},{},{},{},{},{},{}]",
+                        string(name), c[0], c[1], c[2], c[3], c[4]
+                    ));
+                }
+                rows
+            })?;
+            done(ok().str("columns", "kind name wood stone iron pitch gold").raw("costs", &array(rows)).finish())
+        }
+        "prices" => {
+            // Market prices: [good, name, buy price for 5, sell price for 5].
+            let l = layout()?;
+            let rows = gamethread::run(move || {
+                let mut rows = Vec::new();
+                for g in 0..25u32 {
+                    let buy = Ty::I32.read(l.prices + g * 8).unwrap_or(0);
+                    let sell = Ty::I32.read(l.prices + g * 8 + 4).unwrap_or(0);
+                    if buy == 0 && sell == 0 {
+                        continue;
+                    }
+                    let name = unsafe { game_text(l, l.goods_text, g) }.unwrap_or_default();
+                    rows.push(format!("[{g},{},{buy},{sell}]", string(&name)));
+                }
+                rows
+            })?;
+            done(
+                ok().str("columns", "good name buy5 sell5")
+                    .str("note", "buying is 5 units a click; selling is all if under 5, else 5, 10, 20 or 50 from 5, 50, 100, 200 held")
+                    .raw("prices", &array(rows))
+                    .finish(),
+            )
+        }
         "popularity" => {
             // The scribe's popularity report: each factor as the game computes it, in points.
             let l = layout()?;
@@ -928,6 +973,8 @@ const HELP: &[&str] = &[
     "setup                         the skirmish settings restart uses: map, players' lords and teams",
     "setup map NAME | lord PLAYER LORD | position PLAYER POS | team PLAYER TEAM   change them (offline only)",
     "speed N                       set the game speed: 20..=90 like the game, up to 1000 for training (offline only)",
+    "costs                         every building kind's cost: wood, stone, iron, pitch, gold",
+    "prices                        market prices: buy and sell price for 5 units",
     "popularity [PLAYER]           the scribe's popularity factors, in points, and ale coverage",
     "market buy|sell GOOD [N]      trade N batches at your marketplace (offline only)",
     "sleep [KIND [on|off]]         put every building of a kind to sleep or wake it, like ZZZ (offline only)",

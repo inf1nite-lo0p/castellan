@@ -168,6 +168,16 @@ pub struct Layout {
     /// Sleep / wake every building of a kind: params [kind]. It flips the player's flag for
     /// that kind: `u8` at block + `sleep_flags` + kind, 1 = asleep; kinds below `sleep_kinds`.
     pub cmd_sleep: u32,
+    /// Building costs by kind: 5 `i32` (wood, stone, iron, pitch, gold) at `building_costs +
+    /// kind * 20`, read by `can_afford`. Kind names: text group `kind_text`, "This was a ...".
+    pub building_costs: u32,
+    pub building_kinds: u32,
+    pub kind_text: u32,
+    /// Market prices by good: `i32` buy price for 5, then sell price for 5, at `prices + good * 8`
+    /// (0x4582A0, 0x458320). Buying is always 5 units; selling takes all below 5, else 5, 10,
+    /// 20, 50 from 5, 50, 100, 200 in stock (0x458390). Good names: text group `goods_text`.
+    pub prices: u32,
+    pub goods_text: u32,
     pub popularity: PopularityFields,
     pub sleep_flags: u32,
     pub sleep_kinds: u32,
@@ -378,6 +388,11 @@ const CRUSADER_11: Layout = Layout {
     cmd_sleep: 43,    // handler 0x4837D0 -> 0x465BD0 flips 0xD62AC4 + player * stride + kind
     sleep_flags: 0x2AC4,
     sleep_kinds: 0x5B,
+    building_costs: 0x01BD_62AC,
+    building_kinds: 101,
+    kind_text: 78,
+    prices: 0x00D8_1B0C,
+    goods_text: 2,
     popularity: PopularityFields {
         people: 0x2AB0,
         food: 0x29D0,
