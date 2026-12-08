@@ -1,0 +1,13 @@
+[workspace]
+resolver = "2"
+members = ["crates/shc-core", "crates/shc-agent", "crates/shc"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+
+[profile.release]
+# No panic = "abort": the agent catches panics per command, so a bug fails one request
+# instead of taking the game down with it.
+lto = true

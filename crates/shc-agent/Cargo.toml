@@ -1,0 +1,12 @@
+[package]
+name = "shc-agent"
+description = "The in-game agent: a DLL loaded into Stronghold Crusader that serves the bridge API."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+shc-core = { path = "../shc-core" }

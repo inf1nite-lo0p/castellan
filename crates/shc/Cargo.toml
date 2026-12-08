@@ -1,0 +1,9 @@
+[package]
+name = "shc"
+description = "Command-line client for shc-bridge: inject the agent, send commands, print JSON."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+shc-core = { path = "../shc-core" }

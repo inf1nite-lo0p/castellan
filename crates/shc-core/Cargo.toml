@@ -1,0 +1,8 @@
+[package]
+name = "shc-core"
+description = "Shared pieces of shc-bridge: game version fingerprint, wire protocol, Win32 bindings."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]

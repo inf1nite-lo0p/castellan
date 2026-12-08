@@ -1,0 +1,96 @@
+# shc-bridge
+
+A programmatic API for **Stronghold Crusader 1.1**: read the game's state and command it
+without the GUI. Scripts, bots and tools talk to the game the way Dota 2 bots talk to Dota:
+`state`, `build`, `tax`, with answers as JSON instead of screenshots and clicks.
+
+Offline only: the agent will refuse to act in a multiplayer game.
+
+## How it works
+
+```
+ your script / bot ──►  shc (CLI)  ──named pipe──►  shc-agent.dll (inside the game)
+                       JSON lines                    reads memory, calls game functions
+```
+
+* **shc-agent**: a 32-bit DLL loaded into the game. It serves `\\.\pipe\shc-bridge`:
+  one command per line in, one JSON line out.
+* **shc**: the client. `shc inject` loads the agent; `shc <command>` sends one command;
+  `shc -` streams commands from stdin.
+* **shc-core**: shared code: build fingerprints, the protocol, Win32 bindings. No dependencies.
+
+SHC 1.1 always loads at `0x400000` (its exe has no relocations), so an address found once is
+valid on every run of the same build. The agent checks the build fingerprint before it uses one.
+
+## Build
+
+Needs Rust (stable) with the `i686-pc-windows-msvc` target and the MSVC build tools
+("Desktop development with C++": MSVC x86/x64 tools plus a Windows SDK).
+
+```
+cargo build --release
+```
+
+Outputs `target/i686-pc-windows-msvc/release/{shc.exe, shc_agent.dll}`.
+
+## Use
+
+```
+shc inject                      # game running; prints the agent's info
+shc state                       # your town: date, speed, tax, rations, people, popularity, gold, goods
+shc state 2                     # another player (players are numbered 1..=8)
+shc tax 4                       # 0-2 bribes, 3 none, 4-11 taxes
+shc rations 3                   # 0 none, 1 half, 2 normal, 3 extra, 4 double
+shc speed 90                    # 20..=90
+shc build 95 215 330            # place a building (type, map x, y) through the game's own build command
+shc buildings 1                 # building records: id, owner, kind, x, y
+shc check 54 230 345            # would the game allow a hovel there? (its own rules: ground, water, people, land)
+shc afford 54                   # can you pay for it now? (goods in stores only)
+shc types                       # every placeable building type and its size
+shc restart                     # start the current map again with the same settings
+shc unload                      # remove the agent (puts the game's window procedure back)
+```
+
+```
+$ shc state
+{"ok":true,"player":1,"local":true,"year":1186,"month":6,"speed":50,"tax":3,"rations":2,
+ "housing":26,"people":24,"popularity":52,"gold":3312,"wood":4,"stone":150,"iron":25,"pitch":48,"bread":0}
+```
+
+Every reply is one JSON line with `"ok"`; failures add `"error"`. Exit status is 0 if all replies
+were ok. `shc -` reads commands from stdin, one per line, and answers each in order.
+
+Commands that change the game run on the game's main thread: the agent subclasses the game
+window and runs each command when the game's message loop delivers a private message, so the
+game never sees its state change under it. They call the game's own functions where it has them
+(`set_rations`, the tax commit), and they run only in game modes confirmed to be offline.
+
+Every player action in the game is a numbered command (about 120 of them) with up to six
+parameters, queued on the game's command queue; the UI, the AI and multiplayer all go through
+it. `build` fills the parameters and queues command 0x1C exactly as the build menu does, so the
+game applies its own rules (cost, territory, free ground). The rest of the command table is the
+road map for more commands.
+
+### Finding more of the game
+
+```
+shc scan gold i32 1500          # value search in the game's static data (add `all` for the heap)
+shc keep gold 1320              # narrow after the value changes
+shc keep gold changed           # or: same, up, down
+shc peek i32 0xD6476C
+shc read 0x58C000 64
+```
+
+Everything known about the game lives in `crates/shc-core/src/addresses.rs`, each entry with a
+note on how it was confirmed.
+
+## Status
+
+| Milestone | What | State |
+|---|---|---|
+| 1 | Agent loads, pipe, memory read and scan | done |
+| 2 | Live state: date, speed, tax, rations, people, housing, popularity, gold, goods | done (food types next) |
+| 3 | Commands on the game thread: tax, rations, speed | done |
+| 4 | Building placement through the game's own command queue | done (type table and walls next) |
+| 5 | Skirmish setup and restart without the menus | restart done; choosing map, lords, teams next |
+| 6 | Map and tile data | |

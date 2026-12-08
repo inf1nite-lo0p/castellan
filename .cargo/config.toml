@@ -1,0 +1,4 @@
+# The game is a 32-bit process, so the agent DLL must be 32-bit. The CLI is built 32-bit too:
+# a 32-bit injector sees the same (WoW64) kernel32 as the game, which makes injection simple.
+[build]
+target = "i686-pc-windows-msvc"
