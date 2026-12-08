@@ -49,6 +49,13 @@ pub struct Setup {
     /// `u8` per player: team, 0 for none (everyone for themselves); players with the same
     /// non-zero team are allies. 255 where no one plays.
     pub team: u32,
+    /// `u8` per start position on the map: who starts there, as player number - 1
+    /// (0 = player 1), or `slot_empty`. `slots` positions. The skirmish menu keeps its own
+    /// table, changed by dragging shields on its minimap, and copies it here; `prepare_settings`
+    /// copies this one to the game's (0x1768E48 in 1.1, the loop at 0x48A0A8).
+    pub slot: u32,
+    pub slots: u32,
+    pub slot_empty: u8,
     /// `i32` per player: the AI lord, 0 for a human.
     pub lord: u32,
     /// Lords are numbered 1..=lords.
@@ -284,6 +291,9 @@ const CRUSADER_11: Layout = Layout {
         map_len: 0x50,
         order: 0x58,
         team: 0x61,
+        slot: 0x6A,
+        slots: 8,
+        slot_empty: 0xF6,
         lord: 0x84,
         lords: 16,
         lord_text: (79, 230, 9),

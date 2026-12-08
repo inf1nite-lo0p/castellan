@@ -53,6 +53,8 @@ shc types                       # every placeable building type and its size
 shc setup                       # the skirmish settings: map, each player's lord and team
 shc setup map Aw-Lub-1x1-By_Ahilles   # any map in the maps folder (shc maps lists them)
 shc setup lord 2 sultan         # player 2's AI lord, by name or number (Rat 1 ... Abbot 16)
+shc setup position 1 0          # where player 1 starts: one of the map's start positions 0..7 (swaps with whoever is there)
+shc command 38 0 2              # low-level: queue player command 38 with parameters, as the UI does (offline only)
 shc setup team 2 1              # teams: not supported yet (the game resets them when a skirmish starts)
 shc restart                     # start a game with those settings; replies once the starting goods are in
 shc watch on                    # note every command the game runs: then act in the GUI...

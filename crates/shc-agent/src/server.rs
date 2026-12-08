@@ -421,6 +421,31 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
                         }
                     })?;
                 }
+                "position" => {
+                    // Where a player starts: one of the map's start positions (0..slots).
+                    // Whoever starts there now swaps with them.
+                    let player = req.int(1, "player")?;
+                    if !(1..=l.max_player as i64).contains(&player) {
+                        return Err(format!("player must be 1..={}", l.max_player));
+                    }
+                    let slot = req.int(2, "position (0..=7)")?;
+                    if !(0..st.slots as i64).contains(&slot) {
+                        return Err(format!("position must be 0..{}", st.slots));
+                    }
+                    let (who, slot) = (player as u8 - 1, slot as u32);
+                    gamethread::run(move || -> Result<(), String> {
+                        let at = |i: u32| (set + st.slot + i) as usize as *mut u8;
+                        unsafe {
+                            let from = (0..st.slots)
+                                .find(|&i| at(i).read_volatile() == who)
+                                .ok_or_else(|| format!("player {player} has no start position in this game"))?;
+                            let other = at(slot).read_volatile();
+                            at(from).write_volatile(other);
+                            at(slot).write_volatile(who);
+                        }
+                        Ok(())
+                    })??;
+                }
                 "lord" | "team" => {
                     let player = req.int(1, "player")?;
                     let (lo, hi) = (1, l.max_player as i64);
@@ -461,7 +486,7 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
                 }
                 _ => {
                     return Err(format!(
-                        "setup takes map NAME, lord PLAYER LORD or team PLAYER TEAM, not {what:?}"
+                        "setup takes map NAME, lord PLAYER LORD, position PLAYER POS or team PLAYER TEAM, not {what:?}"
                     ))
                 }
             }
@@ -476,12 +501,15 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
                 }
                 let lord = Ty::I32.read(set + st.lord + 4 * p).unwrap_or(-1);
                 let team = Ty::U8.read(set + st.team + p).unwrap_or(-1);
+                let position = (0..st.slots)
+                    .find(|&i| Ty::U8.read(set + st.slot + i) == Some(p as i64 - 1))
+                    .map_or(-1, |i| i as i64);
                 let name = match lord {
                     0 => "human".to_string(),
                     n => names.get(n as usize - 1).cloned().unwrap_or_else(|| "?".into()),
                 };
                 players.push(format!(
-                    "{{\"player\":{p},\"lord\":{lord},\"name\":{},\"team\":{team}}}",
+                    "{{\"player\":{p},\"lord\":{lord},\"name\":{},\"position\":{position},\"team\":{team}}}",
                     string(&name)
                 ));
             }
@@ -491,6 +519,38 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
                     .str("note", "restart starts a game with these")
                     .finish(),
             )
+        }
+        "command" => {
+            // Low-level: queue player command ID with up to six parameters, exactly as the UI
+            // does. For finding out what commands do; offline games only, like every write.
+            let l = layout()?;
+            let id = req.int(0, "command id")?;
+            if !(0..l.command_count as i64).contains(&id) {
+                return Err(format!("command id must be 0..{}", l.command_count));
+            }
+            if req.args.len() > 7 {
+                return Err("at most six parameters".into());
+            }
+            let mut params = [0i32; 6];
+            for (i, p) in params.iter_mut().enumerate().take(req.args.len() - 1) {
+                *p = req.int(i + 1, "parameter")? as i32;
+            }
+            offline(l)?;
+            gamethread::run(move || -> Result<(), String> {
+                offline(l)?;
+                local_player(l)?;
+                unsafe {
+                    let p = l.command_params as usize as *mut i32;
+                    for (i, v) in params.iter().enumerate() {
+                        p.add(i).write_volatile(*v);
+                    }
+                    let queue: unsafe extern "thiscall" fn(u32, i32) =
+                        std::mem::transmute(l.fn_queue_command as usize);
+                    queue(l.command_queue, id as i32);
+                }
+                Ok(())
+            })??;
+            done(ok().int("id", id).finish())
         }
         "speed" => {
             let l = layout()?;
@@ -645,7 +705,7 @@ const HELP: &[&str] = &[
     "restart                       start the current map again with the same settings; waits for gold to settle (offline only)",
     "maps                          the maps in the game's maps folder",
     "setup                         the skirmish settings restart uses: map, players' lords and teams",
-    "setup map NAME | lord PLAYER LORD | team PLAYER TEAM   change them; team 0 = none (offline only)",
+    "setup map NAME | lord PLAYER LORD | position PLAYER POS | team PLAYER TEAM   change them (offline only)",
     "speed N                       set the game speed: 20..=90 like the game, up to 1000 for training (offline only)",
     "rations LEVEL                 set rations: 0 none, 1 half, 2 normal, 3 extra, 4 double (offline only)",
     "tax LEVEL                     set your tax: 0-2 bribes, 3 none, 4-11 taxes (offline only)",
