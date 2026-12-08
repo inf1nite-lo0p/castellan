@@ -13,7 +13,8 @@ use crate::man;
 
 pub const END: i64 = 24_000;
 const HUMAN_GOLD: f64 = 13_017.0;
-const HUMAN_PEOPLE: f64 = 304.0;
+/// People past this add nothing to the score: from there only gold counts (the human had 304).
+const PEOPLE_ENOUGH: f64 = 300.0;
 const TAX: [&str; 12] = ["bribe 3", "bribe 2", "bribe 1", "none", "1", "2", "3", "4", "5", "6", "7", "8"];
 const RATIONS: [&str; 5] = ["none", "half", "normal", "extra", "double"];
 /// Whether a cursor at the window's edge scrolls the map: two bytes of the game's code (1.1).
@@ -21,9 +22,10 @@ const EDGE_AT: u32 = 0x467BE8;
 const EDGE_ON: (i64, i64) = (0x7F, 0x06);
 const EDGE_OFF: (i64, i64) = (0xEB, 0x38);
 
-/// The trainer's score: gold and people as shares of the human reference game, multiplied.
+/// The trainer's score: gold as a share of the human reference game's and people as a share of
+/// 300, multiplied; 100 is the human's game.
 pub fn score(gold: i64, people: i64) -> f64 {
-    100.0 * ((gold.max(0) as f64 / HUMAN_GOLD) * (people.max(0) as f64 / HUMAN_PEOPLE)).sqrt()
+    100.0 * ((gold.max(0) as f64 / HUMAN_GOLD) * ((people.max(0) as f64).min(PEOPLE_ENOUGH) / PEOPLE_ENOUGH)).sqrt()
 }
 
 pub fn commas(n: i64) -> String {
