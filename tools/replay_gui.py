@@ -30,6 +30,14 @@ QUEUE = Path(os.environ.get("TEMP", ".")) / "shcman"
 SPEEDS = [20, 30, 40, 50, 60, 70, 80, 90]
 MAX_SPEED = 100_000
 BATCH = 200            # commands per request file
+SETTINGS = Path(os.environ.get("APPDATA", str(Path.home()))) / "shc-replay-player.json"
+
+
+def load_settings():
+    try:
+        return json.loads(SETTINGS.read_text())
+    except (OSError, ValueError):
+        return {}
 
 
 class ManagerDown(RuntimeError):
@@ -114,7 +122,9 @@ class Player:
         self.playing = None         # pid of the window a replay runs in
         self.live = []              # (tick, gold) seen while playing
         self.busy = False
-        self.speed = tk.IntVar(value=90)
+        speed = load_settings().get("speed", 90)
+        self.speed = tk.IntVar(value=speed if isinstance(speed, int) and 20 <= speed <= MAX_SPEED else 90)
+        self.speed_text = tk.StringVar(value=str(self.speed.get()))
         self.status = tk.StringVar(value="")
         self.build()
         threading.Thread(target=self.worker, daemon=True).start()
@@ -158,6 +168,13 @@ class Player:
         controls = ttk.Frame(self.root)
         controls.pack(fill="x", **pad)
         ttk.Label(controls, text="Speed").pack(side="left")
+        # Any speed from 20 to 100,000 (the game's own keys stop at 90): type it and press Enter,
+        # or use a preset. It is remembered for next time.
+        box = ttk.Spinbox(controls, from_=20, to=MAX_SPEED, increment=10, width=8, textvariable=self.speed_text,
+                          command=self.speed_typed)
+        box.pack(side="left", padx=(6, 10))
+        box.bind("<Return>", lambda e: self.speed_typed())
+        box.bind("<FocusOut>", lambda e: self.speed_typed())
         for s in SPEEDS + [MAX_SPEED]:
             ttk.Radiobutton(controls, text="Max" if s == MAX_SPEED else str(s), value=s, variable=self.speed,
                             command=self.set_speed).pack(side="left", padx=3)
@@ -338,6 +355,7 @@ class Player:
         if r is None:
             return self.status.set("Pick a replay first.")
         chosen = self.selected_pid()
+        self.speed_typed()          # a speed typed but not entered yet
         speed = self.speed.get()
         end = r["end"]["tick"]
         self.play_btn.config(state="disabled")
@@ -397,7 +415,22 @@ class Player:
             self.status.set("Playing…")
         self.run(start, done)
 
+    def speed_typed(self):
+        try:
+            v = max(20, min(MAX_SPEED, int(self.speed_text.get().replace(",", "").strip())))
+        except ValueError:
+            v = self.speed.get()
+        if v != self.speed.get():
+            self.speed.set(v)
+            self.set_speed()
+        self.speed_text.set(str(v))
+
     def set_speed(self):
+        self.speed_text.set(str(self.speed.get()))
+        try:
+            SETTINGS.write_text(json.dumps({**load_settings(), "speed": self.speed.get()}))
+        except OSError:
+            pass
         if self.playing:
             pid, s = self.playing, self.speed.get()
             self.run(lambda: call(f"agent {pid} speed {s}", timeout=10))
@@ -441,8 +474,7 @@ class Player:
         if tick >= end + 3:
             pid = self.playing
             self.finish("Checking the result…")
-            if self.speed.get() == MAX_SPEED:       # the game goes on: at a speed one can play at
-                self.speed.set(50)
+            if self.speed.get() > 90:       # the game goes on: at a speed one can play at
                 self.run(lambda: call(f"agent {pid} speed 50", timeout=10))
             self.run(lambda: call(f"agent {pid} results 0 1000000", timeout=30), self.verdict)
 
