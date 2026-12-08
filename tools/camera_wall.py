@@ -2,14 +2,29 @@
 
     pythonw tools\\camera_wall.py            (or double-click tools\\camera-wall.cmd)
     python  tools\\camera_wall.py --check    (print what it finds and exit: a self-test)
+    options: --per N (start with N cameras per page), --zoom (start with the first camera large)
 
 Each game window is shown as a live picture drawn by Windows itself (a DWM thumbnail: the same thing
 as the taskbar preview), so it costs the games nothing and works when they are behind other windows.
 A minimised game shows no live picture: Windows does not draw minimised windows.
 
 Above each picture: the game's process id, CPU core, tick, gold and people (from the game manager,
-shcman, when it is running; the pictures work without it). Click a picture to bring that game to
-the front. The wall follows games opening and closing by itself.
+shcman, when it is running; the pictures work without it). The wall is watch-only: the pictures are
+drawn by Windows, they are not the game windows, so clicks and keys on the wall never reach a game
+and the wall never brings a game to the front. It follows games opening and closing by itself.
+
+Mouse, on the wall only: click a camera to see it large with the others in a strip beside it (click
+it again to go back, Esc for the full grid); drag a camera onto another to swap their places; the mouse
+wheel changes the number of cameras per row in the grid, or the large camera's size; drag the bar
+between the large camera and the strip to resize; resize the window and everything scales.
+
+Layouts (the "Show" buttons): All, or 1, 2, 3, 4 or 6 cameras per page. With pages, the slider and
+the left/right arrow keys move through them (1 per page is a gallery), and "Auto-cycle" turns the
+page every few seconds by itself (zoomed: it steps the large camera through the games).
+
+"Hide the game windows" moves them off the screen (not minimised: a minimised game stops), so only
+the wall is in view (nothing to click by accident) while the games keep running at full speed.
+Untick it or close the wall and they come back where they were.
 """
 import ctypes
 import json
@@ -18,6 +33,7 @@ import sys
 import threading
 import time
 import tkinter as tk
+import tkinter.font as tkfont
 import uuid
 from ctypes import wintypes
 from pathlib import Path
@@ -112,7 +128,7 @@ def send(cmds, timeout=8):
     return None
 
 
-SCREENS = {14: "", 41: "main menu", 29: "end of game (stats)", 20: "end of game"}
+SCREENS = {14: "", 41: "main menu", 29: "end of game (stats)"}
 
 
 class Wall:
@@ -122,6 +138,37 @@ class Wall:
         self.root.title("Stronghold Crusader: camera wall")
         self.root.configure(bg=BG)
         self.root.geometry("1280x760")
+        bar = tk.Frame(self.root, bg=BG)
+        bar.pack(fill="x")
+        self.hide = tk.BooleanVar(value=False)
+        tk.Checkbutton(bar, text="Hide the game windows (they keep running)", variable=self.hide, command=self.apply_hide,
+                       bg=BG, fg=FG, selectcolor=BG, activebackground=BG, activeforeground=FG,
+                       font=("Segoe UI", 10)).pack(side="left", padx=6, pady=3)
+        tk.Label(bar, text="Show:", bg=BG, fg=DIM, font=("Segoe UI", 10)).pack(side="left", padx=(14, 2))
+        self.per = tk.IntVar(value=0)       # cameras per page; 0 = all of them
+        for text, n in (("All", 0), ("1", 1), ("2", 2), ("3", 3), ("4", 4), ("6", 6)):
+            tk.Radiobutton(bar, text=text, value=n, variable=self.per, command=self.set_per, indicatoron=False, width=3,
+                           bg="#22262e", fg=FG, selectcolor="#3a64c8", activebackground="#2e3440", activeforeground=FG,
+                           relief="flat", font=("Segoe UI", 10)).pack(side="left", padx=1, pady=3)
+        self.page = tk.IntVar(value=0)
+        self.slider = tk.Scale(bar, from_=1, to=1, orient="horizontal", showvalue=False, length=200, bg=BG, fg=FG,
+                               troughcolor="#22262e", highlightthickness=0, sliderlength=40,
+                               command=lambda v: self.set_page(int(v) - 1))
+        self.slider.pack(side="left", padx=(12, 4))
+        self.page_text = tk.Label(bar, text="", bg=BG, fg=DIM, font=("Segoe UI", 10), width=12, anchor="w")
+        self.page_text.pack(side="left")
+        self.cycle = tk.BooleanVar(value=False)
+        tk.Checkbutton(bar, text="Auto-cycle", variable=self.cycle, bg=BG, fg=FG, selectcolor=BG, activebackground=BG,
+                       activeforeground=FG, font=("Segoe UI", 10)).pack(side="left", padx=4)
+        self.every = tk.Spinbox(bar, from_=2, to=120, width=3, font=("Segoe UI", 10))
+        self.every.delete(0, "end"); self.every.insert(0, "8")
+        self.every.pack(side="left")
+        tk.Label(bar, text="s", bg=BG, fg=DIM, font=("Segoe UI", 10)).pack(side="left")
+        tk.Label(self.root, bg=BG, fg=DIM, font=("Segoe UI", 9), anchor="w",
+                 text="  click a camera: zoom    drag onto another: swap    wheel: cameras per row / zoom size    "
+                      "\u2190 \u2192: pages    Esc: back to the grid    (watch only: nothing here reaches the games)"
+                 ).pack(fill="x", side="bottom")
+        self.home = {}          # hwnd -> (x, y) where a hidden window was
         self.canvas = tk.Canvas(self.root, bg=BG, highlightthickness=0)
         self.canvas.pack(fill="both", expand=True)
         self.root.update()
@@ -132,8 +179,22 @@ class Wall:
         self.cells = {}         # pid -> (x, y, w, h) of the picture, canvas coordinates
         self.info = {}          # pid -> text
         self.order = []
+        self.big = None         # the camera shown large (click), or None: the grid
+        self.split = 0.76       # the large camera's share of the width
+        self.cols = 0           # cameras per row in the grid (0: the best fit)
+        self.divider = None
+        self.drag = None
+        self.canvas.bind("<ButtonPress-1>", self.press)
+        self.canvas.bind("<B1-Motion>", self.motion)
+        self.canvas.bind("<ButtonRelease-1>", self.release)
+        self.canvas.bind("<MouseWheel>", self.wheel)
+        self.root.bind("<Escape>", self.escape)
+        self.root.bind("<Left>", lambda e: self.set_page(self.page.get() - 1))
+        self.root.bind("<Right>", lambda e: self.set_page(self.page.get() + 1))
+        self.font = tkfont.Font(family="Segoe UI", size=10)
+        self.font_big = tkfont.Font(family="Segoe UI", size=12)
+        self.root.after(1000, self.tick_cycle)
         self.canvas.bind("<Configure>", lambda e: self.layout())
-        self.canvas.bind("<Button-1>", self.click)
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         threading.Thread(target=self.poll_manager, daemon=True).start()
         self.refresh()
@@ -151,50 +212,119 @@ class Wall:
                     print(f"game {pid}: window {hwnd:#x}, thumbnail {'ok' if hr == 0 else f'failed {hr & 0xFFFFFFFF:#x}'}")
                 if hr == 0:
                     self.thumbs[pid] = (hwnd, t)
-        order = sorted(self.thumbs)
-        if order != self.order:
-            self.order = order
-        self.layout()
+        if self.hide.get():
+            self.apply_hide()       # games opened since
+        before = list(self.order)
+        self.order = [p for p in self.order if p in self.thumbs] + sorted(p for p in self.thumbs if p not in self.order)
+        if self.order != before or not self.cells:
+            self.set_page(self.page.get())      # (not on every pass: it would cut a drag short)
         if not self.check:
             self.root.after(1500, self.refresh)
 
     # --- where each picture goes ---
+    def pages(self):
+        per = self.per.get()
+        return max(1, -(-len(self.order) // per)) if per else 1
+
+    def set_per(self):
+        self.big = None
+        self.cols = 0
+        self.set_page(0)
+
+    def set_page(self, i):
+        n = self.pages()
+        self.page.set(i % n)
+        self.slider.configure(to=n)
+        if int(self.slider.get()) != self.page.get() + 1:
+            self.slider.set(self.page.get() + 1)
+        self.page_text.configure(text=f"page {self.page.get() + 1} of {n}" if n > 1 else "")
+        self.layout()
+
+    def tick_cycle(self):
+        try:
+            secs = max(2, int(self.every.get()))
+        except ValueError:
+            secs = 8
+        if self.cycle.get() and not self.drag:
+            if self.big in self.order:              # zoomed: the next camera becomes the large one
+                self.big = self.order[(self.order.index(self.big) + 1) % len(self.order)]
+                self.layout()
+            elif self.pages() > 1:
+                self.set_page(self.page.get() + 1)
+        self.root.after(secs * 1000, self.tick_cycle)
+
+    def boxes(self, W, H):
+        """[(pid, x, y, w, h)]: the space each camera gets (text line included)."""
+        per = self.per.get()
+        if per and self.big not in self.order:      # a page of `per` cameras: gallery (1), two, three...
+            i = min(self.page.get(), self.pages() - 1) * per
+            shown = self.order[i:i + per]
+            return self.grid(shown, W, H, per if per <= 3 else 0)    # two or three: side by side
+        n = len(self.order)
+        if self.big in self.order and n > 1:        # one camera large, the rest in a strip on the right
+            bw = int((W - 3 * GAP) * self.split)
+            self.divider = (GAP + bw, GAP + bw + GAP)
+            out = [(self.big, GAP, GAP, bw, H - 2 * GAP)]
+            rest = [p for p in self.order if p != self.big]
+            sx, sw = 2 * GAP + bw, W - 3 * GAP - bw
+            rows = len(rest)
+            cols = 1
+            while cols < rows and (H / -(-rows // cols) - STRIP) * 4 / 3 < sw / cols * 0.6:
+                cols += 1                           # a second column when the strip is wide and the pictures tiny
+            rows = -(-len(rest) // cols)
+            cw, ch = (sw - GAP * (cols - 1)) / cols, (H - GAP * (rows + 1)) / rows
+            out += [(p, sx + (i % cols) * (cw + GAP), GAP + (i // cols) * (ch + GAP), cw, ch) for i, p in enumerate(rest)]
+            return out
+        self.divider = None
+        if self.big in self.order:
+            return [(self.big, GAP, GAP, W - 2 * GAP, H - 2 * GAP)]
+        return self.grid(self.order, W, H, self.cols)
+
+    @staticmethod
+    def grid(pids, W, H, cols):
+        n = len(pids)
+        if not cols:                                # the grid that gives the biggest pictures (games are 4:3)
+            best = None
+            for c in range(1, n + 1):
+                r = -(-n // c)
+                size = min((W - GAP * (c + 1)) / c, ((H - GAP * (r + 1)) / r - STRIP) * 4 / 3)
+                if best is None or size > best[0]:
+                    best = (size, c)
+            cols = best[1]
+        cols = max(1, min(n, cols))
+        rows = -(-n // cols)
+        cw, ch = (W - GAP * (cols + 1)) / cols, (H - GAP * (rows + 1)) / rows
+        return [(p, GAP + (i % cols) * (cw + GAP), GAP + (i // cols) * (ch + GAP), cw, ch) for i, p in enumerate(pids)]
+
     def layout(self):
         c = self.canvas
         c.delete("all")
         W, H = c.winfo_width(), c.winfo_height()
-        n = len(self.order)
         self.cells = {}
-        if not n:
+        if not self.order:
             c.create_text(W // 2, H // 2, fill=DIM, font=("Segoe UI", 13),
                           text="No Stronghold Crusader window is open.\nThe wall fills in by itself when games start.",
                           justify="center")
             return
-        # The grid that gives the biggest pictures (games are 4:3 or wider).
-        best = None
-        for cols in range(1, n + 1):
-            rows = -(-n // cols)
-            cw, ch = (W - GAP * (cols + 1)) / cols, (H - GAP * (rows + 1)) / rows - STRIP
-            if cw <= 0 or ch <= 0:
-                continue
-            size = min(cw, ch * 4 / 3)
-            if best is None or size > best[0]:
-                best = (size, cols, rows, cw, ch)
-        _, cols, rows, cw, ch = best
         # Canvas -> top-level client coordinates, for Windows.
         origin = wintypes.POINT(0, 0)
         user32.ClientToScreen(self.top, ctypes.byref(origin))
         ox, oy = c.winfo_rootx() - origin.x, c.winfo_rooty() - origin.y
-        for i, pid in enumerate(self.order):
+        boxes = self.boxes(W, H)
+        off = THUMB()
+        off.dwFlags, off.fVisible = 0x8, False
+        for pid in set(self.thumbs) - {b[0] for b in boxes}:
+            dwm.DwmUpdateThumbnailProperties(self.thumbs[pid][1], ctypes.byref(off))
+        self.widths = {}
+        for pid, x0, y0, cw, ch in boxes:
             hwnd, t = self.thumbs[pid]
-            x0 = GAP + (i % cols) * (cw + GAP)
-            y0 = GAP + (i // cols) * (ch + STRIP + GAP)
+            ch -= STRIP
             src = SIZE()
             dwm.DwmQueryThumbnailSourceSize(t, ctypes.byref(src))
             sw, sh = max(src.cx, 1), max(src.cy, 1)
-            k = min(cw / sw, ch / sh)
+            k = max(min(cw / sw, ch / sh), 0.01)
             w, h = int(sw * k), int(sh * k)
-            px, py = int(x0 + (cw - w) / 2), int(y0 + STRIP)
+            px, py = int(x0 + (cw - w) / 2), int(y0 + STRIP + (ch - h) / 2)
             self.cells[pid] = (px, py, w, h)
             p = THUMB()
             p.dwFlags = 0x1 | 0x4 | 0x8 | 0x10      # destination, opacity, visible, client area only
@@ -203,19 +333,102 @@ class Wall:
             hr = dwm.DwmUpdateThumbnailProperties(t, ctypes.byref(p))
             if self.check:
                 print(f"game {pid}: source {sw}x{sh} -> picture {w}x{h} at {px},{py} {'ok' if hr == 0 else 'FAILED'}")
-            c.create_rectangle(px - 1, py - 1, px + w, py + h, outline="#2a2e36")
+            c.create_rectangle(px - 1, py - 1, px + w, py + h, outline="#4c8dff" if pid == self.big else "#2a2e36")
             small = user32.IsIconic(hwnd)
-            c.create_text(px + 2, y0 + STRIP // 2, anchor="w", fill=DIM if small else FG, font=("Segoe UI", 10),
-                          text=(self.info.get(pid) or f"game {pid}") + ("   (minimised: no live picture)" if small else ""),
-                          tags=(f"t{pid}",))
+            self.widths[pid] = w - 4
+            c.create_text(px + 2, py - STRIP // 2, anchor="w", fill=DIM if small else FG,
+                          font=self.font_big if pid == self.big else self.font,
+                          text=self.fit(pid, "minimised: no live picture" if small else None), tags=(f"t{pid}",))
+        if self.divider:
+            c.create_rectangle(self.divider[0] + 1, GAP, self.divider[1] - 1, H - GAP, fill="#2a2e36", outline="")
 
-    def click(self, e):
-        for pid, (x, y, w, h) in self.cells.items():
-            if x <= e.x <= x + w and y - STRIP <= e.y <= y + h:
-                hwnd = self.thumbs[pid][0]
-                if user32.IsIconic(hwnd):
-                    user32.ShowWindow(hwnd, 9)
-                user32.SetForegroundWindow(hwnd)
+    def fit(self, pid, note=None):
+        """The camera's text, cut from the end until it fits above its picture."""
+        parts = list(self.info.get(pid) or [f"game {pid}"]) + ([note] if note else [])
+        font = self.font_big if pid == self.big else self.font
+        while len(parts) > 1 and font.measure("   ".join(parts)) > self.widths.get(pid, 9999):
+            parts.pop(1 if len(parts) > 2 and parts[1].startswith("core") else -1)
+        return "   ".join(parts)
+
+    # --- the mouse: on the wall only; nothing here is sent to a game ---
+    def cell_at(self, x, y):
+        for pid, (px, py, w, h) in self.cells.items():
+            if px <= x <= px + w and py - STRIP <= y <= py + h:
+                return pid
+        return None
+
+    def press(self, e):
+        on_bar = self.divider and self.divider[0] - 3 <= e.x <= self.divider[1] + 3
+        self.drag = ("bar", None, e.x, e.y) if on_bar else ("cell", self.cell_at(e.x, e.y), e.x, e.y)
+
+    def motion(self, e):
+        if not self.drag:
+            return
+        kind, pid, x, y = self.drag
+        if kind == "bar":
+            self.split = max(0.3, min(0.9, (e.x - GAP) / max(1, self.canvas.winfo_width() - 3 * GAP)))
+            self.layout()
+        elif pid is not None and abs(e.x - x) + abs(e.y - y) > 10:
+            self.canvas.delete("ghost")
+            over = self.cell_at(e.x, e.y)
+            if over is not None and over != pid:
+                px, py, w, h = self.cells[over]
+                self.canvas.create_rectangle(px - 3, py - 3, px + w + 2, py + h + 2, outline="#ffd24c", width=3, tags="ghost")
+            self.canvas.configure(cursor="fleur")
+
+    def release(self, e):
+        drag, self.drag = self.drag, None
+        self.canvas.configure(cursor="")
+        self.canvas.delete("ghost")
+        if not drag or drag[0] == "bar" or drag[1] is None:
+            return
+        _, pid, x, y = drag
+        over = self.cell_at(e.x, e.y)
+        if abs(e.x - x) + abs(e.y - y) > 10:        # a drag: the two cameras change places
+            if over is not None and over != pid:
+                i, j = self.order.index(pid), self.order.index(over)
+                self.order[i], self.order[j] = self.order[j], self.order[i]
+                if self.big in (pid, over):
+                    self.big = over if self.big == pid else pid
+        else:                                       # a click: this camera large, or back to where it was
+            self.big = None if self.big == pid else pid
+        self.layout()
+
+    def wheel(self, e):
+        """Grid: more or fewer cameras per row. Pages: the next or previous page. Zoomed: the large camera's size."""
+        up = e.delta > 0
+        if self.per.get() and self.big not in self.order:
+            return self.set_page(self.page.get() + (-1 if up else 1))
+        if self.big in self.order:
+            self.split = max(0.3, min(0.9, self.split + (0.04 if up else -0.04)))
+        else:
+            n = len(self.order)
+            cur = self.cols or max(1, round(n ** 0.5 + 0.49))
+            self.cols = max(1, min(n, cur + (-1 if up else 1)))
+        self.layout()
+
+    def escape(self, e=None):
+        self.big, self.cols = None, 0
+        self.per.set(0)
+        self.set_page(0)
+
+    # --- out of the way, still running ---
+    def apply_hide(self):
+        if self.hide.get():
+            for hwnd, _ in self.thumbs.values():
+                if hwnd not in self.home and not user32.IsIconic(hwnd):
+                    r = RECT()
+                    user32.GetWindowRect(hwnd, ctypes.byref(r))
+                    self.home[hwnd] = (r.left, r.top)
+                    user32.SetWindowPos(hwnd, 1, -30000, -30000, 0, 0, 0x0001 | 0x0010)   # bottom; no size, no focus
+        else:
+            for hwnd in list(self.home):
+                self.bring_back(hwnd)
+
+    def bring_back(self, hwnd):
+        at = self.home.pop(hwnd, None)
+        if at and user32.IsWindow(hwnd):
+            user32.SetWindowPos(hwnd, 1, at[0], at[1], 0, 0, 0x0001 | 0x0010)
 
     # --- the text above each picture ---
     def poll_manager(self):
@@ -227,7 +440,7 @@ class Wall:
                 st = send([f"agent {p} state" for p in pids]) if pids else []
                 for g, s in zip([g for g in games if g.get("running")], st or []):
                     parts = [f"game {g['pid']}", f"core {g.get('core')}"]
-                    screen = SCREENS.get(g.get("screen"), f"screen {g.get('screen')}")
+                    screen = SCREENS.get(g.get("screen"), "menus (between games)")
                     if screen:
                         parts.append(screen)
                     elif s and s.get("ok"):
@@ -238,7 +451,7 @@ class Wall:
                             parts.append(f"people {s['people']}")
                     else:
                         parts.append(f"tick {g.get('tick', 0):,}")
-                    self.info[g["pid"]] = "   ".join(parts)
+                    self.info[g["pid"]] = parts
                 self.root.after(0, self.show_info)
             except Exception:
                 pass
@@ -246,10 +459,12 @@ class Wall:
 
     def show_info(self):
         for pid in self.order:
-            if self.info.get(pid) and not user32.IsIconic(self.thumbs[pid][0]):
-                self.canvas.itemconfigure(f"t{pid}", text=self.info[pid])
+            if self.info.get(pid) and pid in self.cells and not user32.IsIconic(self.thumbs[pid][0]):
+                self.canvas.itemconfigure(f"t{pid}", text=self.fit(pid))
 
     def close(self):
+        for hwnd in list(self.home):
+            self.bring_back(hwnd)
         for _, t in self.thumbs.values():
             dwm.DwmUnregisterThumbnail(t)
         self.root.destroy()
@@ -262,6 +477,12 @@ def main():
         pass
     check = "--check" in sys.argv
     wall = Wall(check)
+    if "--per" in sys.argv:                 # start in a layout: --per 3 (cameras per page), --zoom (first camera large)
+        wall.per.set(int(sys.argv[sys.argv.index("--per") + 1]))
+        wall.set_per()
+    if "--zoom" in sys.argv and wall.order:
+        wall.big = wall.order[0]
+        wall.layout()
     if check:
         wall.root.update()
         r = send(["games"])
