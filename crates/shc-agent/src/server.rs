@@ -128,6 +128,9 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
                 Some(_) => req.int(0, "player")? as u32,
                 None => local_player(l)?,
             };
+            if local_player(l).ok() != Some(player) {
+                others_offline_only(l)?;
+            }
             l.block(player)
                 .ok_or_else(|| format!("player must be 1..={}", l.max_player))?;
             let mut o = ok()
@@ -332,6 +335,14 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
             let want = match req.args.first() {
                 Some(_) => Some(req.int(0, "player")?),
                 None => None,
+            };
+            // Outside offline games only your own buildings are listed.
+            let mine = local_player(l).ok().map(|p| p as i64);
+            let want = match (want, offline(l).is_ok()) {
+                (w, true) => w,
+                (None, false) => Some(mine.ok_or("no game in progress")?),
+                (Some(w), false) if Some(w) == mine => Some(w),
+                (Some(_), false) => return Err(others_offline_only(l).unwrap_err()),
             };
             let rows: Vec<String> = records(l, want.map(|w| w as u32))
                 .iter()
@@ -681,6 +692,11 @@ fn local_player(l: &Layout) -> Result<u32, String> {
         .ok()
         .filter(|p| l.block(*p).is_some())
         .ok_or_else(|| format!("no game in progress (local player {p})"))
+}
+
+/// Other players' towns are only shown in offline games: online they would be a map hack.
+fn others_offline_only(l: &Layout) -> Result<(), String> {
+    offline(l).map_err(|_| "other players' towns are only shown in offline games".to_string())
 }
 
 /// Refuse unless the game is in a mode confirmed to be offline.
