@@ -517,8 +517,8 @@ impl eframe::App for Wall {
                 }
             }
         }
-        let shared = self.shared.clone();
-        let s = shared.lock().unwrap();
+        // A copy, so that nothing below runs with the lock held (Play and Stop take it themselves).
+        let s: Shared = self.shared.lock().unwrap().clone();
         if self.hwnd != 0 && self.last_scan.elapsed() > Duration::from_millis(1000) {
             self.last_scan = Instant::now();
             self.scan(&s.roles, s.replay_pid);
@@ -550,7 +550,6 @@ impl eframe::App for Wall {
                 .show(ctx, |ui| self.replay_panel(ui, &s, ctx));
         }
         let places = egui::CentralPanel::default().frame(egui::Frame::none().fill(BG)).show(ctx, |ui| self.cameras(ui, &s)).inner;
-        drop(s);
 
         // Put each live picture where its camera is (pixels of the window), hide the rest.
         let scale = ctx.pixels_per_point();

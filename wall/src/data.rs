@@ -66,7 +66,7 @@ pub struct Replay {
     pub kind: &'static str,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Shared {
     pub manager_up: bool,
     pub cams: HashMap<u32, Cam>,
@@ -233,6 +233,19 @@ pub fn poll(shared: Handle, edge_off: Arc<AtomicBool>, wake: impl Fn() + Send + 
                             );
                         }
                     }
+                }
+            }
+            // A replay window an earlier wall opened is this wall's to stop; marks of windows that
+            // are gone are cleared.
+            if !cams.is_empty() {
+                for (pid, role) in &roles {
+                    if role.starts_with("replay") && !cams.contains_key(pid) && shared.lock().unwrap().replay_pid != Some(*pid) {
+                        man::set_role(*pid, None);
+                    }
+                }
+                let mut s = shared.lock().unwrap();
+                if s.replay_pid.is_none() && !s.busy {
+                    s.replay_pid = roles.iter().find(|(p, r)| r.starts_with("replay") && cams.contains_key(p)).map(|(p, _)| *p);
                 }
             }
             {
