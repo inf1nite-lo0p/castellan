@@ -130,7 +130,7 @@ impl Wall {
             kind: "all",
             by: Order::Newest,
             chosen: None,
-            speed: 90,
+            speed: 300,
             autoplay: std::env::args().any(|a| a == "--play"),
         }
     }
@@ -318,7 +318,7 @@ impl Wall {
             }
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Speed").color(DIM));
-                for v in [40, 90, 200, 1000] {
+                for v in [40, 90, 200, 300, 500, 1000] {
                     if ui.selectable_label(self.speed == v, v.to_string()).clicked() {
                         self.speed = v;
                     }
