@@ -82,6 +82,17 @@ kernel32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD,
 kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
 
 
+kernel32.WriteProcessMemory.argtypes = [wintypes.HANDLE, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t,
+                                        ctypes.POINTER(ctypes.c_size_t)]
+
+
+def write_view(handle, x, y):
+    """The view and its two fine offsets: four numbers next to each other, written at once."""
+    buf = (ctypes.c_int32 * 4)(x, y, 150 + (x & 31), 16 + (y & 15))
+    n = ctypes.c_size_t()
+    kernel32.WriteProcessMemory(handle, VIEW_X, ctypes.byref(buf), 16, ctypes.byref(n))
+
+
 def exe_of(pid):
     h = kernel32.OpenProcess(0x1000, False, pid)        # PROCESS_QUERY_LIMITED_INFORMATION
     if not h:
@@ -202,7 +213,7 @@ class Wall:
                        bg=BG, fg=FG, selectcolor=BG, activebackground=BG, activeforeground=FG,
                        font=("Segoe UI", 10)).pack(side="left", padx=(14, 4))
         self.edge_done = {}     # pid -> the setting last written to that game
-        self.pan = None         # a middle-button drag: (pid, start x, start y, view x, view y, scale)
+        self.pan = None         # a middle-button drag: (pid, start x, start y, view x, view y, scale, process handle)
         self.pan_want = {}      # pid -> (x, y): the view to write, newest only
         self.cycle = tk.BooleanVar(value=False)
         tk.Checkbutton(bar, text="Auto-cycle", variable=self.cycle, bg=BG, fg=FG, selectcolor=BG, activebackground=BG,
@@ -243,7 +254,7 @@ class Wall:
         self.root.bind("<Escape>", self.escape)
         self.canvas.bind("<ButtonPress-2>", self.pan_press)
         self.canvas.bind("<B2-Motion>", self.pan_move)
-        self.canvas.bind("<ButtonRelease-2>", lambda e: setattr(self, "pan", None))
+        self.canvas.bind("<ButtonRelease-2>", self.pan_release)
         self.canvas.bind("<Double-Button-2>", self.pan_home)
         threading.Thread(target=self.view_writer, daemon=True).start()
         self.root.bind("<Left>", lambda e: self.set_page(self.page.get() - 1))
@@ -476,21 +487,36 @@ class Wall:
         pid = self.cell_at(e.x, e.y)
         if pid is None:
             return
+        # The agent refuses a write outside an offline game: that is the permission for this drag.
         r = send([f"agent {pid} peek i32 {VIEW_X} {VIEW_Y}"], timeout=2)
         if not r or not r[0].get("ok") or None in r[0].get("values", [None]):
             return
         vx, vy = r[0]["values"]
+        ok = send([f"agent {pid} poke i32 {VIEW_X} {vx}"], timeout=2)
+        if not ok or not ok[0].get("ok"):
+            return
+        # Then write straight into the game's memory, all four numbers in one write, on every mouse
+        # move: through the agent each move took several round trips and the map jumped.
+        h = kernel32.OpenProcess(0x0008 | 0x0010 | 0x0020, False, pid)      # VM_OPERATION | VM_READ | VM_WRITE
+        if not h:
+            return
         w = self.cells[pid][2]
-        self.pan = (pid, e.x, e.y, vx, vy, self.src.get(pid, (1024, 768))[0] / max(1, w))
+        self.pan = (pid, e.x, e.y, vx, vy, self.src.get(pid, (1024, 768))[0] / max(1, w), h)
         self.canvas.configure(cursor="fleur")
 
     def pan_move(self, e):
         if not self.pan:
             return
-        pid, x0, y0, vx, vy, k = self.pan
+        pid, x0, y0, vx, vy, k, h = self.pan
         x = max(VIEW_MIN[0], min(VIEW_MAX[0], int(vx - (e.x - x0) * k)))
         y = max(VIEW_MIN[1], min(VIEW_MAX[1], int(vy - (e.y - y0) * k)))
-        self.pan_want[pid] = (x, y)
+        write_view(h, x, y)
+
+    def pan_release(self, e):
+        if self.pan:
+            kernel32.CloseHandle(self.pan[6])
+        self.pan = None
+        self.canvas.configure(cursor="")
 
     def pan_home(self, e):
         pid = self.cell_at(e.x, e.y)
