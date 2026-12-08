@@ -417,7 +417,7 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
                         return Err(format!("player must be {lo}..={hi}"));
                     }
                     let p = player as u32;
-                    let in_game = Ty::U8.read(set + st.slot + p).ok_or("cannot read the settings")? != 255;
+                    let in_game = Ty::U8.read(set + st.team + p).ok_or("cannot read the settings")? != 255;
                     if !in_game {
                         return Err(format!(
                             "player {p} is not in this game (adding players is not mapped yet)"
@@ -443,12 +443,9 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
                         };
                         gamethread::run(move || unsafe { (lord_at as usize as *mut i32).write_volatile(lord) })?;
                     } else {
-                        let team = req.int(2, "team (1..=8)")?;
-                        if !(1..=8).contains(&team) {
-                            return Err("team must be 1..=8".into());
-                        }
-                        let at = set + st.team + p;
-                        gamethread::run(move || unsafe { (at as usize as *mut i8).write_volatile(team as i8) })?;
+                        // Starting a skirmish puts every team back to 0 (checked: both set to 1, both
+                        // 0 in the game after `restart`); refuse until the real source is found.
+                        return Err("teams are reset when a skirmish starts; not supported yet".into());
                     }
                 }
                 _ => {
@@ -463,11 +460,11 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
             let map = String::from_utf8_lossy(map.split(|&b| b == 0).next().unwrap_or(&[])).to_string();
             let mut players = Vec::new();
             for p in 1..=l.max_player {
-                if Ty::U8.read(set + st.slot + p) == Some(255) {
+                if Ty::U8.read(set + st.team + p) == Some(255) {
                     continue;
                 }
                 let lord = Ty::I32.read(set + st.lord + 4 * p).unwrap_or(-1);
-                let team = Ty::U8.read(set + st.team + p).map(|t| t as i8 as i64).unwrap_or(-1);
+                let team = Ty::U8.read(set + st.team + p).unwrap_or(-1);
                 let name = match lord {
                     0 => "human".to_string(),
                     n => names.get(n as usize - 1).cloned().unwrap_or_else(|| "?".into()),
@@ -637,7 +634,7 @@ const HELP: &[&str] = &[
     "restart                       start the current map again with the same settings; waits for gold to settle (offline only)",
     "maps                          the maps in the game's maps folder",
     "setup                         the skirmish settings restart uses: map, players' lords and teams",
-    "setup map NAME | lord PLAYER LORD | team PLAYER TEAM   change them (offline only)",
+    "setup map NAME | lord PLAYER LORD | team PLAYER TEAM   change them; team 0 = none (offline only)",
     "speed N                       set the game speed: 20..=90 like the game, up to 1000 for training (offline only)",
     "rations LEVEL                 set rations: 0 none, 1 half, 2 normal, 3 extra, 4 double (offline only)",
     "tax LEVEL                     set your tax: 0-2 bribes, 3 none, 4-11 taxes (offline only)",

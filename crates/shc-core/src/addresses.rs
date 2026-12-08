@@ -44,10 +44,11 @@ pub struct Setup {
     /// The map name, NUL-terminated, `map_len` bytes with the NUL.
     pub map: u32,
     pub map_len: u32,
-    /// `i8` per player: team. Players with the same team are allies.
+    /// `u8` per player: the order players are listed in (1, 2, ...); the game rebuilds it.
+    pub order: u32,
+    /// `u8` per player: team, 0 for none (everyone for themselves); players with the same
+    /// non-zero team are allies. 255 where no one plays.
     pub team: u32,
-    /// `u8` per player: 255 where no one plays (inferred: the free slots of a 1v1 hold 255).
-    pub slot: u32,
     /// `i32` per player: the AI lord, 0 for a human.
     pub lord: u32,
     /// Lords are numbered 1..=lords.
@@ -221,7 +222,10 @@ impl Layout {
 ///   of +0x84 (`[player*4 + 0x1687CF4]`) against 0 throughout the AI code, and it held 7 for
 ///   player 2, our Sultan; text group 79 has the lords' names 9 entries apart from 239 (Rat),
 ///   giving Rat 1 ... Sultan 7 ... Abbot 16. The copy of +0x58 is compared between two players
-///   (0x4A56D7) as sides; it held 1 and 2 for the two players of a 1v1.
+///   (0x4A56D7); it held 1 and 2 for the two players of a 1v1. That copy is then rebuilt by
+///   0x47AFD0 (called at the end of `prepare_settings`), which orders the players by the
+///   bytes from +0x61 (skipping 255, counting 0 as 10): +0x58 is the listing order and +0x61
+///   the team, 0 for none; a 1v1 held 0 and 0, and its free slots 255.
 /// * The command queue (0x4800F0) writes the id into its current entry, then calls the handler
 ///   with `[queue + 0x2D730]` (0x16B4D10) = 1, in which mode handlers pack the parameters
 ///   (the build handler 0x482850 tests it first). 119 entries, then a null.
@@ -278,8 +282,8 @@ const CRUSADER_11: Layout = Layout {
     setup: Setup {
         map: 0x8,
         map_len: 0x50,
-        team: 0x58,
-        slot: 0x61,
+        order: 0x58,
+        team: 0x61,
         lord: 0x84,
         lords: 16,
         lord_text: (79, 230, 9),
