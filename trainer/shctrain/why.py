@@ -328,7 +328,7 @@ def keep_old_worth(rep):
 
 # ---- measuring ------------------------------------------------------------------------------
 
-def measure(rep, g, pool, end=None, log=print, space=None, on_change=None):
+def measure(rep, g, pool, end=None, log=print, space=None, on_change=None, old=None):
     """Play the plan unchanged (twice, to see that it repeats), then once with each removal; fills
     rep["baseline"], each step's and group's "worth" and rep["progress"] (on_change(rep) after
     every game)."""
@@ -349,6 +349,27 @@ def measure(rep, g, pool, end=None, log=print, space=None, on_change=None):
     rep["progress"] = {"done": 0, "total": len(todo), "started": time.strftime("%Y-%m-%d %H:%M:%S"), "finished": None}
     by_uid = {uid_of(st): st for st in rep["steps"]}
     by_group = {gr["id"]: gr for gr in rep["groups"]}
+    # An earlier run on the same plan cut off part-way (`old`, its why file): what it measured is
+    # kept when the plan plays the same as then, and only the rest is played.
+    ob = (old or {}).get("baseline") or {}
+    if old and old.get("game", {}).get("key") == rep["game"]["key"] and [ob.get("gold"), ob.get("people")] == [base["gold"], base["people"]]:
+        kept = 0
+        for a, b in zip(rep["steps"], old.get("steps", [])):
+            if b.get("worth") and "error" not in b["worth"] and uid_of(a) == uid_of(b):
+                a["worth"] = b["worth"]
+        for gr in old.get("groups", []):
+            if gr.get("worth") and "error" not in gr["worth"] and gr["id"] in by_group:
+                by_group[gr["id"]]["worth"] = gr["worth"]
+        left = []
+        for name, uids in todo:
+            if (by_group[name[1]] if name[0] == "group" else by_uid[name]).get("worth"):
+                kept += 1
+            else:
+                left.append((name, uids))
+        todo = left
+        rep["progress"]["done"] = kept
+        if kept:
+            log(f"{kept} plays kept from the earlier, unfinished run (the plan plays the same as then); {len(todo)} to play")
     futs = {}
     for name, uids in todo:
         plan, extra = valid(without(g, uids), space)
@@ -371,6 +392,13 @@ def measure(rep, g, pool, end=None, log=print, space=None, on_change=None):
                 log(f"  {label(name)}: could not be played: {w['error']}")
             if on_change:
                 on_change(rep)
+    # The unchanged plan once more at the end: the windows still play it as at the start (a
+    # changed window, e.g. an agent reloaded mid-way, would make the figures above mixed).
+    again = [[r.gold, r.people] for r in [f.result() for f in [pool.submit(g, end=end) for _ in range(2)]]]
+    rep["baseline"]["end_plays"] = again
+    rep["baseline"]["steady"] = all(x == got[0] for x in again)
+    if not rep["baseline"]["steady"]:
+        log(f"the unchanged plan played at the end gives {again}, at the start {got}: the windows changed during the measurement")
     rep["progress"]["finished"] = time.strftime("%Y-%m-%d %H:%M:%S")
     if on_change:
         on_change(rep)
@@ -399,8 +427,8 @@ def _ops(ops, n=60):
     return s if len(s) <= n else s[:n - 3] + "..."
 
 
-def text(rep, out=sys.stdout):
-    p = lambda *a: print(*a, file=out)
+def text(rep, out=None):
+    p = lambda *a: print(*a, file=out or sys.stdout)
     gm, lin = rep["game"], rep["lineage"]
     p(f"{rep['run']} game {gm['id']}: score {gm['score']} ({gm['gold']:,} gold, {gm['people']} people); "
       f"{len(lin) - 1} generations back to game {lin[0]['id']}\n")
@@ -412,7 +440,8 @@ def text(rep, out=sys.stdout):
     if b:
         rep_ok = "the same" if b["same_as_log"] else f"NOT the logged {b['logged']['gold']:,} gold / {b['logged']['people']} people"
         p(f"\nthe plan played again: {b['gold']:,} gold, {b['people']} people, score {b['score']} ({rep_ok}); "
-          f"two plays {'agree' if b['repeats'] else 'differ: ' + str(b['plays'])}")
+          f"two plays {'agree' if b['repeats'] else 'differ: ' + str(b['plays'])}"
+          + ("" if b.get("steady", True) else f"; at the end it gave {b['end_plays']}: the windows changed during the measurement"))
     p("\neach part of the plan, the game that first had it, and (when measured) the plan without it:")
     p(f"  {'where':<16} {'command':<52} {'since':>6} {'back':>4}  {'score then':<15} {'without it':<28} verdict")
     for st in rep["steps"]:
@@ -476,29 +505,40 @@ def near_all_of(run):
     return None
 
 
+def settings(run, near_all=None, needs_market=False):
+    """Set the switches that decide how a plan becomes game commands to the run's own (its
+    settings.json, written by the search; else --near-all from the command line or the run's log,
+    and --needs-market), or the baseline will not reproduce. The settings used."""
+    path = os.path.join(S.RUNS, run, "settings.json")
+    if os.path.exists(path):
+        st = json.load(open(path))
+    else:
+        st = {"near_all": near_all or near_all_of(run), "needs_market": needs_market}
+    S.apply_settings(st)
+    return {k: v for k, v in st.items() if v}
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="python3 -m shctrain.why", description=__doc__.split("\n\n")[0])
     ap.add_argument("run")
     ap.add_argument("game", nargs="?", type=int, help="a game id (default: the run's best whole game)")
     ap.add_argument("--worth", action="store_true", help="play the plan with each step taken out (needs --pids)")
     ap.add_argument("--pids", type=int, nargs="+", help="game windows to play in")
-    ap.add_argument("--near-all", type=int, metavar="R", help="the run's --near-all (read from its log when not given)")
-    ap.add_argument("--needs-market", action="store_true", help="the run's --needs-market")
+    ap.add_argument("--near-all", type=int, metavar="R", help="the run's --near-all, for a run with no settings.json (else read from its log)")
+    ap.add_argument("--needs-market", action="store_true", help="the run's --needs-market, for a run with no settings.json")
     a = ap.parse_args(argv)
     if a.worth and not a.pids:
         ap.error("--worth needs --pids")
     from .space import Space
-    r = a.near_all or near_all_of(a.run)
-    if r:
-        G.NEAR_ALL = (r, frozenset(Space().lattice))
-    if a.needs_market:
-        G.MARKET = 77
+    used = settings(a.run, a.near_all, a.needs_market)
+    print("settings:", used or "none (the defaults)", flush=True)
     log = {e["id"]: e for e in S.log_lines(os.path.join(S.RUNS, a.run, "games.jsonl"))}
     if a.game is not None and a.game not in log:
         sys.exit(f"no game {a.game} in run {a.run}")
     e = log[a.game] if a.game is not None else best_whole(log)
     chain = chain_of(log, e["id"])
     rep = report(a.run, chain)
+    rep["settings"] = used
     if not a.worth:
         keep_old_worth(rep)
         text(rep)
@@ -523,7 +563,11 @@ def main(argv=None):
             pr = rp["progress"]
             print(f"  {pr['done']}/{pr['total']} played", flush=True)
     try:
-        measure(rep, e["genome"], pool, end=e.get("end"), log=lambda m: print(m, flush=True), space=Space(), on_change=on_change)
+        before = json.load(open(path_of(a.run, e["id"])))
+    except (OSError, ValueError):
+        before = None
+    try:
+        measure(rep, e["genome"], pool, end=e.get("end"), log=lambda m: print(m, flush=True), space=Space(), on_change=on_change, old=before)
     finally:
         for pid in a.pids:
             set_role([pid], old.get(str(pid)))
