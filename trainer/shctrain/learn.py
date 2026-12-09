@@ -76,16 +76,73 @@ class Critic(nn.Module):
         return self.body(obs).squeeze(-1)
 
 
-def batch(games, critic, device="cpu"):
+class Curiosity(nn.Module):
+    """A small extra reward for reaching a town he has rarely seen (random network distillation,
+    Burda et al. 2018). A fixed random network turns what is seen into a few numbers; a second
+    network learns to predict those numbers for the towns he has been in. Where it predicts
+    badly he has seldom been: that error is the bonus. It says nothing about what is good, only
+    what is new, and it fades for a kind of town as he keeps visiting it. It is added to the
+    reward for learning only: a game's score is never changed by it."""
+
+    def __init__(self, obs, hidden=128, out=32, lr=1e-4):
+        super().__init__()
+        net = lambda: nn.Sequential(nn.Linear(obs, hidden), nn.ReLU(), nn.Linear(hidden, hidden), nn.ReLU(), nn.Linear(hidden, out))
+        self.target, self.guess = net(), net()
+        for q in self.target.parameters():
+            q.requires_grad_(False)
+        self.opt = torch.optim.Adam(self.guess.parameters(), lr)
+        self.register_buffer("mean", torch.zeros(obs))          # what is seen, levelled (running)
+        self.register_buffer("var", torch.ones(obs))
+        self.register_buffer("scale", torch.ones(()))           # the usual size of the error (running)
+        self.register_buffer("seen", torch.zeros(()))
+
+    def _level(self, obs):
+        return ((obs - self.mean) / (self.var.sqrt() + 1e-4)).clamp(-5, 5)
+
+    def error(self, obs):
+        x = self._level(obs)
+        return ((self.guess(x) - self.target(x)) ** 2).mean(-1)
+
+    def bonus(self, obs):
+        """One number per decision: about 1 for an ordinary town, more for a rare one."""
+        with torch.no_grad():
+            return self.error(obs) / (self.scale + 1e-8)
+
+    def learn(self, obs, epochs=1, size=4096, share=0.25):
+        """After a batch was used: these towns have now been seen. (Only a share of them is
+        learned from each time, so that a new kind of town stays interesting for a few rounds.)"""
+        with torch.no_grad():
+            n, m = len(obs), 0.99 if self.seen > 0 else 0.0
+            self.mean.mul_(m).add_((1 - m) * obs.mean(0))
+            self.var.mul_(m).add_((1 - m) * obs.var(0).clamp(min=1e-6))
+        for _ in range(epochs):
+            for idx in torch.randperm(n, device=obs.device).split(size):
+                idx = idx[: max(1, int(len(idx) * share))]
+                loss = self.error(obs[idx]).mean()
+                self.opt.zero_grad()
+                loss.backward()
+                self.opt.step()
+        with torch.no_grad():
+            e = self.error(obs).mean()
+            self.scale.copy_(e if self.seen == 0 else 0.95 * self.scale + 0.05 * e)
+            self.seen += 1
+
+
+def batch(games, critic, device="cpu", curiosity=None, weight=0.0):
     """Decisions of many games as one set of tensors. games: [{obs [T, D], mask [T, N], action [T],
-    logp [T], gold [T], people [T], end: (gold, people)}] (arrays or tensors)."""
+    logp [T], gold [T], people [T], end: (gold, people)}] (arrays or tensors).
+    curiosity, weight: each decision's reward also gets weight x the bonus of the town it led to
+    (the next decision's; the last decision gets none)."""
     f = lambda a: torch.as_tensor(a, dtype=torch.float32)
     out = {k: [] for k in ("obs", "mask", "action", "logp", "adv", "ret")}
     for g in games:
         obs = f(g["obs"])
         with torch.no_grad():
             val = critic(obs.to(device)).cpu()
-        adv, ret = advantages(rewards(g["gold"], g["people"], *g["end"]), val)
+        rew = rewards(g["gold"], g["people"], *g["end"])
+        if curiosity is not None and weight and len(obs) > 1:
+            rew[:-1] += weight * curiosity.bonus(obs[1:].to(device)).cpu()
+        adv, ret = advantages(rew, val)
         for k, v in (("obs", obs), ("mask", f(g["mask"])), ("action", torch.as_tensor(g["action"], dtype=torch.long)),
                      ("logp", f(g["logp"])), ("adv", adv), ("ret", ret)):
             out[k].append(v)

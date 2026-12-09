@@ -89,5 +89,35 @@ class Learning(unittest.TestCase):
         self.assertGreater(p.dist(obs, mask).probs[0, 2].item(), max(0.8, before))
 
 
+@unittest.skipIf(torch is None, "torch is not installed here")
+class Curious(unittest.TestCase):
+    def test_a_town_seen_often_stops_being_interesting_and_a_new_one_is(self):
+        torch.manual_seed(3)
+        c = L.Curiosity(8, lr=1e-3)
+        usual = torch.randn(3000, 8) * 0.3
+        new = torch.randn(200, 8) * 0.3 + torch.tensor([4.0, -4.0, 0, 0, 0, 0, 0, 0])
+        first = c.error(usual).mean().item()
+        for _ in range(60):
+            c.learn(usual, share=1.0)
+        self.assertLess(c.error(usual).mean().item(), first / 3)
+        self.assertGreater(c.bonus(new).mean().item(), 3 * c.bonus(usual).mean().item())
+        self.assertTrue(0.2 < c.bonus(usual).mean().item() < 1.5)   # (the usual size follows with a lag while he still learns fast)
+        for _ in range(60):                                         # visited often, it is ordinary too
+            c.learn(torch.cat([usual, new.repeat(8, 1)]), share=1.0)
+        self.assertLess(c.bonus(new).mean().item(), 3)
+
+    def test_the_bonus_is_added_for_learning_only_and_only_when_asked(self):
+        torch.manual_seed(4)
+        c, critic = L.Curiosity(3), L.Critic(3, hidden=8)
+        game = {"obs": torch.randn(5, 3), "mask": torch.ones(5, 4), "action": torch.zeros(5), "logp": torch.zeros(5),
+                "gold": [2999, 2800, 2700, 2900, 3100], "people": [4, 10, 20, 30, 40], "end": (3300, 50)}
+        plain = L.batch([game], critic)
+        self.assertTrue(torch.equal(L.batch([game], critic, curiosity=c, weight=0.0)["ret"], plain["ret"]))
+        more = L.batch([game], critic, curiosity=c, weight=0.5)
+        self.assertTrue((more["ret"][:-1] > plain["ret"][:-1]).all())
+        self.assertTrue(torch.equal(more["ret"][-1], plain["ret"][-1]))
+        self.assertAlmostEqual(L.rewards(game["gold"], game["people"], *game["end"]).sum().item() * L.SCALE, S.value(3300, 50) - S.value(2999, 4), delta=0.011)
+
+
 if __name__ == "__main__":
     unittest.main()
