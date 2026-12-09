@@ -330,7 +330,9 @@ impl ChartsTab {
             for c in board.runs.iter() {
                 let on = shown.contains(&c.name);
                 let col = colour(board, &c.name);
-                let text = RichText::new(format!("■ {}{}  {}", c.name, if c.live { " live" } else { "" }, commas(c.games as i64))).color(if on { col } else { DIM });
+                // (Only the name: a count or "live" here changes the chip's width as the run plays, and
+                // every chip after it jumps. Both are in the table below.)
+                let text = RichText::new(format!("■ {}", c.name)).color(if on { col } else { DIM });
                 let tip = format!("{} games, best {:.2}{}. Click to show or hide.", commas(c.games as i64), c.best.0, if c.full { "" } else { " (from its log: no kept share, kinds of town or speed)" });
                 // Shown: the run's own colour (text, edge and a faint fill of it). Hidden: grey.
                 let chip = egui::Button::new(text)
