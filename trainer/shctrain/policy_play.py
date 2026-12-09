@@ -1,0 +1,67 @@
+"""Play a game driven by the agent's policy network, or watch a plan game in teacher mode.
+
+    w = Window(pid)
+    spec = setup(w, space)                          # the action list; spec["n_obs"], spec["n_act"], spec["hash"]
+    res, stats = play_policy(w, weights, rec, seed=1)   # rec: where the agent writes the record file
+    res, stats = watch_plan(w, genome, rec)         # the plan plays; its actions are recorded
+
+Both go through evaluator.Window.play (the benchmark's settings preset, seed, tick-1 set-up lines,
+snapshots, restart, wait for the end snapshot), with the policy's settings given first. The record
+file is complete when play returns (the agent closes it at `until`, before that tick's snapshot).
+Paths are this machine's (WSL) paths; the agent is given their Windows form.
+"""
+import subprocess
+
+from shctrain import evaluator as E
+from shctrain import policy_io as P
+
+
+def winpath(path):
+    return subprocess.run(["wslpath", "-w", path], capture_output=True, text=True, check=True).stdout.strip()
+
+
+def setup(w, space, every=100, home=100, until=E.END):
+    """Give the agent the action list (from a trainer Space) and the policy's settings; the spec."""
+    w.a(P.space_command(space))
+    w.a(f"policy every {every}")
+    w.a(f"policy home {home}")
+    w.a(f"policy until {until}")
+    return w.a("policy spec")
+
+
+def _washed(w):
+    # (The window's first game after a load, or after one cut off, is not to be trusted:
+    # evaluator.Window.wash. It is played with the policy off, so it writes no records.)
+    if not w.clean:
+        w.a("policy off")
+        w.a("policy watch off")
+        w.wash()
+
+
+def play_policy(w, weights, record, seed=0, greedy=False, genome=None):
+    """One game the network drives from tick 0 (the plan `genome`, default none, still runs: the
+    tick-1 set-up lines always do). (Result, the agent's `policy stats`)."""
+    _washed(w)
+    w.a("policy watch off")
+    w.a(f"policy load {winpath(weights)}")
+    w.a(f"policy seed {seed}")
+    w.a(f"policy greedy {'on' if greedy else 'off'}")
+    w.a(f"policy record {winpath(record)}")
+    w.a("policy on")
+    try:
+        res = w.play(genome or {"lanes": [], "timed": []})
+        return res, w.a("policy stats")
+    finally:
+        w.a("policy off")
+
+
+def watch_plan(w, genome, record):
+    """One plan game with teacher mode on. (Result, `policy stats`)."""
+    _washed(w)
+    w.a("policy off")
+    w.a(f"policy watch {winpath(record)}")
+    try:
+        res = w.play(genome)
+        return res, w.a("policy stats")
+    finally:
+        w.a("policy watch off")

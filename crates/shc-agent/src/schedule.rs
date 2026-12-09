@@ -192,7 +192,7 @@ pub enum Mode {
     Still,
 }
 
-fn look(l: &Layout, player: u32, what: What) -> Option<i64> {
+pub(crate) fn look(l: &Layout, player: u32, what: What) -> Option<i64> {
     let field = |name: &str| l.addr(player, l.field(name)?.offset).and_then(|a| Ty::I32.read(a));
     match what {
         What::Good(id) => Some(crate::server::stock(l, player, id).1),
@@ -671,6 +671,7 @@ fn load_pending(before: bool) -> bool {
     crate::people::reset();
     crate::events::reset();
     crate::nature::reset();
+    crate::policy::new_game();
     LOADS.fetch_add(1, Ordering::AcqRel);
     true
 }
@@ -774,6 +775,9 @@ unsafe extern "thiscall" fn tick_hook(this: u32) {
                 crate::prints::tick(&*l, tick);
                 crate::nature::tick(&*l, tick);
                 crate::econ::tick(&*l, tick);
+                // (Before the plan's actions of the tick: a record file is closed before the
+                // snapshot planned at its last tick.)
+                crate::policy::tick(&*l, tick);
             }
             run_due(&*l);
             save_pending(&*l, false);
@@ -819,7 +823,7 @@ fn run_due(l: &'static Layout) {
                     .raw("why", "{\"code\":\"missed\"}")
                     .finish()
             } else {
-                match e.action.apply(l) {
+                match apply(l, &e.action) {
                     Ok(out) => {
                         if let (Action::Build { ty, .. }, crate::actions::Outcome::Build { x, y, .. }) = (&e.action, &out) {
                             crate::people::placed(l, *ty, *x, *y, at, tick);
@@ -933,7 +937,7 @@ fn run_queue(l: &'static Layout) {
                             wait = true;
                             None
                         } else {
-                            match a.apply(l) {
+                            match apply(l, a) {
                                 Ok(out) => {
                                     if build {
                                         built = true;
@@ -1103,6 +1107,8 @@ pub fn clear() {
 /// Disarm and drop the results (a new game is starting). Game thread only.
 pub fn disarm() -> usize {
     NORUSH.store(false, Ordering::Release);
+    // The policy's generator, records and last building belong to one game (policy/mod.rs).
+    crate::policy::new_game();
     // The plan is armed (and its rules and waits first look) before the new game's first tick,
     // when the agent's books still held the last game: a rule on `tax_last` fired at tick 0 on
     // the last game's tax day, so a game depended on what the window played before
@@ -1122,6 +1128,31 @@ pub fn disarm() -> usize {
         p.dropped = 0;
         p.pending.len()
     })
+}
+
+/// Whether the plan is armed (a game started by `restart`, or `plan arm`).
+pub fn armed() -> bool {
+    with(|p| p.armed)
+}
+
+/// Add a line to the results (the policy's actions, policy/mod.rs).
+pub fn push_result(line: String) {
+    with(|p| {
+        p.results.push(line);
+        if p.results.len() > KEEP {
+            let n = p.results.len() - KEEP;
+            p.results.drain(..n);
+            p.dropped += n;
+        }
+    });
+}
+
+/// Run a plan's action, with the policy's teacher mode watching (policy/mod.rs).
+fn apply(l: &'static Layout, a: &Action) -> Result<crate::actions::Outcome, String> {
+    let w = crate::policy::before(l, a);
+    let r = a.apply(l);
+    crate::policy::after(l, a, w, &r);
+    r
 }
 
 /// Arm the plan in the current game and run what is due now. Game thread only.
@@ -1420,7 +1451,7 @@ fn run_rules(l: &'static Layout) {
             let done = if build && built {
                 None
             } else {
-                match a.apply(l) {
+                match apply(l, a) {
                     Ok(out) => {
                         if build {
                             built = true;

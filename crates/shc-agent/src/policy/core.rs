@@ -1,0 +1,929 @@
+//! The parts of policy mode that do not touch the game: the action list, the mask, the
+//! observation's scaling, the network, the random numbers, sampling and the record file's
+//! layout. Everything here is plain data in, plain data out, so it is tested without a game.
+//!
+//! File layouts (all little-endian; `trainer/shctrain/policy_io.py` reads and writes them):
+//!
+//! Weights (`policy load PATH`), written by Python:
+//!
+//! ```text
+//! 0   4 bytes  "SHCW"
+//! 4   u32      version = 1
+//! 8   u32      spec hash (`policy spec` "hash"; 0 = not checked)
+//! 12  u32      n_obs
+//! 16  u32      h1
+//! 20  u32      h2
+//! 24  u32      n_act
+//! 28  f32[]    W1 [h1][n_obs], b1 [h1], W2 [h2][h1], b2 [h2], W3 [n_act][h2], b3 [n_act]
+//! ```
+//!
+//! (row-major, output-major: `W1[j][i]` is the weight from input i to hidden unit j). The file is
+//! exactly that long. logits = W3 tanh(W2 tanh(W1 obs + b1) + b2) + b3.
+//!
+//! Records (`policy record PATH`, `policy watch PATH`), one file per game:
+//!
+//! ```text
+//! header, 64 bytes:
+//! 0   4 bytes  "SHCR"
+//! 4   u32      version = 1
+//! 8   u32      header size = 64
+//! 12  u32      record size (bytes)
+//! 16  u32      spec hash
+//! 20  u32      n_obs
+//! 24  u32      n_act
+//! 28  u32      mask bytes = ceil(n_act / 8)
+//! 32  u32      decision interval K (ticks)
+//! 36  u32      mode: 0 policy, 1 teacher (watch)
+//! 40  u64      seed
+//! 48  u32      home radius
+//! 52  u32      greedy (1) or sampled (0)
+//! 56  8 bytes  zero
+//! then records, each `record size` bytes:
+//! 0   u32      tick
+//! 4   i32      gold
+//! 8   i32      people
+//! 12  u32      action index
+//! 16  f32      log-probability of the action under the recorded mask (0 in teacher records)
+//! 20  u8       source: 0 policy, 1 teacher (the plan did this), 2 teacher "nothing" (the plan
+//!              did nothing from this decision tick to the next)
+//! 21  u8       accepted: 1 the game took it, 0 it refused (see code)
+//! 22  u16      refusal code (`Refusal`), 0 when accepted
+//! 24  i16      x, 26 i16 y: a build's tile (where it was ordered); -1 -1 otherwise
+//! 28  u8       builds sampled and dropped because no tile was found (policy mode)
+//! 29  u8       flags: 1 greedy, 2 the build landed outside home (teacher), 4 the build's tile
+//!              is not the tile its anchor resolves to (teacher: nearest anchor, not exact)
+//! 30  u16      zero
+//! 32  f32[n_obs]   observation
+//! ..  u8[mask bytes] mask: action i possible = bit (i % 8) of byte i / 8
+//! ..  zero padding to a multiple of 4
+//! ```
+
+/// Where a build goes: the nearest tile the game allows to one of these.
+pub const ANCHORS: [&str; 8] = ["keep", "stockpile", "granary", "trees", "stone", "iron", "last", "same"];
+pub const A_KEEP: usize = 0;
+pub const A_PILE: usize = 1;
+pub const A_GRANARY: usize = 2;
+pub const A_TREES: usize = 3;
+pub const A_STONE: usize = 4;
+pub const A_IRON: usize = 5;
+pub const A_LAST: usize = 6;
+pub const A_SAME: usize = 7;
+/// Market orders come in these numbers of batches (a batch is 5 units).
+pub const BATCHES: [i64; 3] = [1, 5, 20];
+pub const TAX_LEVELS: i32 = 12;
+pub const RATION_LEVELS: i32 = 5;
+
+/// What the actions are made of (the trainer's `Space`, sent by `policy space`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Space {
+    /// (build type, the building kind it makes)
+    pub types: Vec<(i32, i64)>,
+    /// (name, the game's good id)
+    pub goods: Vec<(String, u32)>,
+    /// Building kinds `sleep` takes.
+    pub sleep: Vec<u32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Act {
+    Nothing,
+    /// `t`: index into `Space::types`; `anchor`: index into `ANCHORS`.
+    Build { t: usize, anchor: usize },
+    Tax(i32),
+    Rations(i32),
+    /// `g`: index into `Space::goods`.
+    Market { sell: bool, g: usize, n: i64 },
+    /// `k`: index into `Space::sleep`.
+    Sleep { k: usize, on: bool },
+}
+
+/// The action list: nothing; every type with every anchor; tax 0..=11; rations 0..=4; market buy
+/// then sell for every good in 1, 5, 20 batches; sleep on, off for every kind.
+pub fn actions(s: &Space) -> Vec<Act> {
+    let mut v = vec![Act::Nothing];
+    for t in 0..s.types.len() {
+        for anchor in 0..ANCHORS.len() {
+            v.push(Act::Build { t, anchor });
+        }
+    }
+    v.extend((0..TAX_LEVELS).map(Act::Tax));
+    v.extend((0..RATION_LEVELS).map(Act::Rations));
+    for g in 0..s.goods.len() {
+        for sell in [false, true] {
+            for n in BATCHES {
+                v.push(Act::Market { sell, g, n });
+            }
+        }
+    }
+    for k in 0..s.sleep.len() {
+        for on in [true, false] {
+            v.push(Act::Sleep { k, on });
+        }
+    }
+    v
+}
+
+pub fn text(s: &Space, a: Act) -> String {
+    match a {
+        Act::Nothing => "nothing".into(),
+        Act::Build { t, anchor } => format!("build {} near {}", s.types[t].0, ANCHORS[anchor]),
+        Act::Tax(l) => format!("tax {l}"),
+        Act::Rations(l) => format!("rations {l}"),
+        Act::Market { sell, g, n } => format!("market {} {} {n}", if sell { "sell" } else { "buy" }, s.goods[g].0),
+        Act::Sleep { k, on } => format!("sleep {} {}", s.sleep[k], if on { "on" } else { "off" }),
+    }
+}
+
+/// What the mask and the observation are made from, read off the town at one moment.
+#[derive(Clone, Debug, Default)]
+pub struct Town {
+    pub tick: i64,
+    pub gold: i64,
+    pub people: i64,
+    pub housing: i64,
+    pub idle: i64,
+    /// 0..=100
+    pub popularity: i64,
+    /// The report's lines: food, tax, crowding, fear, religion, ale (points a month).
+    pub lines: [i64; 6],
+    pub tax: i64,
+    pub rations: i64,
+    pub work_speed: i64,
+    /// Months of food left x10 (9999: nobody eats).
+    pub food_months: i64,
+    pub jobs: i64,
+    pub jobs_open: i64,
+    /// Per `Space::goods`: the game's good id, in store, the market's buy and sell price for 5.
+    pub goods: Vec<u32>,
+    pub stock: Vec<i64>,
+    pub buy5: Vec<i64>,
+    pub sell5: Vec<i64>,
+    /// Per `Space::types`: whether it can be paid for now, own buildings of its kind, whether its
+    /// kind sleeps.
+    pub afford: Vec<bool>,
+    pub built: Vec<i64>,
+    pub asleep: Vec<bool>,
+    /// Per `Space::sleep`: own buildings of that kind stand; that kind sleeps now.
+    pub sleep_have: Vec<bool>,
+    pub sleep_on: Vec<bool>,
+    /// Which anchors exist now (`same` is per type: `built`).
+    pub anchors: [bool; 8],
+    pub market: bool,
+    pub granary: bool,
+    /// Room left in the granaries (units of food) and the armouries (weapons).
+    pub granary_room: i64,
+    pub armory_room: i64,
+    /// Per `Space::goods`: room for it in the stockpile (its piles' room, or a lot when a pile
+    /// is empty).
+    pub pile_room: Vec<i64>,
+    /// Per `Space::types`: a building of which a player has one only, and has it (the
+    /// marketplace: a second one is ordered and never stands).
+    pub one_only: Vec<bool>,
+}
+
+/// Where a bought good is stored: food in a granary, weapons and armour in an armoury, the rest
+/// in the stockpile (the game's good ids).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Store {
+    Stockpile,
+    Granary,
+    Armory,
+}
+
+pub fn store_of(good: u32) -> Store {
+    match good {
+        10..=13 => Store::Granary,
+        17..=24 => Store::Armory,
+        _ => Store::Stockpile,
+    }
+}
+
+/// What may be chosen now. A build: its cost is in the stores and its anchor exists (whether a
+/// tile is free near it is found out when it is chosen). Tax and rations: not the level in
+/// force. Market: a marketplace stands; buying N batches needs N times the price of a batch in
+/// gold and room for a batch (5) where the good is kept: the stockpile, a granary (food) or an
+/// armoury (weapons) (with no room the order moves nothing); selling N batches needs 5N of the
+/// good (one batch: at least one; the game sells what there is under 5). A build of a type a
+/// player has one of at most (`one_only`) is not allowed once it stands. Sleep on / off: a building of that kind stands and is in the other state.
+pub fn mask(acts: &[Act], t: &Town) -> Vec<bool> {
+    acts.iter()
+        .map(|&a| match a {
+            Act::Nothing => true,
+            Act::Build { t: ty, anchor } => {
+                t.afford.get(ty).copied().unwrap_or(false)
+                    && !t.one_only.get(ty).copied().unwrap_or(false)
+                    && if anchor == A_SAME { t.built.get(ty).is_some_and(|&n| n > 0) } else { t.anchors[anchor] }
+            }
+            Act::Tax(l) => l as i64 != t.tax,
+            Act::Rations(l) => l as i64 != t.rations,
+            Act::Market { sell, g, n } => {
+                t.market
+                    && if sell {
+                        t.stock.get(g).is_some_and(|&s| s >= if n == 1 { 1 } else { 5 * n })
+                    } else {
+                        let room = match t.goods.get(g).map(|&id| store_of(id)) {
+                            Some(Store::Granary) => t.granary_room >= 5,
+                            Some(Store::Armory) => t.armory_room >= 5,
+                            _ => t.pile_room.get(g).is_some_and(|&r| r >= 5),
+                        };
+                        room && t.buy5.get(g).is_some_and(|&p| p > 0 && t.gold >= p * n)
+                    }
+            }
+            Act::Sleep { k, on } => t.sleep_have.get(k).copied().unwrap_or(false) && t.sleep_on.get(k).copied().unwrap_or(false) != on,
+        })
+        .collect()
+}
+
+/// The observation's names, in order.
+pub fn obs_names(s: &Space) -> Vec<String> {
+    let mut v: Vec<String> = [
+        "tick", "gold", "people", "housing", "beds", "idle", "popularity", "pop_food", "pop_tax", "pop_crowding", "pop_fear",
+        "pop_religion", "pop_ale", "tax", "rations", "work_speed", "food_months", "jobs", "jobs_open",
+    ]
+    .iter()
+    .map(|n| n.to_string())
+    .collect();
+    v.extend(s.goods.iter().map(|g| format!("stock:{}", g.0)));
+    v.extend(s.types.iter().map(|t| format!("built:{}", t.0)));
+    v.extend(s.types.iter().map(|t| format!("asleep:{}", t.0)));
+    v.extend(s.goods.iter().map(|g| format!("buy:{}", g.0)));
+    v.extend(s.goods.iter().map(|g| format!("sell:{}", g.0)));
+    v.push("has_market".into());
+    v.push("has_granary".into());
+    v
+}
+
+/// ln(1 + |x|) / ln(1 + cap), with x's sign: 0..1 for 0..cap, growing slowly past it.
+fn slog(x: i64, cap: f64) -> f32 {
+    let v = (x.unsigned_abs() as f64).ln_1p() / cap.ln_1p();
+    (if x < 0 { -v } else { v }) as f32
+}
+
+/// The observation (see `obs_names`), each number scaled to about 0..1 (lines of the popularity
+/// report about -1..1). The scales: tick / 24000; gold log-scaled to 20000; people, housing /
+/// 300; beds, idle, open jobs / 50; popularity / 100; report lines / 24; tax / 11; rations / 4;
+/// work speed / 200; food months (x10) / 600 (at most 1); jobs / 300; goods log-scaled to 1000;
+/// buildings of a type / 20; asleep 0 / 1; prices (for 5) / 1000; marketplace, granary 0 / 1.
+pub fn observe(s: &Space, t: &Town) -> Vec<f32> {
+    let mut v = Vec::with_capacity(19 + 4 * s.goods.len() + 2 * s.types.len() + 2);
+    let per = |x: i64, d: f64| (x as f64 / d) as f32;
+    v.push(per(t.tick, 24000.0));
+    v.push(slog(t.gold, 20000.0));
+    v.push(per(t.people, 300.0));
+    v.push(per(t.housing, 300.0));
+    v.push(per(t.housing - t.people, 50.0));
+    v.push(per(t.idle, 50.0));
+    v.push(per(t.popularity, 100.0));
+    for x in t.lines {
+        v.push(per(x, 24.0));
+    }
+    v.push(per(t.tax, 11.0));
+    v.push(per(t.rations, 4.0));
+    v.push(per(t.work_speed, 200.0));
+    v.push(per(t.food_months.clamp(0, 600), 600.0));
+    v.push(per(t.jobs, 300.0));
+    v.push(per(t.jobs_open, 50.0));
+    let at = |xs: &Vec<i64>, i: usize| xs.get(i).copied().unwrap_or(0);
+    for g in 0..s.goods.len() {
+        v.push(slog(at(&t.stock, g), 1000.0));
+    }
+    for i in 0..s.types.len() {
+        v.push(per(at(&t.built, i), 20.0));
+    }
+    for i in 0..s.types.len() {
+        v.push(t.asleep.get(i).copied().unwrap_or(false) as u8 as f32);
+    }
+    for g in 0..s.goods.len() {
+        v.push(per(at(&t.buy5, g), 1000.0));
+    }
+    for g in 0..s.goods.len() {
+        v.push(per(at(&t.sell5, g), 1000.0));
+    }
+    v.push(t.market as u8 as f32);
+    v.push(t.granary as u8 as f32);
+    v
+}
+
+/// FNV-1a over the observation names and the action texts (one per line): weights and records
+/// carry it, so a file made for another action list is refused.
+pub fn spec_hash(names: &[String], acts: &[String]) -> u32 {
+    let mut h: u32 = 0x811C_9DC5;
+    for s in names.iter().chain(std::iter::once(&"--".to_string())).chain(acts.iter()) {
+        for b in s.bytes().chain(std::iter::once(b'\n')) {
+            h ^= b as u32;
+            h = h.wrapping_mul(0x0100_0193);
+        }
+    }
+    h
+}
+
+// ---- the network ----
+
+pub const WEIGHTS_MAGIC: &[u8; 4] = b"SHCW";
+pub const WEIGHTS_HEADER: usize = 28;
+
+#[derive(Clone, Debug)]
+pub struct Net {
+    pub n_obs: usize,
+    pub h1: usize,
+    pub h2: usize,
+    pub n_act: usize,
+    pub hash: u32,
+    /// W1 b1 W2 b2 W3 b3, as in the file.
+    pub p: Vec<f32>,
+}
+
+fn u32_at(b: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
+}
+
+impl Net {
+    pub fn params(n_obs: usize, h1: usize, h2: usize, n_act: usize) -> usize {
+        h1 * n_obs + h1 + h2 * h1 + h2 + n_act * h2 + n_act
+    }
+
+    /// Read a weights file (see the module notes); the sizes and hash must be the spec's.
+    pub fn parse(b: &[u8], n_obs: usize, n_act: usize, hash: u32) -> Result<Net, String> {
+        if b.len() < WEIGHTS_HEADER || &b[..4] != WEIGHTS_MAGIC {
+            return Err("not a weights file (no SHCW header)".into());
+        }
+        if u32_at(b, 4) != 1 {
+            return Err(format!("weights version {} (this agent reads 1)", u32_at(b, 4)));
+        }
+        let (h, o, h1, h2, a) = (u32_at(b, 8), u32_at(b, 12) as usize, u32_at(b, 16) as usize, u32_at(b, 20) as usize, u32_at(b, 24) as usize);
+        if o != n_obs || a != n_act {
+            return Err(format!("the weights are for {o} inputs and {a} actions; the spec has {n_obs} and {n_act}"));
+        }
+        if h != 0 && h != hash {
+            return Err(format!("the weights were made for another spec (hash {h}, this spec {hash})"));
+        }
+        if h1 == 0 || h2 == 0 || h1 > 4096 || h2 > 4096 {
+            return Err(format!("hidden sizes {h1} and {h2}: each must be 1..=4096"));
+        }
+        let n = Net::params(o, h1, h2, a);
+        if b.len() != WEIGHTS_HEADER + 4 * n {
+            return Err(format!("the file has {} bytes; {} inputs, {h1} and {h2} hidden, {a} actions take {}", b.len(), o, WEIGHTS_HEADER + 4 * n));
+        }
+        let p = b[WEIGHTS_HEADER..].chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+        Ok(Net { n_obs: o, h1, h2, n_act: a, hash: h, p })
+    }
+
+    /// The logits for an observation.
+    pub fn forward(&self, x: &[f32]) -> Vec<f32> {
+        let mut at = 0;
+        let h = layer(&self.p, &mut at, x, self.h1, true);
+        let h = layer(&self.p, &mut at, &h, self.h2, true);
+        layer(&self.p, &mut at, &h, self.n_act, false)
+    }
+}
+
+/// One dense layer read from `p` at `at`: W [out][in] then b [out].
+fn layer(p: &[f32], at: &mut usize, x: &[f32], out: usize, tanh: bool) -> Vec<f32> {
+    let n = x.len();
+    let w = &p[*at..*at + out * n];
+    let b = &p[*at + out * n..*at + out * n + out];
+    *at += out * n + out;
+    (0..out)
+        .map(|j| {
+            let row = &w[j * n..(j + 1) * n];
+            let s = row.iter().zip(x).fold(b[j], |s, (w, x)| s + w * x);
+            if tanh {
+                s.tanh()
+            } else {
+                s
+            }
+        })
+        .collect()
+}
+
+// ---- random numbers and sampling ----
+
+/// SplitMix64: small, fast, and the same everywhere.
+#[derive(Clone, Debug)]
+pub struct Rng(pub u64);
+
+impl Rng {
+    pub fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    /// Uniform in [0, 1).
+    pub fn next_f64(&mut self) -> f64 {
+        (self.next_u64() >> 11) as f64 * (1.0 / (1u64 << 53) as f64)
+    }
+}
+
+/// A logit as a finite number (NaN counts as very unlikely).
+fn finite(x: f32) -> f64 {
+    if x.is_nan() {
+        -1e30
+    } else {
+        (x as f64).clamp(-1e30, 1e30)
+    }
+}
+
+/// log-softmax of `logits` over the allowed actions: (max, ln of the sum of exp(l - max)).
+fn norm(logits: &[f32], mask: &[bool]) -> Option<(f64, f64)> {
+    let m = logits.iter().zip(mask).filter(|(_, &ok)| ok).map(|(&l, _)| finite(l)).fold(f64::NEG_INFINITY, f64::max);
+    if m == f64::NEG_INFINITY {
+        return None;
+    }
+    let z: f64 = logits.iter().zip(mask).filter(|(_, &ok)| ok).map(|(&l, _)| (finite(l) - m).exp()).sum();
+    Some((m, z.ln()))
+}
+
+/// The log-probability of action `a` under the masked softmax.
+pub fn logp(logits: &[f32], mask: &[bool], a: usize) -> f64 {
+    match norm(logits, mask) {
+        Some((m, lz)) if mask[a] => finite(logits[a]) - m - lz,
+        _ => f64::NEG_INFINITY,
+    }
+}
+
+/// Pick an allowed action: by the masked softmax with `u` uniform in [0, 1), or the most likely
+/// (lowest index on a tie) when `u` is None. None when nothing is allowed.
+pub fn choose(logits: &[f32], mask: &[bool], u: Option<f64>) -> Option<usize> {
+    let (m, lz) = norm(logits, mask)?;
+    let allowed = || logits.iter().zip(mask).enumerate().filter(|(_, (_, &ok))| ok).map(|(i, (&l, _))| (i, finite(l)));
+    match u {
+        None => allowed().fold(None, |best: Option<(usize, f64)>, (i, l)| match best {
+            Some((_, b)) if b >= l => best,
+            _ => Some((i, l)),
+        })
+        .map(|b| b.0),
+        Some(u) => {
+            let target = u * lz.exp();
+            let mut cum = 0.0;
+            let mut last = None;
+            for (i, l) in allowed() {
+                cum += (l - m).exp();
+                last = Some(i);
+                if cum > target {
+                    return Some(i);
+                }
+            }
+            last
+        }
+    }
+}
+
+// ---- records ----
+
+pub const RECORD_MAGIC: &[u8; 4] = b"SHCR";
+pub const RECORD_HEADER: usize = 64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u16)]
+pub enum Refusal {
+    None = 0,
+    CannotAfford = 1,
+    Placement = 2,
+    NoMarketplace = 3,
+    /// The build was ordered but no building stood there 4 ticks later.
+    NotPlaced = 4,
+    /// The market order moved nothing in 5 ticks (not enough gold or goods, or no room).
+    NoTrade = 5,
+    TaxKept = 6,
+    RationsKept = 7,
+    /// The sleep order did not change the kind's state.
+    NoChange = 8,
+    Other = 9,
+}
+
+pub const REFUSALS: [&str; 10] =
+    ["none", "cannot_afford", "placement", "no_marketplace", "not_placed", "no_trade", "tax_kept", "rations_kept", "no_change", "other"];
+
+/// A refusal's code from an action's error text (the texts of actions.rs, as why.rs reads them).
+pub fn refusal(err: &str) -> Refusal {
+    if err.starts_with("cannot afford") {
+        Refusal::CannotAfford
+    } else if err.starts_with("the game refuses") {
+        Refusal::Placement
+    } else if err.starts_with("you have no marketplace") {
+        Refusal::NoMarketplace
+    } else if err.starts_with("the game kept tax") {
+        Refusal::TaxKept
+    } else if err.starts_with("the game kept rations") {
+        Refusal::RationsKept
+    } else {
+        Refusal::Other
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Header {
+    pub hash: u32,
+    pub n_obs: u32,
+    pub n_act: u32,
+    pub every: u32,
+    pub teacher: bool,
+    pub seed: u64,
+    pub home: u32,
+    pub greedy: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Record {
+    pub tick: u32,
+    pub gold: i32,
+    pub people: i32,
+    pub action: u32,
+    pub logp: f32,
+    /// 0 policy, 1 teacher, 2 teacher nothing
+    pub source: u8,
+    pub accepted: bool,
+    pub code: u16,
+    pub x: i16,
+    pub y: i16,
+    pub dropped: u8,
+    pub flags: u8,
+    pub obs: Vec<f32>,
+    pub mask: Vec<bool>,
+}
+
+pub fn mask_bytes(n_act: usize) -> usize {
+    n_act.div_ceil(8)
+}
+
+pub fn record_size(n_obs: usize, n_act: usize) -> usize {
+    (32 + 4 * n_obs + mask_bytes(n_act)).div_ceil(4) * 4
+}
+
+impl Header {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut b = Vec::with_capacity(RECORD_HEADER);
+        b.extend_from_slice(RECORD_MAGIC);
+        for v in [1, RECORD_HEADER as u32, record_size(self.n_obs as usize, self.n_act as usize) as u32, self.hash, self.n_obs, self.n_act] {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        b.extend_from_slice(&(mask_bytes(self.n_act as usize) as u32).to_le_bytes());
+        b.extend_from_slice(&self.every.to_le_bytes());
+        b.extend_from_slice(&(self.teacher as u32).to_le_bytes());
+        b.extend_from_slice(&self.seed.to_le_bytes());
+        b.extend_from_slice(&self.home.to_le_bytes());
+        b.extend_from_slice(&(self.greedy as u32).to_le_bytes());
+        b.resize(RECORD_HEADER, 0);
+        b
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))] // (the agent writes records; Python and the tests read them)
+    pub fn decode(b: &[u8]) -> Result<Header, String> {
+        if b.len() < RECORD_HEADER || &b[..4] != RECORD_MAGIC || u32_at(b, 4) != 1 || u32_at(b, 8) as usize != RECORD_HEADER {
+            return Err("not a version 1 record file".into());
+        }
+        let h = Header {
+            hash: u32_at(b, 16),
+            n_obs: u32_at(b, 20),
+            n_act: u32_at(b, 24),
+            every: u32_at(b, 32),
+            teacher: u32_at(b, 36) != 0,
+            seed: u32_at(b, 40) as u64 | (u32_at(b, 44) as u64) << 32,
+            home: u32_at(b, 48),
+            greedy: u32_at(b, 52) != 0,
+        };
+        if u32_at(b, 12) as usize != record_size(h.n_obs as usize, h.n_act as usize) {
+            return Err("the record size does not match n_obs and n_act".into());
+        }
+        Ok(h)
+    }
+}
+
+impl Record {
+    pub fn encode(&self, out: &mut Vec<u8>) {
+        let start = out.len();
+        out.extend_from_slice(&self.tick.to_le_bytes());
+        out.extend_from_slice(&self.gold.to_le_bytes());
+        out.extend_from_slice(&self.people.to_le_bytes());
+        out.extend_from_slice(&self.action.to_le_bytes());
+        out.extend_from_slice(&self.logp.to_le_bytes());
+        out.extend_from_slice(&[self.source, self.accepted as u8]);
+        out.extend_from_slice(&self.code.to_le_bytes());
+        out.extend_from_slice(&self.x.to_le_bytes());
+        out.extend_from_slice(&self.y.to_le_bytes());
+        out.extend_from_slice(&[self.dropped, self.flags, 0, 0]);
+        for v in &self.obs {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        let mut m = vec![0u8; mask_bytes(self.mask.len())];
+        for (i, &ok) in self.mask.iter().enumerate() {
+            if ok {
+                m[i / 8] |= 1 << (i % 8);
+            }
+        }
+        out.extend_from_slice(&m);
+        out.resize(start + record_size(self.obs.len(), self.mask.len()), 0);
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn decode(b: &[u8], n_obs: usize, n_act: usize) -> Record {
+        let i16_at = |at: usize| i16::from_le_bytes([b[at], b[at + 1]]);
+        let obs = (0..n_obs).map(|i| f32::from_le_bytes(b[32 + 4 * i..36 + 4 * i].try_into().unwrap())).collect();
+        let m0 = 32 + 4 * n_obs;
+        Record {
+            tick: u32_at(b, 0),
+            gold: u32_at(b, 4) as i32,
+            people: u32_at(b, 8) as i32,
+            action: u32_at(b, 12),
+            logp: f32::from_bits(u32_at(b, 16)),
+            source: b[20],
+            accepted: b[21] != 0,
+            code: u16::from_le_bytes([b[22], b[23]]),
+            x: i16_at(24),
+            y: i16_at(26),
+            dropped: b[28],
+            flags: b[29],
+            obs,
+            mask: (0..n_act).map(|i| b[m0 + i / 8] >> (i % 8) & 1 == 1).collect(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn space() -> Space {
+        Space {
+            types: vec![(54, 1), (80, 19)],
+            goods: vec![("wood".into(), 2), ("bread".into(), 10)],
+            sleep: vec![1, 19],
+        }
+    }
+
+    fn town(s: &Space) -> Town {
+        Town {
+            gold: 100,
+            goods: s.goods.iter().map(|g| g.1).collect(),
+            granary_room: 250,
+            pile_room: vec![1000; s.goods.len()],
+            tax: 3,
+            rations: 2,
+            stock: vec![12, 0],
+            buy5: vec![20, 60],
+            sell5: vec![10, 30],
+            afford: vec![true, false],
+            built: vec![0, 0],
+            asleep: vec![false; s.types.len()],
+            sleep_have: vec![true, false],
+            sleep_on: vec![false, false],
+            anchors: [true, true, false, true, true, true, false, false],
+            market: true,
+            ..Default::default()
+        }
+    }
+
+    fn index(acts: &[Act], a: Act) -> usize {
+        acts.iter().position(|&b| b == a).unwrap()
+    }
+
+    #[test]
+    fn the_action_list_has_every_combination_once_and_nothing_first() {
+        let s = space();
+        let a = actions(&s);
+        assert_eq!(a.len(), 1 + 2 * 8 + 12 + 5 + 2 * 2 * 3 + 2 * 2);
+        assert_eq!(a[0], Act::Nothing);
+        assert_eq!(text(&s, a[1]), "build 54 near keep");
+        assert_eq!(text(&s, a[16]), "build 80 near same");
+        assert_eq!(text(&s, Act::Market { sell: true, g: 1, n: 20 }), "market sell bread 20");
+        assert_eq!(text(&s, Act::Sleep { k: 1, on: false }), "sleep 19 off");
+        let texts: Vec<String> = a.iter().map(|&x| text(&s, x)).collect();
+        let mut uniq = texts.clone();
+        uniq.sort();
+        uniq.dedup();
+        assert_eq!(uniq.len(), texts.len());
+    }
+
+    #[test]
+    fn the_mask_allows_only_what_the_town_can_do() {
+        let s = space();
+        let acts = actions(&s);
+        let t = town(&s);
+        let m = mask(&acts, &t);
+        let ok = |a: Act| m[index(&acts, a)];
+        assert!(ok(Act::Nothing));
+        // Affordable type: its existing anchors only; "same" needs one of its kind.
+        assert!(ok(Act::Build { t: 0, anchor: A_KEEP }));
+        assert!(!ok(Act::Build { t: 0, anchor: A_GRANARY }));
+        assert!(!ok(Act::Build { t: 0, anchor: A_LAST }));
+        assert!(!ok(Act::Build { t: 0, anchor: A_SAME }));
+        // Not affordable: no anchor.
+        assert!((0..8).all(|anchor| !ok(Act::Build { t: 1, anchor })));
+        // Tax and rations: every level but the one in force.
+        assert!(!ok(Act::Tax(3)) && ok(Act::Tax(0)) && ok(Act::Tax(11)));
+        assert!(!ok(Act::Rations(2)) && ok(Act::Rations(4)));
+        // Buying: gold for N batches at the batch price (100 gold, wood 20, bread 60).
+        assert!(ok(Act::Market { sell: false, g: 0, n: 5 }));
+        assert!(!ok(Act::Market { sell: false, g: 0, n: 20 }));
+        assert!(ok(Act::Market { sell: false, g: 1, n: 1 }));
+        assert!(!ok(Act::Market { sell: false, g: 1, n: 5 }));
+        // Selling: 12 wood is one batch (or more than 5) but not five; no bread, nothing.
+        assert!(ok(Act::Market { sell: true, g: 0, n: 1 }));
+        assert!(!ok(Act::Market { sell: true, g: 0, n: 5 }));
+        assert!(!ok(Act::Market { sell: true, g: 1, n: 1 }));
+        // Sleep: kind 1 stands and is awake (on allowed, off not); kind 19 does not stand.
+        assert!(ok(Act::Sleep { k: 0, on: true }) && !ok(Act::Sleep { k: 0, on: false }));
+        assert!(!ok(Act::Sleep { k: 1, on: true }) && !ok(Act::Sleep { k: 1, on: false }));
+    }
+
+    #[test]
+    fn food_is_bought_only_with_granary_room_and_weapons_with_armoury_room() {
+        let s = Space { goods: vec![("wood".into(), 2), ("bread".into(), 10), ("bows".into(), 17)], ..space() };
+        let acts = actions(&s);
+        let mut t = town(&s);
+        (t.gold, t.buy5, t.stock, t.sell5) = (1000, vec![10, 10, 10], vec![0, 0, 0], vec![5, 5, 5]);
+        let buy = |m: &[bool], g| m[index(&acts, Act::Market { sell: false, g, n: 1 })];
+        (t.granary_room, t.armory_room) = (4, 0);
+        let m = mask(&acts, &t);
+        assert!(buy(&m, 0) && !buy(&m, 1) && !buy(&m, 2));
+        (t.granary_room, t.armory_room) = (5, 50);
+        let m = mask(&acts, &t);
+        assert!(buy(&m, 0) && buy(&m, 1) && buy(&m, 2));
+        t.pile_room = vec![4, 0, 0];
+        let m = mask(&acts, &t);
+        assert!(!buy(&m, 0) && buy(&m, 1) && buy(&m, 2));
+        assert_eq!(store_of(14), Store::Stockpile); // ale
+    }
+
+    #[test]
+    fn no_marketplace_no_market_and_a_building_of_the_kind_opens_same() {
+        let s = space();
+        let acts = actions(&s);
+        let mut t = town(&s);
+        t.market = false;
+        t.built = vec![2, 0];
+        t.sleep_on = vec![true, false];
+        let m = mask(&acts, &t);
+        assert!(acts.iter().zip(&m).all(|(a, &ok)| !matches!(a, Act::Market { .. }) || !ok));
+        assert!(m[index(&acts, Act::Build { t: 0, anchor: A_SAME })]);
+        t.one_only = vec![true, false];
+        let m = mask(&acts, &t);
+        assert!((0..8).all(|anchor| !m[index(&acts, Act::Build { t: 0, anchor })]));
+        assert!(m[index(&acts, Act::Sleep { k: 0, on: false })] && !m[index(&acts, Act::Sleep { k: 0, on: true })]);
+    }
+
+    #[test]
+    fn the_observation_matches_its_names() {
+        let s = space();
+        let mut t = town(&s);
+        (t.tick, t.people, t.housing, t.popularity, t.food_months) = (12000, 30, 40, 50, 9999);
+        t.lines = [-8, 7, 0, 0, 0, 24];
+        let o = observe(&s, &t);
+        let n = obs_names(&s);
+        assert_eq!(o.len(), n.len());
+        let at = |name: &str| o[n.iter().position(|x| x == name).unwrap()];
+        assert_eq!(at("tick"), 0.5);
+        assert_eq!(at("people"), 0.1);
+        assert_eq!(at("beds"), 0.2);
+        assert_eq!(at("popularity"), 0.5);
+        assert_eq!(at("pop_food"), -8.0 / 24.0);
+        assert_eq!(at("food_months"), 1.0);
+        assert!((at("gold") - (101f64.ln() / 20001f64.ln()) as f32).abs() < 1e-6);
+        assert_eq!(at("has_market"), 1.0);
+        assert_eq!(at("has_granary"), 0.0);
+        assert_eq!(at("buy:bread"), 0.06);
+    }
+
+    /// A 2-input, 2-2 hidden, 3-action network worked out by hand.
+    fn tiny() -> Vec<u8> {
+        let mut b = Vec::new();
+        b.extend_from_slice(b"SHCW");
+        for v in [1u32, 0, 2, 2, 2, 3] {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        // W1 = [[1, 0], [0, -1]], b1 = [0, 0.5]; W2 = [[1, 1], [0.5, 0]], b2 = [0, 0];
+        // W3 = [[1, 0], [0, 1], [-1, -1]], b3 = [0, 0, 1]
+        let p: [f32; 6 + 6 + 9] = [1., 0., 0., -1., 0., 0.5, 1., 1., 0.5, 0., 0., 0., 1., 0., 0., 1., -1., -1., 0., 0., 1.];
+        for v in p {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        b
+    }
+
+    #[test]
+    fn the_forward_pass_is_the_hand_computed_one() {
+        let net = Net::parse(&tiny(), 2, 3, 1234).unwrap();
+        let out = net.forward(&[0.5, 1.0]);
+        // h1 = tanh([0.5, -1 + 0.5]) = [tanh 0.5, tanh -0.5] = [a, -a]
+        let a = 0.5f32.tanh();
+        // h2 = tanh([a - a, 0.5 a]) = [0, tanh(a / 2)]
+        let c = (0.5 * a).tanh();
+        let want = [0.0, c, 1.0 - c];
+        for (o, w) in out.iter().zip(want) {
+            assert!((o - w).abs() < 1e-6, "{out:?} vs {want:?}");
+        }
+    }
+
+    #[test]
+    fn weights_of_the_wrong_shape_or_spec_are_refused() {
+        assert!(Net::parse(&tiny(), 3, 3, 0).is_err());
+        assert!(Net::parse(&tiny()[..tiny().len() - 4], 2, 3, 0).is_err());
+        let mut b = tiny();
+        b[8..12].copy_from_slice(&7u32.to_le_bytes());
+        assert!(Net::parse(&b, 2, 3, 8).is_err());
+        assert!(Net::parse(&b, 2, 3, 7).is_ok());
+    }
+
+    #[test]
+    fn sampling_follows_the_masked_softmax_and_repeats_with_the_seed() {
+        let logits = [0.0f32, 1.0, 2.0, 100.0];
+        let mask = [true, true, true, false];
+        // Greedy: the best allowed one (not the masked 100).
+        assert_eq!(choose(&logits, &mask, None), Some(2));
+        // The probabilities: e^0, e^1, e^2 over their sum.
+        let z = 1.0 + 1f64.exp() + 2f64.exp();
+        assert!((logp(&logits, &mask, 1) - (1.0 - z.ln())).abs() < 1e-12);
+        assert_eq!(logp(&logits, &mask, 3), f64::NEG_INFINITY);
+        // u below the first share picks 0, past the first two picks 2.
+        assert_eq!(choose(&logits, &mask, Some(0.5 / z)), Some(0));
+        assert_eq!(choose(&logits, &mask, Some((1.0 + 1f64.exp() + 0.1) / z)), Some(2));
+        // The same seed draws the same actions; a masked action is never drawn.
+        let run = |seed| {
+            let mut r = Rng(seed);
+            (0..2000).map(|_| choose(&logits, &mask, Some(r.next_f64())).unwrap()).collect::<Vec<_>>()
+        };
+        let (a, b, c) = (run(7), run(7), run(8));
+        assert_eq!(a, b);
+        assert_ne!(a, c);
+        assert!(!a.contains(&3));
+        // Shares near the softmax's.
+        let share2 = a.iter().filter(|&&i| i == 2).count() as f64 / 2000.0;
+        assert!((share2 - 2f64.exp() / z).abs() < 0.04, "{share2}");
+        assert_eq!(choose(&logits, &[false; 4], Some(0.3)), None);
+    }
+
+    #[test]
+    fn the_random_numbers_are_splitmix64() {
+        // SplitMix64 from 0: its published first output.
+        assert_eq!(Rng(0).next_u64(), 0xE220_A839_7B1D_CDAF);
+        let mut r = Rng(42);
+        assert!((0..1000).map(|_| r.next_f64()).all(|u| (0.0..1.0).contains(&u)));
+    }
+
+    /// The same bytes as the Python test's golden record (trainer/tests/test_policy_io.py).
+    pub(crate) fn golden() -> (Header, Record) {
+        let h = Header { hash: 0xDEADBEEF, n_obs: 3, n_act: 10, every: 100, teacher: true, seed: 0x1_0000_0002, home: 100, greedy: false };
+        let r = Record {
+            tick: 300,
+            gold: -5,
+            people: 42,
+            action: 9,
+            logp: -1.5,
+            source: 1,
+            accepted: false,
+            code: 4,
+            x: 210,
+            y: -1,
+            dropped: 2,
+            flags: 6,
+            obs: vec![0.25, -1.0, 3.5],
+            mask: vec![true, false, false, true, false, false, false, false, false, true],
+        };
+        (h, r)
+    }
+
+    #[test]
+    fn records_encode_and_decode() {
+        let (h, r) = golden();
+        let mut b = h.encode();
+        assert_eq!(b.len(), RECORD_HEADER);
+        r.encode(&mut b);
+        let size = record_size(3, 10);
+        assert_eq!(size, 48); // 32 + 12 + 2, padded to 4
+        assert_eq!(b.len(), RECORD_HEADER + size);
+        assert_eq!(Header::decode(&b).unwrap(), h);
+        assert_eq!(Record::decode(&b[RECORD_HEADER..], 3, 10), r);
+        // Fixed bytes: the layout of the module notes (the Python test checks the same hex).
+        let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
+        assert_eq!(
+            hex,
+            "53484352010000004000000030000000efbeadde030000000a00000002000000640000000100000002000000010000006400000000000000\
+             0000000000000000\
+             2c010000fbffffff2a00000009000000\
+             0000c0bf01000400d200ffff02060000\
+             0000803e000080bf00006040\
+             09020000"
+        );
+    }
+
+    #[test]
+    fn refusal_codes_come_from_the_error_texts() {
+        assert_eq!(refusal("cannot afford building type 54 (goods must be in your stores)"), Refusal::CannotAfford);
+        assert_eq!(refusal("the game refuses 54 at 1,2: x (reason 3)"), Refusal::Placement);
+        assert_eq!(refusal("you have no marketplace (build type 77)"), Refusal::NoMarketplace);
+        assert_eq!(refusal("the game kept rations at 2"), Refusal::RationsKept);
+        assert_eq!(refusal("something else"), Refusal::Other);
+    }
+
+    #[test]
+    fn the_spec_hash_changes_with_the_lists() {
+        let n = vec!["a".to_string(), "b".to_string()];
+        let a = vec!["nothing".to_string()];
+        assert_eq!(spec_hash(&n, &a), spec_hash(&n, &a));
+        assert_ne!(spec_hash(&n, &a), spec_hash(&a, &n));
+        assert_ne!(spec_hash(&n, &a), spec_hash(&n, &["nothing ".to_string()]));
+    }
+}

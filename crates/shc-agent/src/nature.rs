@@ -68,7 +68,7 @@ pub fn tree_counts() -> (i64, i64, i64) {
     (s, c, f)
 }
 
-fn standing() -> Vec<(i64, i64)> {
+pub(crate) fn standing() -> Vec<(i64, i64)> {
     let mut v = Vec::new();
     land::objects(|_, rec| {
         if r16(rec + OBJ_STAGE) == STANDING {

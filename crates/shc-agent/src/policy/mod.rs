@@ -1,0 +1,1277 @@
+//! Policy mode: a small network drives the game from inside the agent, and teacher mode records
+//! what a plan does in the same terms.
+//!
+//! Every K ticks (`policy every K`, default 100) from tick K until `policy until T` (default
+//! 24000) the agent reads the town (`core::Town`: numbers a player reads off the screen), makes
+//! the observation and the mask, runs the network (`core::Net`) and picks one action of the fixed
+//! list (`core::actions`) by the masked softmax with its own seeded generator, or the most likely
+//! one (`policy greedy on`). Nothing goes to Python during a game; each decision is one record of
+//! the game's record file (`policy record PATH`; layout in `core`).
+//!
+//! A build is an anchor and a type: it goes on the nearest tile the game allows to the anchor,
+//! searched in rings out to `NEAR` tiles, and only on tiles within `policy home R` (default 100)
+//! tiles of the player's first stockpile on both axes ("home"). An anchor outside home is first
+//! moved to the nearest tile of home. The mask allows a build when its cost is in the stores and
+//! its anchor exists; the tile is looked for only for the action drawn. When none is found that
+//! action is taken out of the mask and the draw is made again from the rest, in the same
+//! decision; the record keeps the mask as it was in the end (the dropped builds cleared) and the
+//! log-probability under it. (Searching every type and anchor at every decision costs too much:
+//! a search that finds nothing asks the game about up to 81 x 81 tiles.)
+//!
+//! Teacher mode (`policy watch PATH`): no network. Each action the plan carries out that has one
+//! in the list is written as a record (the same observation and mask code, read just before the
+//! action ran), mapped to its index: a build to its type and the anchor whose tile (resolved the
+//! same way) is nearest to where it went; market amounts to the nearest of 1, 5, 20 batches. A
+//! decision tick from which the plan did nothing until the next is written as "nothing". Watching
+//! only reads (and asks the game's placement check, as the build menu does): the game is the same.
+//!
+//! Whether the game took an action is known a few ticks later (a building stands, a trade moved
+//! goods, a kind sleeps): a record is written once that is known, and all are written and the
+//! file closed when the game reaches `until`, before that tick's planned snapshot.
+//!
+//! A new game (`schedule::disarm`, also a load) starts the policy afresh: the generator from the
+//! seed, no last building, no records.
+
+pub mod core;
+
+use std::collections::{BTreeMap, VecDeque};
+use std::io::Write;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::time::Instant;
+
+use shc_core::addresses::Layout;
+use shc_core::json::{array, string, Obj};
+
+use self::core::{Act, Header, Net, Record, Refusal, Rng, Space, Town, ANCHORS};
+use crate::actions::{Action, Outcome};
+use crate::mem::Ty;
+use crate::schedule::What;
+use crate::server::{placement, Placement};
+
+/// How far from its anchor a build looks for a tile (as the plan's `near`, at most 40).
+pub const NEAR: i32 = 40;
+/// Ticks after an action before whether the game took it is looked at.
+const CHECK_AFTER: i64 = 5;
+
+/// A stockpile pile's record: what is on it, how much it can take of that, and which good (found
+/// 2026-12-09 on the 8 piles of an econ4 plan's town at its end: hops 4 + 16, pitch 3 x 16, wheat
+/// 25 of 32, ale 10, iron 15 of 48 matched the stores exactly). 0 on it: an empty pile.
+const PILE_AMOUNT: u32 = 0x198;
+const PILE_ROOM: u32 = 0x19C;
+const PILE_GOOD: u32 = 0x1A0;
+
+const KEEP: i64 = 41;
+const PILE: i64 = 10;
+const GRANARY: i64 = 19;
+
+/// On or watching: the tick hook and the plan's actions call in.
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+static STATE: Mutex<Option<State>> = Mutex::new(None);
+
+struct Spec {
+    space: Space,
+    acts: Vec<Act>,
+    texts: Vec<String>,
+    names: Vec<String>,
+    hash: u32,
+}
+
+struct State {
+    spec: Option<Spec>,
+    net: Option<Net>,
+    every: u32,
+    until: u32,
+    seed: u64,
+    greedy: bool,
+    home: i32,
+    on: bool,
+    record: Option<String>,
+    watch: Option<String>,
+    /// Skip tiles with no ground of the kind a type needs near them (`Grounds`); off only to
+    /// check that it changes nothing.
+    prefilter: bool,
+    game: Game,
+    stats: Stats,
+}
+
+#[derive(Default)]
+struct Game {
+    rng: Option<Rng>,
+    file: Option<std::io::BufWriter<std::fs::File>>,
+    opened: bool,
+    /// The player's first stockpile (home), found at the first look of the game.
+    home: Option<(i32, i32)>,
+    /// The nearest stone and iron tiles to home (the map's, once a game).
+    ores: Option<[Option<(i32, i32)>; 2]>,
+    /// Where special ground is (`Grounds`), once a game.
+    grounds: Option<Grounds>,
+    last: Option<(i32, i32)>,
+    out: VecDeque<(Record, Option<Check>)>,
+    /// Teacher: the "nothing" record of the last decision tick, written if the plan does nothing
+    /// before the next.
+    noop: Option<Record>,
+    acted: bool,
+    finished: bool,
+    seen: i64,
+}
+
+#[derive(Clone, Copy)]
+enum Check {
+    Build { kind: i64, x: i32, y: i32, due: i64 },
+    Market { good: u32, sell: bool, before: i64, due: i64 },
+    Sleep { kind: u32, on: bool, due: i64 },
+}
+
+impl Check {
+    fn due(&self) -> i64 {
+        match *self {
+            Check::Build { due, .. } | Check::Market { due, .. } | Check::Sleep { due, .. } => due,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Stats {
+    decisions: u64,
+    decide_ns: u64,
+    max_decide_ns: u64,
+    placements: u64,
+    searches: u64,
+    search_ns: u64,
+    /// Searches that found no tile, by build type.
+    failed: BTreeMap<i32, u64>,
+    skipped: u64,
+    dropped: u64,
+    /// Chosen actions by kind of action, and refusals by kind and code.
+    chosen: BTreeMap<&'static str, u64>,
+    refused: BTreeMap<String, u64>,
+    // teacher
+    executed: u64,
+    mapped: BTreeMap<&'static str, u64>,
+    unmapped: BTreeMap<String, u64>,
+    outside_mask: u64,
+    exact: u64,
+    off_by: u64,
+    outside_home: u64,
+    noops: u64,
+    records: u64,
+    error: Option<String>,
+}
+
+impl State {
+    fn new() -> State {
+        State {
+            spec: None,
+            net: None,
+            every: 100,
+            until: 24_000,
+            seed: 0,
+            greedy: false,
+            home: 100,
+            on: false,
+            record: None,
+            watch: None,
+            prefilter: true,
+            game: Game::default(),
+            stats: Stats::default(),
+        }
+    }
+}
+
+fn with<T>(f: impl FnOnce(&mut State) -> T) -> T {
+    let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    f(g.get_or_insert_with(State::new))
+}
+
+fn kind_name(a: Act) -> &'static str {
+    match a {
+        Act::Nothing => "nothing",
+        Act::Build { .. } => "build",
+        Act::Tax(_) => "tax",
+        Act::Rations(_) => "rations",
+        Act::Market { .. } => "market",
+        Act::Sleep { .. } => "sleep",
+    }
+}
+
+/// A new game: forget the last one (its records are written and closed).
+pub fn new_game() {
+    with(|s| {
+        finish(s);
+        s.game = Game::default();
+        s.stats = Stats { error: s.stats.error.take(), ..Stats::default() };
+    });
+}
+
+fn w16(a: u32) -> i64 {
+    unsafe { (a as *const i16).read_unaligned() as i64 }
+}
+
+/// The player's buildings: (kind, x, y), in record order.
+fn own(l: &Layout, player: u32) -> Vec<(i64, i32, i32)> {
+    let last = Ty::I32.read(l.buildings).unwrap_or(0).clamp(0, 10_000) as u32;
+    (1..=last)
+        .map(|id| l.buildings + id * l.building_stride)
+        .filter(|&r| w16(r + l.building.owner) == player as i64)
+        .map(|r| (w16(r + l.building.kind), w16(r + l.building.x) as i32, w16(r + l.building.y) as i32))
+        .collect()
+}
+
+/// Room in the stockpile for each good (by the game's good id; 32 ids): the room left on the
+/// piles that hold it, plus a lot for every good when a pile is empty.
+fn pile_room(l: &Layout, player: u32) -> [i64; 32] {
+    let last = Ty::I32.read(l.buildings).unwrap_or(0).clamp(0, 10_000) as u32;
+    let (mut room, mut empty) = ([0i64; 32], false);
+    for id in 1..=last {
+        let r = l.buildings + id * l.building_stride;
+        if w16(r + l.building.owner) != player as i64 || w16(r + l.building.kind) != PILE {
+            continue;
+        }
+        let (n, cap, good) = (w16(r + PILE_AMOUNT), w16(r + PILE_ROOM), w16(r + PILE_GOOD));
+        if n <= 0 {
+            empty = true;
+        } else if (0..32).contains(&good) {
+            room[good as usize] += (cap - n).max(0);
+        }
+    }
+    if empty {
+        room.iter_mut().for_each(|v| *v += 1_000_000);
+    }
+    room
+}
+
+fn d2(a: (i32, i32), b: (i32, i32)) -> i64 {
+    let (dx, dy) = ((a.0 - b.0) as i64, (a.1 - b.1) as i64);
+    dx * dx + dy * dy
+}
+
+fn nearest(to: (i32, i32), it: impl Iterator<Item = (i32, i32)>) -> Option<(i32, i32)> {
+    it.fold(None, |best: Option<(i32, i32)>, p| match best {
+        Some(b) if d2(b, to) <= d2(p, to) => best,
+        _ => Some(p),
+    })
+}
+
+/// The anchors' tiles (all but `same`, which depends on the type).
+type Anchors = [Option<(i32, i32)>; 8];
+
+/// Read the town: the numbers for the mask and the observation, and where the anchors are.
+/// Game thread. The same code for policy and teacher.
+fn read_town(l: &Layout, player: u32, spec: &Spec, game: &mut Game) -> (Town, Anchors, Vec<(i64, i32, i32)>) {
+    let sp = &spec.space;
+    let b = own(l, player);
+    let first = |k: i64| b.iter().find(|r| r.0 == k).map(|r| (r.1, r.2));
+    let pile = first(PILE);
+    let keep = first(KEEP);
+    if game.home.is_none() {
+        game.home = pile.or(keep);
+    }
+    let home = game.home.unwrap_or((200, 200));
+    let mut anchors: Anchors = [None; 8];
+    anchors[core::A_KEEP] = keep;
+    anchors[core::A_PILE] = pile;
+    anchors[core::A_GRANARY] = first(GRANARY);
+    anchors[core::A_TREES] = nearest(home, crate::nature::standing().into_iter().map(|(x, y)| (x as i32, y as i32)));
+    let ores = *game.ores.get_or_insert_with(|| {
+        let (mut stone, mut iron) = (Vec::new(), Vec::new());
+        for y in 0..crate::land::SIZE {
+            for x in 0..crate::land::SIZE {
+                if crate::land::on_map(x, y) {
+                    let f = crate::land::flags(x, y) as u32;
+                    if f & crate::land::F_STONE != 0 {
+                        stone.push((x, y));
+                    }
+                    if f & crate::land::F_IRON != 0 {
+                        iron.push((x, y));
+                    }
+                }
+            }
+        }
+        [nearest(home, stone.into_iter()), nearest(home, iron.into_iter())]
+    });
+    anchors[core::A_STONE] = ores[0];
+    anchors[core::A_IRON] = ores[1];
+    anchors[core::A_LAST] = game.last;
+
+    let mut kinds: BTreeMap<i64, i64> = BTreeMap::new();
+    for r in &b {
+        *kinds.entry(r.0).or_insert(0) += 1;
+    }
+    let flag = |kind: i64| {
+        (0..l.sleep_kinds as i64).contains(&kind)
+            && l.addr(player, l.sleep_flags + kind as u32).and_then(|a| Ty::U8.read(a)) == Some(1)
+    };
+    let afford = |ty: i32| unsafe {
+        let f: unsafe extern "thiscall" fn(u32, i32, i32, i32) -> i32 = std::mem::transmute(l.fn_can_afford as usize);
+        f(l.costs, ty, player as i32, 0) != 0
+    };
+    let field = |off: u32| l.addr(player, off).and_then(|a| Ty::I32.read(a)).unwrap_or(0);
+    let look = |w: What| crate::schedule::look(l, player, w).unwrap_or(0);
+    let report = crate::server::popularity_json(l, player).unwrap_or_default();
+    let line = |n: &str| crate::schedule::report_value_pub(&report, n).unwrap_or(0);
+    let price = |id: u32, off: u32| Ty::I32.read(l.prices + id * 8 + off).unwrap_or(0);
+    let t = Town {
+        tick: Ty::I32.read(l.tick).unwrap_or(0),
+        gold: crate::server::stock(l, player, l.good_gold).0,
+        people: look(What::People),
+        housing: look(What::Housing),
+        idle: look(What::Idle),
+        popularity: look(What::Popularity),
+        lines: [line("food"), line("tax"), line("crowding"), line("fear"), line("religion"), line("ale")],
+        tax: field(l.tax),
+        rations: field(l.rations),
+        work_speed: line("work_speed"),
+        food_months: crate::econ::look(l, player, "food_months").unwrap_or(9999),
+        jobs: look(What::Jobs),
+        jobs_open: look(What::JobsOpen),
+        stock: sp.goods.iter().map(|g| crate::server::stock(l, player, g.1).1).collect(),
+        buy5: sp.goods.iter().map(|g| price(g.1, 0)).collect(),
+        sell5: sp.goods.iter().map(|g| price(g.1, 4)).collect(),
+        afford: sp.types.iter().map(|t| afford(t.0)).collect(),
+        built: sp.types.iter().map(|t| kinds.get(&t.1).copied().unwrap_or(0)).collect(),
+        asleep: sp.types.iter().map(|t| flag(t.1)).collect(),
+        sleep_have: sp.sleep.iter().map(|&k| kinds.get(&(k as i64)).is_some_and(|&n| n > 0)).collect(),
+        sleep_on: sp.sleep.iter().map(|&k| flag(k as i64)).collect(),
+        anchors: std::array::from_fn(|i| anchors[i].is_some()),
+        market: kinds.get(&(l.market_kind as i64)).is_some_and(|&n| n > 0),
+        granary: anchors[core::A_GRANARY].is_some(),
+        granary_room: look(What::GranaryRoom),
+        pile_room: {
+            let room = pile_room(l, player);
+            sp.goods.iter().map(|g| room.get(g.1 as usize).copied().unwrap_or(0)).collect()
+        },
+        one_only: {
+            let market = kinds.get(&(l.market_kind as i64)).is_some_and(|&n| n > 0);
+            sp.types.iter().map(|t| t.1 == l.market_kind as i64 && market).collect()
+        },
+        armory_room: look(What::ArmoryRoom),
+        goods: sp.goods.iter().map(|g| g.1).collect(),
+    };
+    (t, anchors, b)
+}
+
+/// Where a build of type index `t` with `anchor` starts looking.
+fn anchor_at(sp: &Space, anchors: &Anchors, b: &[(i64, i32, i32)], home: (i32, i32), t: usize, anchor: usize) -> Option<(i32, i32)> {
+    if anchor == core::A_SAME {
+        let kind = sp.types[t].1;
+        nearest(home, b.iter().filter(|r| r.0 == kind).map(|r| (r.1, r.2)))
+    } else {
+        anchors[anchor]
+    }
+}
+
+/// Tiles of special ground, for the types that need it: a quarry's footprint holds stone
+/// (`land::F_STONE`), an iron mine's iron (`F_IRON`), a farm's (wheat, hops, apples, dairy) oasis
+/// or grass (ground 16 or 128). Whichever way a footprint lies from its tile, it is within the
+/// building's size of it, so a tile with none of that ground within its size on either axis is
+/// refused by the game: it is not asked. Summed-area tables over the map, made once a game.
+pub struct Grounds {
+    sat: [Vec<i32>; 3],
+}
+
+const SAT_N: usize = crate::land::SIZE as usize + 1;
+
+/// Types placed only touching one of their own kind: (type, kind, whether the first may go
+/// anywhere). A stockpile always touches one (the start's); a granary once there is one.
+const BESIDE: [(i32, i64, bool); 2] = [(52, PILE, false), (80, GRANARY, true)];
+
+fn need(ty: i32) -> Option<usize> {
+    match ty {
+        56 => Some(0),
+        90 => Some(1),
+        70..=73 => Some(2),
+        _ => None,
+    }
+}
+
+impl Grounds {
+    fn read() -> Grounds {
+        let mut sat = [vec![0i32; SAT_N * SAT_N], vec![0i32; SAT_N * SAT_N], vec![0i32; SAT_N * SAT_N]];
+        for y in 0..crate::land::SIZE {
+            for x in 0..crate::land::SIZE {
+                let mut is = [false; 3];
+                if crate::land::on_map(x, y) {
+                    let f = crate::land::flags(x, y) as u32;
+                    let g = crate::land::ground(x, y);
+                    is = [f & crate::land::F_STONE != 0, f & crate::land::F_IRON != 0, g == 16 || g == 128];
+                }
+                let (i, up, left, diag) = ((y as usize + 1) * SAT_N + x as usize + 1, y as usize * SAT_N + x as usize + 1, (y as usize + 1) * SAT_N + x as usize, y as usize * SAT_N + x as usize);
+                for k in 0..3 {
+                    sat[k][i] = is[k] as i32 + sat[k][up] + sat[k][left] - sat[k][diag];
+                }
+            }
+        }
+        Grounds { sat }
+    }
+
+    /// Any tile of ground `k` in [x0, x1] x [y0, y1] (clipped to the map).
+    fn any(&self, k: usize, x0: i32, y0: i32, x1: i32, y1: i32) -> bool {
+        let m = crate::land::SIZE - 1;
+        let (x0, y0, x1, y1) = (x0.clamp(0, m) as usize, y0.clamp(0, m) as usize, x1.clamp(0, m) as usize, y1.clamp(0, m) as usize);
+        if x0 > x1 || y0 > y1 {
+            return false;
+        }
+        let s = &self.sat[k];
+        s[(y1 + 1) * SAT_N + x1 + 1] - s[y0 * SAT_N + x1 + 1] - s[(y1 + 1) * SAT_N + x0] + s[y0 * SAT_N + x0] > 0
+    }
+}
+
+/// The nearest tile to `from` (moved into home first) where the game allows `ty` now, within
+/// `NEAR` tiles and inside home; rings outwards, each in a fixed order. Game thread.
+///
+/// With the prefilter (`grounds` given), tiles the game would refuse anyway are not asked about:
+/// a tile with a building on it (a footprint holds its own tile, whichever way it lies), a tile
+/// with none of the special ground its type needs within its size (`Grounds`), and for a type
+/// that must touch its own kind (`BESIDE`) a tile with none of those within twice its size and
+/// one. `policy prefilter off` asks about every tile (the same answers, slower).
+#[allow(clippy::too_many_arguments)]
+fn resolve(l: &Layout, player: u32, ty: i32, from: (i32, i32), home: (i32, i32), r_home: i32, grounds: Option<&Grounds>, b: &[(i64, i32, i32)], stats: &mut Stats) -> Option<(i32, i32)> {
+    let t0 = Instant::now();
+    let r = search(l, player, ty, from, home, r_home, grounds, b, stats);
+    stats.searches += 1;
+    stats.search_ns += t0.elapsed().as_nanos() as u64;
+    if r.is_none() {
+        *stats.failed.entry(ty).or_insert(0) += 1;
+    }
+    r
+}
+
+#[allow(clippy::too_many_arguments)]
+fn search(l: &Layout, player: u32, ty: i32, from: (i32, i32), home: (i32, i32), r_home: i32, grounds: Option<&Grounds>, b: &[(i64, i32, i32)], stats: &mut Stats) -> Option<(i32, i32)> {
+    let filter = grounds.is_some();
+    let special = grounds.and_then(|g| need(ty).map(|k| (g, k)));
+    let size = unsafe {
+        let size_of: unsafe extern "thiscall" fn(u32, i32) -> i32 = std::mem::transmute(l.fn_building_size as usize);
+        size_of(l.map, ty).max(1)
+    };
+    // (type that touches its own kind: where those are, and how near a tile must be to one)
+    let beside: Option<Vec<(i32, i32)>> = BESIDE.iter().find(|x| x.0 == ty && filter).and_then(|&(_, kind, first_free)| {
+        let at: Vec<(i32, i32)> = b.iter().filter(|r| r.0 == kind).map(|r| (r.1, r.2)).collect();
+        (!(at.is_empty() && first_free)).then_some(at)
+    });
+    let reach = 2 * size + 1;
+    let near_own = |x: i32, y: i32, d: i32| beside.as_ref().map_or(true, |at| at.iter().any(|p| (p.0 - x).abs().max((p.1 - y).abs()) <= d));
+    let (x0, x1) = ((home.0 - r_home).max(0), (home.0 + r_home).min(400));
+    let (y0, y1) = ((home.1 - r_home).max(0), (home.1 + r_home).min(400));
+    if x0 > x1 || y0 > y1 {
+        return None;
+    }
+    let (ax, ay) = (from.0.clamp(x0, x1), from.1.clamp(y0, y1));
+    if let Some((g, k)) = special {
+        let (sx0, sx1) = ((ax - NEAR).max(x0), (ax + NEAR).min(x1));
+        let (sy0, sy1) = ((ay - NEAR).max(y0), (ay + NEAR).min(y1));
+        if !g.any(k, sx0 - size, sy0 - size, sx1 + size, sy1 + size) {
+            stats.skipped += ((sx1 - sx0 + 1) * (sy1 - sy0 + 1)) as u64;
+            return None;
+        }
+    }
+    if let Some(at) = beside.as_ref() {
+        let (sx0, sx1) = ((ax - NEAR).max(x0), (ax + NEAR).min(x1));
+        let (sy0, sy1) = ((ay - NEAR).max(y0), (ay + NEAR).min(y1));
+        let (cx, cy) = ((sx0 + sx1) / 2, (sy0 + sy1) / 2);
+        let (hw, hh) = ((sx1 - sx0 + 1) / 2 + 1, (sy1 - sy0 + 1) / 2 + 1);
+        if !at.iter().any(|p| (p.0 - cx).abs() <= hw + reach && (p.1 - cy).abs() <= hh + reach) {
+            stats.skipped += ((sx1 - sx0 + 1).max(0) * (sy1 - sy0 + 1).max(0)) as u64;
+            return None;
+        }
+    }
+    let now = Ty::I32.read(l.tick).unwrap_or(0);
+    for r in 0..=NEAR {
+        for dy in -r..=r {
+            for dx in -r..=r {
+                if dx.abs().max(dy.abs()) != r {
+                    continue;
+                }
+                let (x, y) = (ax + dx, ay + dy);
+                if x < x0 || x > x1 || y < y0 || y > y1 {
+                    continue;
+                }
+                if filter && crate::land::on_map(x, y) && crate::land::building_at(x, y) != 0 {
+                    stats.skipped += 1;
+                    continue;
+                }
+                if let Some((g, k)) = special {
+                    if !g.any(k, x - size, y - size, x + size, y + size) {
+                        stats.skipped += 1;
+                        continue;
+                    }
+                }
+                if !near_own(x, y, reach) {
+                    stats.skipped += 1;
+                    continue;
+                }
+                stats.placements += 1;
+                if let Ok(Placement::Allowed(size)) = unsafe { placement(l, player as i32, ty, x, y) } {
+                    if !crate::actions::taken(now, x, y, size) {
+                        return Some((x, y));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn good_of(l: &'static Layout, id: u32) -> Option<&'static shc_core::addresses::Good> {
+    l.goods.iter().find(|g| g.id == id)
+}
+
+/// Write out the records whose checks are done (all of them when `all`), in order.
+fn flush(l: &Layout, s: &mut State, tick: i64, all: bool) {
+    let player = crate::server::local_player(l).ok();
+    while let Some((rec, check)) = s.game.out.front_mut() {
+        if let Some(c) = *check {
+            if tick < c.due() && !all {
+                break;
+            }
+            let ok = match (c, player) {
+                (_, None) => false,
+                (Check::Build { kind, x, y, .. }, Some(p)) => crate::building::find(l, p, kind, x as i64, y as i64, None, true).is_some(),
+                (Check::Market { good, sell, before, .. }, Some(_)) => {
+                    let (b, so) = crate::ledger::bought_sold(good);
+                    (if sell { so } else { b }) > before
+                }
+                (Check::Sleep { kind, on, .. }, Some(p)) => {
+                    (l.addr(p, l.sleep_flags + kind).and_then(|a| Ty::U8.read(a)) == Some(1)) == on
+                }
+            };
+            if !ok {
+                rec.accepted = false;
+                rec.code = match c {
+                    Check::Build { .. } => Refusal::NotPlaced,
+                    Check::Market { .. } => Refusal::NoTrade,
+                    Check::Sleep { .. } => Refusal::NoChange,
+                } as u16;
+            }
+            *check = None;
+        }
+        let (rec, _) = s.game.out.pop_front().expect("front");
+        if rec.source == 0 {
+            let k = kind_name(s.spec.as_ref().map_or(Act::Nothing, |sp| sp.acts[rec.action as usize]));
+            if !rec.accepted {
+                *s.stats.refused.entry(format!("{k}:{}", core::REFUSALS[rec.code as usize])).or_insert(0) += 1;
+            }
+        }
+        write(s, &rec);
+    }
+}
+
+fn write(s: &mut State, rec: &Record) {
+    let path = if s.watch.is_some() { s.watch.clone() } else { s.record.clone() };
+    let Some(path) = path else { return };
+    let Some(spec) = s.spec.as_ref() else { return };
+    if !s.game.opened {
+        s.game.opened = true;
+        let header = Header {
+            hash: spec.hash,
+            n_obs: spec.names.len() as u32,
+            n_act: spec.acts.len() as u32,
+            every: s.every,
+            teacher: s.watch.is_some(),
+            seed: s.seed,
+            home: s.home as u32,
+            greedy: s.greedy,
+        };
+        match std::fs::File::create(&path) {
+            Ok(f) => {
+                let mut f = std::io::BufWriter::new(f);
+                if f.write_all(&header.encode()).is_ok() {
+                    s.game.file = Some(f);
+                }
+            }
+            Err(e) => s.stats.error = Some(format!("cannot write {path}: {e}")),
+        }
+    }
+    if let Some(f) = s.game.file.as_mut() {
+        let mut b = Vec::new();
+        rec.encode(&mut b);
+        if f.write_all(&b).is_err() {
+            s.stats.error = Some(format!("writing {path} failed"));
+        }
+        s.stats.records += 1;
+    }
+}
+
+/// The game is over for the policy: every record out, the file closed.
+fn finish(s: &mut State) {
+    if s.game.finished {
+        return;
+    }
+    // (Checks not yet due are judged now; the game thread calls with the game still there.)
+    if let Ok(l) = layout() {
+        let tick = Ty::I32.read(l.tick).unwrap_or(0);
+        flush(l, s, tick, true);
+    } else {
+        s.game.out.clear();
+    }
+    if let Some(n) = s.game.noop.take() {
+        if !s.game.acted {
+            write(s, &n);
+            s.stats.noops += 1;
+        }
+    }
+    if let Some(mut f) = s.game.file.take() {
+        let _ = f.flush();
+    }
+    s.game.finished = true;
+}
+
+fn layout() -> Result<&'static Layout, String> {
+    let (fp, _) = crate::mem::image().ok_or("could not read the game's PE header")?;
+    let build = fp.build().ok_or("unknown game build")?;
+    Ok(shc_core::addresses::layout(build))
+}
+
+/// One look of the tick hook (after the game's tick step, before the plan's actions of the
+/// tick). Returns result lines for the plan's results. Game thread.
+pub fn tick(l: &'static Layout, tick: i64) {
+    if !ACTIVE.load(Ordering::Acquire) || !crate::schedule::armed() {
+        return;
+    }
+    let lines = with(|s| -> Vec<String> {
+        if s.game.finished || tick < s.game.seen {
+            return Vec::new();
+        }
+        s.game.seen = tick;
+        if !s.game.out.is_empty() {
+            flush(l, s, tick, false);
+        }
+        if tick >= s.until as i64 {
+            finish(s);
+            return Vec::new();
+        }
+        if tick <= 0 || tick % s.every.max(1) as i64 != 0 {
+            return Vec::new();
+        }
+        let Ok(player) = crate::server::local_player(l) else { return Vec::new() };
+        if s.watch.is_some() {
+            if let Some(n) = s.game.noop.take() {
+                if !s.game.acted {
+                    s.game.out.push_back((n, None));
+                    s.stats.noops += 1;
+                    flush(l, s, tick, false);
+                }
+            }
+            s.game.acted = false;
+            if let Some(spec) = s.spec.as_ref() {
+                let (town, _, _) = read_town(l, player, spec, &mut s.game);
+                let obs = core::observe(&spec.space, &town);
+                let mask = core::mask(&spec.acts, &town);
+                s.game.noop = Some(record(&town, obs, mask, 0, 0.0, 2));
+            }
+            return Vec::new();
+        }
+        if s.on {
+            return decide(l, s, player).into_iter().collect();
+        }
+        Vec::new()
+    });
+    for line in lines {
+        crate::schedule::push_result(line);
+    }
+}
+
+fn record(t: &Town, obs: Vec<f32>, mask: Vec<bool>, action: usize, logp: f32, source: u8) -> Record {
+    Record {
+        tick: t.tick as u32,
+        gold: t.gold.clamp(i32::MIN as i64, i32::MAX as i64) as i32,
+        people: t.people as i32,
+        action: action as u32,
+        logp,
+        source,
+        accepted: true,
+        code: Refusal::None as u16,
+        x: -1,
+        y: -1,
+        dropped: 0,
+        flags: 0,
+        obs,
+        mask,
+    }
+}
+
+/// The game action for an entry of the list (a build at its resolved tile).
+fn action_of(l: &'static Layout, sp: &Space, a: Act, tile: Option<(i32, i32)>) -> Option<(Action, String)> {
+    Some(match a {
+        Act::Nothing => return None,
+        Act::Build { t, .. } => {
+            let (x, y) = tile?;
+            let ty = sp.types[t].0;
+            (Action::Build { ty, x, y, near: 0 }, format!("build {ty} {x} {y}"))
+        }
+        Act::Tax(v) => (Action::Tax(v), format!("tax {v}")),
+        Act::Rations(v) => (Action::Rations(v), format!("rations {v}")),
+        Act::Market { sell, g, n } => {
+            let good = good_of(l, sp.goods[g].1)?;
+            (Action::Market { side: sell as i32, good, batches: n }, format!("market {} {} {n}", if sell { "sell" } else { "buy" }, good.name))
+        }
+        Act::Sleep { k, on } => (Action::Sleep { kind: sp.sleep[k], on }, format!("sleep {} {}", sp.sleep[k], if on { "on" } else { "off" })),
+    })
+}
+
+/// What to look at a few ticks after an action, to know whether the game took it.
+fn check_of(l: &Layout, a: &Action, out: &Outcome, tick: i64) -> Option<Check> {
+    let due = tick + CHECK_AFTER;
+    match (a, out) {
+        (Action::Build { ty, .. }, Outcome::Build { x, y, .. }) => Some(Check::Build { kind: crate::why::kind_of(l, *ty), x: *x, y: *y, due }),
+        (Action::Market { side, good, .. }, _) => {
+            let (b, s) = crate::ledger::bought_sold(good.id);
+            Some(Check::Market { good: good.id, sell: *side == 1, before: if *side == 1 { s } else { b }, due })
+        }
+        (Action::Sleep { kind, on }, _) => Some(Check::Sleep { kind: *kind, on: *on, due }),
+        _ => None,
+    }
+}
+
+/// One decision of the network. Game thread. The result line for the plan's results.
+fn decide(l: &'static Layout, s: &mut State, player: u32) -> Option<String> {
+    let t0 = Instant::now();
+    let (Some(spec), Some(net)) = (s.spec.as_ref(), s.net.as_ref()) else { return None };
+    let (town, anchors, b) = read_town(l, player, spec, &mut s.game);
+    let obs = core::observe(&spec.space, &town);
+    let mut mask = core::mask(&spec.acts, &town);
+    let logits = net.forward(&obs);
+    let rng = s.game.rng.get_or_insert(Rng(s.seed));
+    let home = s.game.home.unwrap_or((200, 200));
+    let mut dropped = 0u8;
+    let mut tile = None;
+    let a = loop {
+        let u = if s.greedy { None } else { Some(rng.next_f64()) };
+        let a = core::choose(&logits, &mask, u).unwrap_or(0);
+        if let Act::Build { t, anchor } = spec.acts[a] {
+            if s.prefilter && s.game.grounds.is_none() {
+                s.game.grounds = Some(Grounds::read());
+            }
+            let grounds = if s.prefilter { s.game.grounds.as_ref() } else { None };
+            let found = anchor_at(&spec.space, &anchors, &b, home, t, anchor)
+                .and_then(|from| resolve(l, player, spec.space.types[t].0, from, home, s.home, grounds, &b, &mut s.stats));
+            match found {
+                Some(xy) => tile = Some(xy),
+                None => {
+                    mask[a] = false;
+                    dropped = dropped.saturating_add(1);
+                    continue;
+                }
+            }
+        }
+        break a;
+    };
+    let lp = core::logp(&logits, &mask, a) as f32;
+    let mut rec = record(&town, obs, mask, a, lp, 0);
+    rec.dropped = dropped;
+    rec.flags = s.greedy as u8;
+    *s.stats.chosen.entry(kind_name(spec.acts[a])).or_insert(0) += 1;
+    s.stats.dropped += dropped as u64;
+    s.stats.decisions += 1;
+    let mut line = None;
+    let mut check = None;
+    if let Some((action, cmd)) = action_of(l, &spec.space, spec.acts[a], tile) {
+        if let Some((x, y)) = tile {
+            (rec.x, rec.y) = (x as i16, y as i16);
+        }
+        let o = Obj::new().int("tick", town.tick).raw("cmd", &string(&cmd)).int("policy", a as i64);
+        line = Some(match action.apply(l) {
+            Ok(out) => {
+                if let (Action::Build { ty, .. }, Outcome::Build { x, y, .. }) = (&action, &out) {
+                    s.game.last = Some((*x, *y));
+                    crate::people::placed(l, *ty, *x, *y, town.tick as u32, town.tick as u32);
+                }
+                check = check_of(l, &action, &out, town.tick);
+                o.bool("ok", true).raw("reply", &out.json()).finish()
+            }
+            Err(e) => {
+                rec.accepted = false;
+                rec.code = core::refusal(&e) as u16;
+                o.bool("ok", false).str("error", &e).raw("why", &crate::why::json(l, Some(&action), &e)).finish()
+            }
+        });
+    }
+    s.game.out.push_back((rec, check));
+    let ns = t0.elapsed().as_nanos() as u64;
+    s.stats.decide_ns += ns;
+    s.stats.max_decide_ns = s.stats.max_decide_ns.max(ns);
+    line
+}
+
+// ---- teacher mode: the plan's actions ----
+
+/// What was read before a plan's action ran.
+pub struct Watched {
+    town: Town,
+    obs: Vec<f32>,
+    mask: Vec<bool>,
+    /// A build's type index and each anchor's resolved tile.
+    build: Option<(usize, Anchors)>,
+}
+
+fn is_setup(a: &Action) -> bool {
+    matches!(
+        a,
+        Action::Speed(_)
+            | Action::NoRush(..)
+            | Action::Pending { .. }
+            | Action::Families(_)
+            | Action::AiOff(_)
+            | Action::Snapshot { .. }
+            | Action::Save(_)
+            | Action::Dump(_)
+    )
+}
+
+/// Before the plan runs `a` (game thread): in teacher mode, read the town as a decision would.
+/// None when not watching, when `a` is not a player's action, or when it cannot run now (a
+/// build that cannot be paid for: the plan tries it again later).
+pub fn before(l: &'static Layout, a: &Action) -> Option<Box<Watched>> {
+    if !ACTIVE.load(Ordering::Acquire) || is_setup(a) {
+        return None;
+    }
+    let player = crate::server::local_player(l).ok()?;
+    with(|s| {
+        if s.watch.is_none() || s.game.finished {
+            return None;
+        }
+        let spec = s.spec.as_ref()?;
+        let tick = Ty::I32.read(l.tick).unwrap_or(0);
+        if tick >= s.until as i64 {
+            return None;
+        }
+        let mut t_index = None;
+        match a {
+            Action::Build { ty, .. } => {
+                let afford = unsafe {
+                    let f: unsafe extern "thiscall" fn(u32, i32, i32, i32) -> i32 = std::mem::transmute(l.fn_can_afford as usize);
+                    f(l.costs, *ty, player as i32, 0) != 0
+                };
+                if !afford {
+                    return None;
+                }
+                t_index = Some(spec.space.types.iter().position(|t| t.0 == *ty)?);
+            }
+            Action::Market { .. } => {
+                if !own(l, player).iter().any(|r| r.0 == l.market_kind as i64) {
+                    return None;
+                }
+            }
+            Action::Tax(_) | Action::Rations(_) | Action::Sleep { .. } => {}
+            _ => return None,
+        }
+        let (town, anchors, b) = read_town(l, player, spec, &mut s.game);
+        let obs = core::observe(&spec.space, &town);
+        let mask = core::mask(&spec.acts, &town);
+        let home = s.game.home.unwrap_or((200, 200));
+        if s.prefilter && t_index.is_some() && s.game.grounds.is_none() {
+            s.game.grounds = Some(Grounds::read());
+        }
+        let grounds = if s.prefilter { s.game.grounds.as_ref() } else { None };
+        let build = t_index.map(|t| {
+            let mut tiles = [None; 8];
+            for (anchor, tile) in tiles.iter_mut().enumerate() {
+                let allowed = mask[1 + t * ANCHORS.len() + anchor];
+                if allowed {
+                    *tile = anchor_at(&spec.space, &anchors, &b, home, t, anchor)
+                        .and_then(|from| resolve(l, player, spec.space.types[t].0, from, home, s.home, grounds, &b, &mut s.stats));
+                }
+            }
+            (t, tiles)
+        });
+        Some(Box::new(Watched { town, obs, mask, build }))
+    })
+}
+
+/// After the plan ran `a` (game thread): keep the last building's tile; in teacher mode write
+/// the record (or count why there is none).
+pub fn after(l: &'static Layout, a: &Action, w: Option<Box<Watched>>, r: &Result<Outcome, String>) {
+    if !ACTIVE.load(Ordering::Acquire) || is_setup(a) {
+        return;
+    }
+    with(|s| {
+        if let (Action::Build { .. }, Ok(Outcome::Build { x, y, .. })) = (a, r) {
+            s.game.last = Some((*x, *y));
+        }
+        if s.watch.is_none() || s.game.finished {
+            return;
+        }
+        let tick = Ty::I32.read(l.tick).unwrap_or(0);
+        if tick >= s.until as i64 {
+            return;
+        }
+        let Ok(out) = r else { return };
+        s.stats.executed += 1;
+        s.game.acted = true;
+        let Some(spec) = s.spec.as_ref() else { return };
+        let unmapped = |s: &mut Stats, why: &str| *s.unmapped.entry(why.to_string()).or_insert(0) += 1;
+        let Some(w) = w else {
+            let why = match a {
+                Action::Build { ty, .. } if !spec.space.types.iter().any(|t| t.0 == *ty) => format!("build type {ty} is not in the list"),
+                Action::Build { .. } => "build: not read before it ran".into(),
+                Action::Delete { .. } => "delete".into(),
+                Action::CommandAt { id, .. } => format!("commandat {id} (delete 29 / production choice 33)"),
+                Action::Command { id, .. } => format!("command {id}"),
+                Action::CommandAs { .. } => "commandas".into(),
+                _ => "not read before it ran".into(),
+            };
+            unmapped(&mut s.stats, &why);
+            return;
+        };
+        let find = |want: Act| spec.acts.iter().position(|&b| b == want);
+        let mut flags = 0u8;
+        let mut xy = (-1i16, -1i16);
+        let index = match (a, out) {
+            (Action::Build { .. }, Outcome::Build { x, y, .. }) => {
+                let (t, tiles) = w.build.expect("a build has its type");
+                let home = s.game.home.unwrap_or((200, 200));
+                if (x - home.0).abs().max((y - home.1).abs()) > s.home {
+                    flags |= 2;
+                    s.stats.outside_home += 1;
+                }
+                xy = (*x as i16, *y as i16);
+                let best = tiles
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, t)| t.map(|p| (i, (p.0 - x).abs().max((p.1 - y).abs()))))
+                    .min_by_key(|&(i, d)| (d, i));
+                match best {
+                    Some((anchor, d)) => {
+                        if d == 0 {
+                            s.stats.exact += 1;
+                        } else {
+                            flags |= 4;
+                            s.stats.off_by += d as u64;
+                        }
+                        find(Act::Build { t, anchor })
+                    }
+                    None => {
+                        unmapped(&mut s.stats, "build: no anchor has a tile for its type");
+                        return;
+                    }
+                }
+            }
+            (Action::Tax(v), _) => find(Act::Tax(*v)),
+            (Action::Rations(v), _) => find(Act::Rations(*v)),
+            (Action::Market { side, good, batches }, _) => {
+                let Some(g) = spec.space.goods.iter().position(|x| x.1 == good.id) else {
+                    unmapped(&mut s.stats, &format!("market good {} is not in the list", good.name));
+                    return;
+                };
+                let n = core::BATCHES.iter().copied().min_by_key(|&n| ((n - batches).abs(), n)).unwrap_or(1);
+                find(Act::Market { sell: *side == 1, g, n })
+            }
+            (Action::Sleep { kind, on }, _) => {
+                let Some(k) = spec.space.sleep.iter().position(|x| x == kind) else {
+                    unmapped(&mut s.stats, &format!("sleep kind {kind} is not in the list"));
+                    return;
+                };
+                find(Act::Sleep { k, on: *on })
+            }
+            _ => None,
+        };
+        let Some(index) = index else {
+            unmapped(&mut s.stats, "no entry in the list");
+            return;
+        };
+        if !w.mask[index] {
+            s.stats.outside_mask += 1;
+        }
+        *s.stats.mapped.entry(kind_name(spec.acts[index])).or_insert(0) += 1;
+        let mut rec = record(&w.town, w.obs, w.mask, index, 0.0, 1);
+        (rec.x, rec.y, rec.flags) = (xy.0, xy.1, flags);
+        let check = check_of(l, a, out, tick);
+        s.game.out.push_back((rec, check));
+    });
+}
+
+// ---- commands ----
+
+/// `policy ...` (pipe thread).
+pub fn command(args: &[&str]) -> Result<String, String> {
+    let l = layout()?;
+    let num = |i: usize, what: &str| -> Result<i64, String> {
+        let a = args.get(i).ok_or_else(|| format!("missing {what}"))?;
+        shc_core::protocol::parse_int(a).ok_or_else(|| format!("not a number for {what}: {a:?}"))
+    };
+    let onoff = |i: usize| match args.get(i).copied() {
+        Some("on") => Ok(true),
+        Some("off") => Ok(false),
+        o => Err(format!("on or off, not {o:?}")),
+    };
+    match args.first().copied() {
+        None => Ok(status()),
+        Some("space") | Some("spec") => {
+            if args.len() > 1 {
+                let space = parse_space(l, &args[1..])?;
+                let kinds: Vec<(i32, i64)> = space.types.clone();
+                let got = crate::gamethread::run(move || kinds.iter().map(|t| (t.0, t.1, crate::why::kind_of(l, t.0))).collect::<Vec<_>>())?;
+                if let Some(bad) = got.iter().find(|g| g.1 != g.2) {
+                    return Err(format!("type {} makes kind {}, not {}", bad.0, bad.2, bad.1));
+                }
+                set_space(space);
+            }
+            spec_json()
+        }
+        Some("load") => {
+            let path = args.get(1).ok_or("policy load PATH")?;
+            let bytes = std::fs::read(path).map_err(|e| format!("cannot read {path}: {e}"))?;
+            with(|s| {
+                let spec = s.spec.as_ref().ok_or("set the action list first (policy space ...)")?;
+                let net = Net::parse(&bytes, spec.names.len(), spec.acts.len(), spec.hash)?;
+                let r = Obj::new().bool("ok", true).int("n_obs", net.n_obs as i64).int("hash", net.hash as i64).int("h1", net.h1 as i64).int("h2", net.h2 as i64).int("params", net.p.len() as i64).finish();
+                s.net = Some(net);
+                Ok(r)
+            })
+        }
+        Some("every") => {
+            let k = num(1, "ticks")?;
+            if !(1..=24_000).contains(&k) {
+                return Err("every takes 1..=24000 ticks".into());
+            }
+            with(|s| s.every = k as u32);
+            Ok(status())
+        }
+        Some("until") => {
+            let t = num(1, "tick")?;
+            if !(1..=10_000_000).contains(&t) {
+                return Err("until takes a tick, 1..=10000000".into());
+            }
+            with(|s| s.until = t as u32);
+            Ok(status())
+        }
+        Some("seed") => {
+            let v = num(1, "seed")?;
+            with(|s| s.seed = v as u64);
+            Ok(status())
+        }
+        Some("greedy") => {
+            let on = onoff(1)?;
+            with(|s| s.greedy = on);
+            Ok(status())
+        }
+        Some("home") => {
+            let r = num(1, "tiles")?;
+            if !(1..=400).contains(&r) {
+                return Err("home takes 1..=400 tiles".into());
+            }
+            with(|s| s.home = r as i32);
+            Ok(status())
+        }
+        Some("record") => {
+            let p = args.get(1).ok_or("policy record PATH | off")?;
+            with(|s| s.record = (*p != "off").then(|| p.to_string()));
+            Ok(status())
+        }
+        Some("watch") => {
+            let p = args.get(1).ok_or("policy watch PATH | off")?;
+            with(|s| -> Result<(), String> {
+                if *p != "off" {
+                    if s.on {
+                        return Err("the policy is on: policy off first (watching is for plans)".into());
+                    }
+                    s.spec.as_ref().ok_or("set the action list first (policy space ...)")?;
+                    s.watch = Some(p.to_string());
+                } else {
+                    s.watch = None;
+                }
+                Ok(())
+            })?;
+            activate(l)?;
+            Ok(status())
+        }
+        Some("on") | Some("off") => {
+            let on = args[0] == "on";
+            with(|s| -> Result<(), String> {
+                if on {
+                    s.spec.as_ref().ok_or("set the action list first (policy space ...)")?;
+                    s.net.as_ref().ok_or("load weights first (policy load PATH)")?;
+                    if s.watch.is_some() {
+                        return Err("watching: policy watch off first".into());
+                    }
+                }
+                s.on = on;
+                Ok(())
+            })?;
+            activate(l)?;
+            Ok(status())
+        }
+        Some("prefilter") => {
+            let on = onoff(1)?;
+            with(|s| s.prefilter = on);
+            Ok(status())
+        }
+        Some("stats") => Ok(stats_json()),
+        Some(o) => Err(format!("policy takes space, spec, load, every, until, seed, greedy, home, record, watch, on, off or stats, not {o:?}")),
+    }
+}
+
+/// The tick hook in, and the fast flag as the settings say.
+fn activate(l: &'static Layout) -> Result<(), String> {
+    let active = with(|s| s.on || s.watch.is_some());
+    if active {
+        crate::gamethread::run(move || crate::schedule::install(l))??;
+    }
+    ACTIVE.store(active, Ordering::Release);
+    Ok(())
+}
+
+/// `types T:K,... goods NAME,... sleep K,...`
+fn parse_space(l: &'static Layout, args: &[&str]) -> Result<Space, String> {
+    let usage = "policy space types TYPE:KIND,... goods NAME,... sleep KIND,...";
+    let mut s = Space::default();
+    let mut i = 0;
+    while i < args.len() {
+        let list = args.get(i + 1).ok_or(usage)?;
+        let items = list.split(',').filter(|x| !x.is_empty());
+        match args[i] {
+            "types" => {
+                for it in items {
+                    let (t, k) = it.split_once(':').ok_or_else(|| format!("{it:?}: TYPE:KIND"))?;
+                    let t: i32 = t.parse().map_err(|_| format!("bad type {t:?}"))?;
+                    let k: i64 = k.parse().map_err(|_| format!("bad kind {k:?}"))?;
+                    if l.unsupported_build_types.iter().any(|&(a, b)| (a as i32..=b as i32).contains(&t)) {
+                        return Err(format!("building type {t} needs extra parameters that are not mapped"));
+                    }
+                    s.types.push((t, k));
+                }
+            }
+            "goods" => {
+                for it in items {
+                    let g = crate::server::good_arg(l, it)?;
+                    if g.id == l.good_gold {
+                        return Err("gold is not traded".into());
+                    }
+                    s.goods.push((g.name.to_string(), g.id));
+                }
+            }
+            "sleep" => {
+                for it in items {
+                    let k: u32 = it.parse().map_err(|_| format!("bad kind {it:?}"))?;
+                    if k >= l.sleep_kinds {
+                        return Err(format!("sleep kinds are 0..{}", l.sleep_kinds));
+                    }
+                    s.sleep.push(k);
+                }
+            }
+            o => return Err(format!("{usage}: not {o:?}")),
+        }
+        i += 2;
+    }
+    if s.types.is_empty() {
+        return Err(usage.into());
+    }
+    let mut seen = s.types.iter().map(|t| t.0).collect::<Vec<_>>();
+    seen.sort();
+    seen.dedup();
+    if seen.len() != s.types.len() {
+        return Err("a type is given twice".into());
+    }
+    Ok(s)
+}
+
+fn set_space(space: Space) {
+    let acts = core::actions(&space);
+    let texts: Vec<String> = acts.iter().map(|&a| core::text(&space, a)).collect();
+    let names = core::obs_names(&space);
+    let hash = core::spec_hash(&names, &texts);
+    with(|s| {
+        if s.spec.as_ref().is_some_and(|old| old.hash != hash) {
+            s.net = None; // weights for another list
+            s.on = false;
+        }
+        s.spec = Some(Spec { space, acts, texts, names, hash });
+    });
+    ACTIVE.store(with(|s| s.on || s.watch.is_some()), Ordering::Release);
+}
+
+fn spec_json() -> Result<String, String> {
+    with(|s| {
+        let spec = s.spec.as_ref().ok_or("no action list yet: policy space types T:K,... goods NAME,... sleep K,...")?;
+        Ok(Obj::new()
+            .bool("ok", true)
+            .int("n_obs", spec.names.len() as i64)
+            .int("n_act", spec.acts.len() as i64)
+            .int("every", s.every as i64)
+            .int("until", s.until as i64)
+            .int("home", s.home as i64)
+            .int("near", NEAR as i64)
+            .int("hash", spec.hash as i64)
+            .raw("anchors", &array(ANCHORS.iter().map(|a| string(a))))
+            .raw("obs", &array(spec.names.iter().map(|n| string(n))))
+            .raw("actions", &array(spec.texts.iter().map(|t| string(t))))
+            .finish())
+    })
+}
+
+fn status() -> String {
+    with(|s| {
+        let o = Obj::new()
+            .bool("ok", true)
+            .bool("on", s.on)
+            .bool("watching", s.watch.is_some())
+            .bool("spec", s.spec.is_some())
+            .bool("weights", s.net.is_some())
+            .int("every", s.every as i64)
+            .int("until", s.until as i64)
+            .int("seed", s.seed as i64)
+            .bool("greedy", s.greedy)
+            .bool("prefilter", s.prefilter)
+            .int("home", s.home as i64);
+        let o = match (&s.record, &s.watch) {
+            (_, Some(w)) => o.str("file", w),
+            (Some(r), None) => o.str("file", r),
+            _ => o.raw("file", "null"),
+        };
+        o.finish()
+    })
+}
+
+fn stats_json() -> String {
+    with(|s| {
+        let st = &s.stats;
+        let map = |m: &BTreeMap<&'static str, u64>| {
+            let mut o = Obj::new();
+            for (k, v) in m {
+                o = o.int(k, *v as i64);
+            }
+            o.finish()
+        };
+        let smap = |m: &BTreeMap<String, u64>| {
+            let mut o = Obj::new();
+            for (k, v) in m {
+                o = o.int(k, *v as i64);
+            }
+            o.finish()
+        };
+        let o = Obj::new()
+            .bool("ok", true)
+            .int("decisions", st.decisions as i64)
+            .int("decide_us", (st.decide_ns / 1000) as i64)
+            .int("max_decide_us", (st.max_decide_ns / 1000) as i64)
+            .int("searches", st.searches as i64)
+            .int("search_us", (st.search_ns / 1000) as i64)
+            .int("placement_checks", st.placements as i64)
+            .int("tiles_skipped", st.skipped as i64)
+            .raw("searches_failed", &{
+                let mut o = Obj::new();
+                for (k, v) in &st.failed {
+                    o = o.int(&k.to_string(), *v as i64);
+                }
+                o.finish()
+            })
+            .int("dropped_builds", st.dropped as i64)
+            .raw("chosen", &map(&st.chosen))
+            .raw("refused", &smap(&st.refused))
+            .int("records", st.records as i64)
+            .int("plan_actions", st.executed as i64)
+            .raw("mapped", &map(&st.mapped))
+            .raw("unmapped", &smap(&st.unmapped))
+            .int("outside_mask", st.outside_mask as i64)
+            .int("anchor_exact", st.exact as i64)
+            .int("anchor_off_tiles", st.off_by as i64)
+            .int("outside_home", st.outside_home as i64)
+            .int("nothing_records", st.noops as i64)
+            .bool("finished", s.game.finished);
+        match &st.error {
+            Some(e) => o.str("error", e).finish(),
+            None => o.finish(),
+        }
+    })
+}

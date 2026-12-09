@@ -91,6 +91,15 @@ pub fn walk(x: i32, y: i32) -> i64 {
 pub fn flags(x: i32, y: i32) -> i64 {
     r32(FLAGS + 4 * index(x, y))
 }
+/// The building record standing on a tile (0: none).
+pub fn building_at(x: i32, y: i32) -> i64 {
+    r16(BUILDING + 2 * index(x, y))
+}
+
+/// The ground byte (16 oasis and 128 grass take farms; see `map` in the help).
+pub fn ground(x: i32, y: i32) -> i64 {
+    r8(GROUND + index(x, y))
+}
 pub fn region(x: i32, y: i32) -> i64 {
     r16(REGION + 2 * index(x, y))
 }
