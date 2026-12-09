@@ -1,0 +1,249 @@
+//! What each building's workers did this game: what they brought to the stores, what they took
+//! out, how they spent their time. The local player's buildings only.
+//!
+//! The game keeps no such count: a player sees it by watching the carts and the workers. The
+//! agent watches for it: every `EVERY` ticks it reads each worker's unit record and books the
+//! change since the last look (atlas/mechanics/units.md in the trainer's notes has the rule and
+//! how it was checked: the counts matched the stores exactly in four recorded games, at any
+//! reading distance up to 22 ticks).
+//!
+//! * A worker "at a store" (its target is a stockpile pile, granary or armoury and it stands
+//!   within 4 tiles of it) whose goods in hand fell by d: its building delivered d.
+//!   An ox's hand is a flag: one load is 12 stone. A miller's flour does not show in his hand:
+//!   one flour each time his task step leaves 8 at a store.
+//! * At a store and the hand rose by d: the worker took d of its building's input.
+//! * Goods dropped on a stockpile pile that is full or holds another good are lost, so a
+//!   delivery to a pile is capped by the room the pile had at the last look.
+//! * Time: of the looks at each worker, how many found it walking and how many standing at its
+//!   workplace with nothing to do, and how many tiles it moved.
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+use shc_core::addresses::Layout;
+
+/// Ticks between looks (a worker stays at a store 27 ticks or more).
+pub const EVERY: i64 = 8;
+const NEAR: i64 = 4;
+
+// Unit record fields the layout does not name yet (16-bit, from the unit's address).
+const WORKPLACE: u32 = 0x658;
+const TARGET: u32 = 0x5F6;
+const HAND: u32 = 0x648;
+const STEP: u32 = 0x580;
+const MOVING: u32 = 0x3B6; // 2 while walking
+const WAITING: u32 = 0x318; // u8: 1 standing at the workplace with nothing to do
+// Store records.
+const HELD: u32 = 0x198;
+const HOLDS: u32 = 0x19C;
+const HELD_GOOD: u32 = 0x1A0;
+const PILE: i64 = 10;
+const GRANARY: i64 = 19;
+const ARMORY: i64 = 11;
+const MILLER: i64 = 15;
+const OX: i64 = 8;
+
+/// Unit kind -> (good it brings, units per count of the hand, good it takes out).
+fn job(kind: i64) -> Option<(&'static str, i64, Option<&'static str>)> {
+    Some(match kind {
+        3 => ("wood", 1, None),
+        8 => ("stone", 12, None),
+        32 => ("iron", 1, None),
+        11 => ("wheat", 1, None),
+        12 => ("hops", 1, None),
+        13 => ("apples", 1, None),
+        14 => ("cheese", 1, None),
+        15 => ("flour", 1, Some("wheat")),
+        16 => ("bread", 1, Some("flour")),
+        17 => ("ale", 1, Some("hops")),
+        // Workshops: the unit does not say which weapon; the stores do (see `weapon`).
+        4 => ("bows", 1, Some("wood")),
+        18 => ("spears", 1, Some("wood")),
+        19 => ("swords", 1, Some("iron")),
+        20 => ("metal_armor", 1, Some("iron")),
+        _ => return None,
+    })
+}
+
+#[derive(Clone, Copy)]
+struct Seen {
+    stamp: i32,
+    hand: i64,
+    step: i64,
+    store: u32,
+    x: i64,
+    y: i64,
+}
+
+#[derive(Clone, Default)]
+pub struct Work {
+    pub kind: i64,
+    pub x: i64,
+    pub y: i64,
+    pub good: &'static str,
+    pub delivered: i64,
+    pub trips: i64,
+    pub first: i64,
+    pub last: i64,
+    pub input: &'static str,
+    pub taken: i64,
+    pub looks: i64,
+    pub walking: i64,
+    pub waiting: i64,
+    pub tiles: i64,
+}
+
+struct Book {
+    tick: i64,
+    seen: HashMap<u32, Seen>,
+    /// By the building's stamp (ids are used again after a deletion).
+    works: HashMap<i32, Work>,
+}
+
+static BOOK: Mutex<Option<Book>> = Mutex::new(None);
+
+fn w16(addr: u32) -> i64 {
+    unsafe { (addr as *const i16).read_unaligned() as i64 }
+}
+
+fn w32(addr: u32) -> i32 {
+    unsafe { (addr as *const i32).read_unaligned() }
+}
+
+/// The store a unit is at: the building id, or 0.
+fn store(l: &Layout, unit: u32, last: i64) -> u32 {
+    let t = w16(unit + TARGET);
+    if t <= 0 || t > last {
+        return 0;
+    }
+    let rec = l.buildings + t as u32 * l.building_stride;
+    let kind = w16(rec + l.building.kind);
+    if kind != PILE && kind != GRANARY && kind != ARMORY {
+        return 0;
+    }
+    let dx = (w16(unit + l.unit.x) - w16(rec + l.building.x)).abs();
+    let dy = (w16(unit + l.unit.y) - w16(rec + l.building.y)).abs();
+    if dx.max(dy) <= NEAR { t as u32 } else { 0 }
+}
+
+/// How many of `n` of `good` the store can take (a pile takes one good, up to its size).
+fn room(l: &Layout, at: u32, good: &str, n: i64) -> i64 {
+    let rec = l.buildings + at * l.building_stride;
+    if w16(rec + l.building.kind) != PILE {
+        return n;
+    }
+    let (held, holds, kind) = (w16(rec + HELD), w16(rec + HOLDS), w16(rec + HELD_GOOD));
+    if held <= 0 {
+        return n;
+    }
+    match l.goods.iter().find(|g| g.name == good) {
+        Some(g) if g.id as i64 == kind => n.min(holds - held).max(0),
+        _ => 0,
+    }
+}
+
+/// One look at every worker. Game thread; call on every tick (it acts on every `EVERY`-th).
+pub fn tick(l: &Layout, tick: i64) {
+    let Ok(mut book) = BOOK.lock() else { return };
+    if !matches!(book.as_ref(), Some(b) if tick >= b.tick) || tick <= 1 {
+        *book = Some(Book { tick, seen: HashMap::new(), works: HashMap::new() });
+    }
+    if tick % EVERY != 0 {
+        return;
+    }
+    let Ok(player) = crate::server::local_player(l) else { return };
+    let b = book.as_mut().unwrap();
+    b.tick = tick;
+    let last = w32(l.buildings).clamp(0, 10_000) as i64;
+    let mut now: HashMap<u32, Seen> = HashMap::with_capacity(b.seen.len() + 16);
+    for id in 1..l.unit_count {
+        let u = l.units + id * l.unit_stride;
+        if w16(u + l.unit.state) != 2 || w16(u + l.unit.owner) != player as i64 {
+            continue;
+        }
+        let work = w16(u + WORKPLACE);
+        if work <= 0 || work > last {
+            continue;
+        }
+        let kind = w16(u + l.unit.kind);
+        let rec = l.buildings + work as u32 * l.building_stride;
+        let s = Seen {
+            stamp: w32(u + l.unit.stamp),
+            hand: w16(u + HAND),
+            step: w16(u + STEP),
+            store: store(l, u, last),
+            x: w16(u + l.unit.x),
+            y: w16(u + l.unit.y),
+        };
+        let w = b.works.entry(w32(rec + l.building.stamp)).or_insert_with(|| Work {
+            kind: w16(rec + l.building.kind),
+            x: w16(rec + l.building.x),
+            y: w16(rec + l.building.y),
+            ..Work::default()
+        });
+        w.looks += 1;
+        if w16(u + MOVING) == 2 {
+            w.walking += 1;
+        }
+        if unsafe { *((u + WAITING) as *const u8) } == 1 {
+            w.waiting += 1;
+        }
+        if let Some(a) = b.seen.get(&id).filter(|a| a.stamp == s.stamp) {
+            w.tiles += (a.x - s.x).abs().max((a.y - s.y).abs());
+            let at = if a.store != 0 { a.store } else { s.store };
+            if let (true, Some((good, each, input))) = (at != 0, job(kind)) {
+                let d = a.hand - s.hand;
+                let mut got = 0;
+                if kind == MILLER {
+                    if a.step == 8 && s.step != 8 {
+                        got = room(l, at, good, 1);
+                    }
+                } else if d > 0 {
+                    got = if kind == OX { d * each } else { room(l, at, good, d * each) };
+                }
+                if got > 0 {
+                    w.good = good;
+                    w.delivered += got;
+                    w.trips += 1;
+                    if w.first == 0 {
+                        w.first = tick;
+                    }
+                    w.last = tick;
+                }
+                if d < 0 {
+                    if let Some(input) = input {
+                        w.input = input;
+                        w.taken -= d;
+                    }
+                }
+            }
+        }
+        now.insert(id, s);
+    }
+    b.seen = now;
+}
+
+/// What the building with this stamp has delivered so far (0 if nothing is known of it).
+pub fn delivered(stamp: i32) -> i64 {
+    BOOK.lock().ok().and_then(|b| b.as_ref().and_then(|b| b.works.get(&stamp).map(|w| w.delivered))).unwrap_or(0)
+}
+
+/// Rows `[kind, x, y, "good", delivered, trips, first tick, last tick, "input", taken, looks,
+/// walking, waiting, tiles]`, one for each building whose workers were seen.
+pub fn json() -> String {
+    let Ok(book) = BOOK.lock() else { return "[]".into() };
+    let Some(b) = book.as_ref() else { return "[]".into() };
+    let mut rows: Vec<&Work> = b.works.values().collect();
+    rows.sort_by_key(|w| (w.kind, w.x, w.y));
+    let rows: Vec<String> = rows
+        .iter()
+        .map(|w| {
+            format!(
+                "[{},{},{},\"{}\",{},{},{},{},\"{}\",{},{},{},{},{}]",
+                w.kind, w.x, w.y, w.good, w.delivered, w.trips, w.first, w.last, w.input, w.taken, w.looks,
+                w.walking, w.waiting, w.tiles
+            )
+        })
+        .collect();
+    shc_core::json::array(rows)
+}

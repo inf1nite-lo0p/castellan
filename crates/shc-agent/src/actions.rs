@@ -41,7 +41,7 @@ pub enum Action {
     AiOff(u32),
     /// Record the town (`state` and `popularity`) at this point; plan only.
     /// `snapshot units`: also every unit, as [id, owner, kind, x, y].
-    Snapshot { units: bool, buildings: bool },
+    Snapshot { units: bool, buildings: bool, works: bool },
     /// Save the game into a slot at the end of this tick (`schedule::Saved`); plan only.
     Save(usize),
 }
@@ -237,15 +237,16 @@ impl Action {
                 Action::AiOff(p as u32)
             }
             "snapshot" => {
-                let (mut units, mut buildings) = (false, false);
+                let (mut units, mut buildings, mut works) = (false, false, false);
                 for a in &req.args {
                     match *a {
                         "units" => units = true,
                         "buildings" => buildings = true,
-                        other => return Err(format!("snapshot takes units and/or buildings, not {other:?}")),
+                        "works" => works = true,
+                        other => return Err(format!("snapshot takes units, buildings and/or works, not {other:?}")),
                     }
                 }
-                Action::Snapshot { units, buildings }
+                Action::Snapshot { units, buildings, works }
             }
             "save" => {
                 let slot = req.int(0, "slot (0..=3)")?;
@@ -283,6 +284,7 @@ impl Action {
                         l.cmd_build,
                         &[x, y, ty, size, read(l.ui_build_param5), read(l.ui_build_param6)],
                     );
+                    crate::ledger::built(l);
                     Ok(Outcome::Build { player, size, before })
                 }
             }
@@ -331,6 +333,7 @@ impl Action {
                 if target != id as i64 {
                     return Err(format!("the delete tool would not pick building {id} (it picks {target})"));
                 }
+                crate::ledger::deleted(l);
                 queue(l, l.cmd_delete, &[id as i32, l.delete_param as i32, stamp as i32]);
                 Ok(Outcome::Delete { stamp })
             }
@@ -371,6 +374,7 @@ impl Action {
                 for _ in 0..batches {
                     queue(l, l.cmd_market, &[side, good.id as i32]);
                 }
+                crate::ledger::traded(l, good.id);
                 Ok(Outcome::Market { player, before })
             }
             Action::Sleep { kind, on } => {
@@ -383,6 +387,14 @@ impl Action {
             }
             Action::Command { id, params } => {
                 local_player(l)?;
+                // Recorded games come as raw commands: book their effects like the named actions'.
+                if id as u32 == l.cmd_delete {
+                    crate::ledger::deleted(l);
+                } else if id as u32 == l.cmd_build {
+                    crate::ledger::built(l);
+                } else if id as u32 == l.cmd_market {
+                    crate::ledger::traded(l, params[1] as u32);
+                }
                 queue(l, id as u32, &params);
                 Ok(Outcome::Command)
             }
@@ -395,6 +407,9 @@ impl Action {
                 let at = l.buildings + rec.id * l.building_stride;
                 params[0] = rec.id as i32;
                 params[2] = Ty::I32.read(at + l.building.stamp).ok_or("cannot read the building")? as i32;
+                if id as u32 == l.cmd_delete {
+                    crate::ledger::deleted(l);
+                }
                 queue(l, id as u32, &params);
                 Ok(Outcome::Command)
             }
@@ -450,7 +465,7 @@ impl Action {
                 unsafe { ((l.game_lords + 4 * p) as usize as *mut i32).write_volatile(0) };
                 Ok(Outcome::Command)
             }
-            Action::Snapshot { units, buildings } => {
+            Action::Snapshot { units, buildings, works } => {
                 let player = local_player(l)?;
                 let state = crate::server::state_json(l, player);
                 let pop = crate::server::popularity_json(l, player)?;
@@ -464,6 +479,7 @@ impl Action {
                     .bool("ok", true)
                     .raw("state", &state)
                     .raw("popularity", &pop)
+                    .raw("ledger", &crate::ledger::json(l))
                     .raw("players", &shc_core::json::array(others));
                 if units {
                     let rows: Vec<String> = crate::server::units(l, None)
@@ -479,6 +495,9 @@ impl Action {
                         .map(|r| format!("[{},{},{},{},{},{},{},{}]", r.id, r.owner, r.kind, r.x, r.y, r.stamp, r.need, r.have))
                         .collect();
                     o = o.raw("buildings", &shc_core::json::array(rows));
+                }
+                if works {
+                    o = o.raw("works", &crate::works::json());
                 }
                 Ok(Outcome::Snapshot(o.finish()))
             }

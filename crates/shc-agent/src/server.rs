@@ -671,6 +671,19 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
                     .finish(),
             )
         }
+        "works" => {
+            // What each building's workers did this game (see works.rs).
+            done(ok()
+                .str("columns", "kind x y good delivered trips first_tick last_tick input taken looks walking waiting tiles")
+                .int("ticks_per_look", crate::works::EVERY)
+                .raw("works", &crate::works::json())
+                .finish())
+        }
+        "ledger" => {
+            // Where each good came from and went this game (see ledger.rs).
+            let l = layout()?;
+            done(ok().raw("ledger", &crate::ledger::json(l)).finish())
+        }
         "popularity" => {
             // The scribe's popularity report: each factor as the game computes it, in points.
             let l = layout()?;
@@ -1111,6 +1124,8 @@ const HELP: &[&str] = &[
     "costs                         every building kind's cost: wood, stone, iron, pitch, gold",
     "prices                        market prices: buy and sell price for 5 units",
     "popularity [PLAYER]           the scribe's popularity factors, in points, and ale coverage",
+    "works                         each building's workers this game: goods delivered and taken, trips, first and last delivery tick, and of the looks at them how many found them walking or waiting, and tiles moved",
+    "ledger                        your goods this game by cause: start, made, bought, sold, built (spent on buildings), used",
     "market buy|sell GOOD [N]      trade N batches at your marketplace (offline only)",
     "sleep [KIND [on|off]]         put every building of a kind to sleep or wake it, like ZZZ (offline only)",
     "delete ID                     delete one of your buildings; half its cost comes back (offline only)",

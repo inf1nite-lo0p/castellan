@@ -477,6 +477,10 @@ unsafe extern "thiscall" fn tick_hook(this: u32) {
         // A panic must not cross into the game.
         let _ = catch_unwind(AssertUnwindSafe(|| {
             load_pending();
+            if let Some(tick) = Ty::I32.read((*l).tick) {
+                crate::ledger::tick(&*l, tick);
+                crate::works::tick(&*l, tick);
+            }
             run_due(&*l);
             save_pending(&*l);
             run_queue(&*l);
