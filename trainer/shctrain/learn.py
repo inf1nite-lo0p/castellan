@@ -186,15 +186,21 @@ def clone_any(policy, opt, obs, mask, ok, size=2048):
     return loss_sum / n, hit / n
 
 
-def improve(policy, critic, opt, b, epochs=4, size=4096, clip=0.2, entropy=0.01, target_kl=0.03):
-    """PPO on one batch of fresh games. Stops early when the policy has moved further from the
-    one that played than target_kl. Returns what happened, for the log."""
+def improve(policy, critic, opt, b, epochs=10, size=512, clip=0.2, entropy=0.01, target_kl=0.03):
+    """PPO on one batch of fresh games: many small steps over it (epochs passes in pieces of
+    `size` decisions). Stops, in the middle of a pass if need be, when the policy has moved
+    further from the one that played than target_kl (measured over the whole batch). Returns
+    what happened, for the log."""
     n = len(b["obs"])
     adv = (b["adv"] - b["adv"].mean()) / (b["adv"].std() + 1e-8)
-    info = {}
+    info, steps, moved = {}, 0, 0.0
+
+    def kl():
+        with torch.no_grad():
+            return (b["logp"] - policy.dist(b["obs"], b["mask"]).log_prob(b["action"])).mean().item()
+
     for epoch in range(epochs):
-        kls = []
-        for idx in torch.randperm(n, device=b["obs"].device).split(size):
+        for i, idx in enumerate(torch.randperm(n, device=b["obs"].device).split(size)):
             d = policy.dist(b["obs"][idx], b["mask"][idx])
             logp = d.log_prob(b["action"][idx])
             ratio = torch.exp(logp - b["logp"][idx])
@@ -206,11 +212,16 @@ def improve(policy, critic, opt, b, epochs=4, size=4096, clip=0.2, entropy=0.01,
             loss.backward()
             nn.utils.clip_grad_norm_(list(policy.parameters()) + list(critic.parameters()), 0.5)
             opt.step()
-            kls.append((b["logp"][idx] - logp).mean().item())
+            steps += 1
             info = {"gain": gain.item(), "entropy": ent.item(), "value_loss": vloss.item()}
-        info["kl"], info["epochs"] = sum(kls) / len(kls), epoch + 1
-        if info["kl"] > target_kl:
+            if i % 8 == 7:
+                moved = kl()
+                if moved > target_kl:
+                    break
+        moved = kl()
+        if moved > target_kl:
             break
+    info.update(kl=moved, epochs=epoch + 1, steps=steps)
     return info
 
 

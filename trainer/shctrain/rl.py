@@ -34,7 +34,7 @@ from . import space as SPACE
 from .paths import RUNS
 
 DEFAULTS = {"every": 100, "home": 100, "hidden": 256, "games": 128, "lr": 3e-4, "entropy": 0.01,
-            "curiosity": 0.003, "epochs": 4, "seed": 5}
+            "curiosity": 0.003, "epochs": 10, "batch": 512, "seed": 5}
 BUILD_ANCHORS = 8
 
 
@@ -195,7 +195,7 @@ class Run:
         b = L.batch(games, self.critic, self.device, curiosity=self.curious, weight=self.st["curiosity"])
         plain = L.batch(games, self.critic, self.device)
         fit = L.explained(plain, self.critic)
-        info = L.improve(self.policy, self.critic, self.opt, b, epochs=self.st["epochs"], entropy=self.st["entropy"])
+        info = L.improve(self.policy, self.critic, self.opt, b, epochs=self.st["epochs"], size=self.st.get("batch", 4096), entropy=self.st["entropy"])
         self.curious.learn(b["obs"])
         scores = sorted(r["score"][0] for r in rows if "id" in r)
         top = max((r for r in rows if "id" in r), key=lambda r: r["score"][0])
@@ -236,7 +236,7 @@ def play(a):
         rate = (run.games - g0) / (time.time() - t0) * 60
         print(f"round {line['round']}: {line['games']} games, {rate:.0f}/min, mean {line['mean']}, top {line['top'][0]}, "
               f"his best play {line['greedy'][0] if line['greedy'] else '-'}, best ever {line['best'][0]}, nothing {line['nothing']:.0%}, "
-              f"value fit {line['value_fit']}, bonus share {line['bonus_share']}, kl {line.get('kl')}, entropy {line.get('entropy')}", flush=True)
+              f"value fit {line['value_fit']}, bonus share {line['bonus_share']}, kl {line.get('kl')}, steps {line.get('steps')}, entropy {line.get('entropy')}", flush=True)
 
 
 def teach(a):
