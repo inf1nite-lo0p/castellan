@@ -91,6 +91,11 @@ pub enum What {
     /// Room left in the granaries, in units of food, and in the armouries, in weapons.
     GranaryRoom,
     ArmoryRoom,
+    /// How many buildings of one kind the player has.
+    Built(i64),
+    /// One field of one building, named by its kind and origin tile as the plan placed it
+    /// (building.rs). No such building: nothing to read, so the wait holds.
+    At { kind: i64, x: i64, y: i64, field: crate::building::Field },
 }
 
 /// A granary's and an armoury's record keep what they hold at the same place as a pile. A granary
@@ -155,6 +160,7 @@ impl What {
                 | What::ArmoryRoom
                 | What::Jobs
                 | What::JobsOpen
+                | What::Built(_)
         )
     }
 }
@@ -227,6 +233,9 @@ fn look(l: &Layout, player: u32, what: What) -> Option<i64> {
         }
         What::GranaryRoom => Some(room(l, player, GRANARY)),
         What::ArmoryRoom => Some(room(l, player, ARMORY)),
+        What::Built(kind) => Some(crate::building::count(l, player, kind)),
+        // Read in `run_queue`, which keeps where the building was found.
+        What::At { .. } => None,
     }
 }
 
@@ -239,6 +248,8 @@ struct Queued {
     base: Option<i64>,
     /// What a `wait ... still` step last saw, and the tick it became that.
     same: Option<(i64, u32)>,
+    /// The building record a `wait at:...` step found last.
+    found: Option<u32>,
 }
 
 #[derive(Default)]
@@ -509,6 +520,7 @@ unsafe extern "thiscall" fn tick_hook(this: u32) {
             if let Some(tick) = Ty::I32.read((*l).tick) {
                 crate::ledger::tick(&*l, tick);
                 crate::works::tick(&*l, tick);
+                crate::building::tick(&*l, tick);
             }
             run_due(&*l);
             save_pending(&*l);
@@ -606,7 +618,17 @@ fn run_queue(l: &'static Layout) {
                     Step::When { what, mode, n } => {
                         // (Going through the buildings or units costs too much for every tick.)
                         let skip = what.scans() && tick % 8 != 0;
-                        let now = if skip { None } else { player.and_then(|pl| look(l, pl, *what)) };
+                        let now = match (*what, player) {
+                            (_, None) => None,
+                            _ if skip => None,
+                            // The building is looked for through the records every 8th tick
+                            // only; once found, its record is checked in place every tick.
+                            (What::At { kind, x, y, field }, Some(pl)) => {
+                                q.found = crate::building::find(l, pl, kind, x, y, q.found, tick % 8 == 0);
+                                q.found.map(|id| crate::building::read(l, id, field))
+                            }
+                            (_, Some(pl)) => look(l, pl, *what),
+                        };
                         let base = if skip { 0 } else { *q.base.get_or_insert(now.unwrap_or(0)) };
                         if let (Mode::Still, Some(v)) = (mode, now) {
                             if q.same.map(|(old, _)| old) != Some(v) {
@@ -686,7 +708,7 @@ pub fn enqueue(lane: usize, text: String, step: Step) -> Result<usize, String> {
         if p.lanes.len() < LANES {
             p.lanes.resize_with(LANES, VecDeque::new);
         }
-        p.lanes[lane].push_back(Queued { text, step, since: None, base: None, same: None });
+        p.lanes[lane].push_back(Queued { text, step, since: None, base: None, same: None, found: None });
         Ok(p.lanes[lane].len())
     })
 }

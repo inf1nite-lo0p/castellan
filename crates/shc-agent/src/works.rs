@@ -228,6 +228,14 @@ pub fn delivered(stamp: i32) -> i64 {
     BOOK.lock().ok().and_then(|b| b.as_ref().and_then(|b| b.works.get(&stamp).map(|w| w.delivered))).unwrap_or(0)
 }
 
+/// What the building with this stamp has delivered so far, and in how many trips.
+pub fn done(stamp: i32) -> (i64, i64) {
+    BOOK.lock()
+        .ok()
+        .and_then(|b| b.as_ref().and_then(|b| b.works.get(&stamp).map(|w| (w.delivered, w.trips))))
+        .unwrap_or((0, 0))
+}
+
 /// Rows `[kind, x, y, "good", delivered, trips, first tick, last tick, "input", taken, looks,
 /// walking, waiting, tiles]`, one for each building whose workers were seen.
 pub fn json() -> String {
