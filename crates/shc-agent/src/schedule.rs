@@ -1059,6 +1059,12 @@ fn run_rules(l: &'static Layout) {
                         let s = pop.get_or_insert_with(|| crate::server::popularity_json(l, pl).ok());
                         s.as_deref().and_then(|s| report_value(s, name))
                     }
+                    // One building: rules look every 8th tick, so it is found afresh each time.
+                    (Some(pl), None) if matches!(r.what, What::At { .. }) => match r.what {
+                        What::At { kind, x, y, field } => crate::building::find(l, pl, kind, x, y, None, true)
+                            .map(|id| crate::building::read(l, id, field)),
+                        _ => None,
+                    },
                     (Some(pl), None) => look(l, pl, r.what),
                     (None, _) => None,
                 };
