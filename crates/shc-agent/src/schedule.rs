@@ -311,6 +311,9 @@ struct Saved {
     norush: bool,
     extra: Vec<i16>,
     last_build: Option<u32>,
+    /// Saved as the game went into its first tick (`at 0 save`), before the tick step, where
+    /// every other save is made after it: such a save is loaded at the same point of a tick.
+    before: bool,
 }
 
 /// How many saved games are kept (each is the size of the data section).
@@ -410,7 +413,7 @@ pub fn perf() -> (u64, u64) {
 }
 
 /// Do the save that was asked for, if any. Game thread, between two ticks.
-fn save_pending(l: &Layout) {
+fn save_pending(l: &Layout, before: bool) {
     let slot = SAVE_REQ.swap(-1, Ordering::AcqRel);
     if slot < 0 {
         return;
@@ -425,6 +428,7 @@ fn save_pending(l: &Layout) {
         norush: NORUSH.load(Ordering::Acquire),
         extra: EXTRA.lock().unwrap_or_else(|e| e.into_inner()).clone(),
         last_build: with(|p| p.last_build),
+        before,
     };
     let mut g = SAVED.lock().unwrap_or_else(|e| e.into_inner());
     if g.len() < SLOTS {
@@ -599,16 +603,27 @@ pub fn diff(slot: usize, max: usize, other: Option<usize>) -> Result<String, Str
 
 /// Do the load that was asked for, if any: the game is back at the saved tick, and the plan as
 /// it stands now (written since) is armed for it. Game thread, between two ticks.
-fn load_pending() {
-    let slot = LOAD_REQ.swap(-1, Ordering::AcqRel);
+///
+/// `before`: the hook is before the tick step (only a save made there is loaded there; the
+/// game then runs its tick step on the loaded state, as it did on the saved one). True when
+/// a load was done.
+fn load_pending(before: bool) -> bool {
+    let slot = LOAD_REQ.load(Ordering::Acquire);
     if slot < 0 {
-        return;
+        return false;
     }
     let g = SAVED.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(Some(s)) = g.get(slot as usize) else { return };
-    let Some((at, size)) = data_section() else { return };
+    let Some(Some(s)) = g.get(slot as usize) else {
+        LOAD_REQ.store(-1, Ordering::Release);
+        return false;
+    };
+    if s.before != before {
+        return false;
+    }
+    LOAD_REQ.store(-1, Ordering::Release);
+    let Some((at, size)) = data_section() else { return false };
     if s.data.len() != size as usize {
-        return;
+        return false;
     }
     // Everything but the sound system's parts (see `live`).
     let mut from = at;
@@ -629,6 +644,7 @@ fn load_pending() {
         p.armed = true;
     });
     LOADS.fetch_add(1, Ordering::AcqRel);
+    true
 }
 
 /// Start the no-rush sweep in this game, also taking out units of the `extra` types; returns
@@ -683,7 +699,20 @@ unsafe extern "thiscall" fn tick_hook(this: u32) {
     // `at 0 save N`: the game as it goes into its first tick. (Not earlier: when the plan is armed
     // the map is still loading, and a game put back to that point crashes.)
     if !l.is_null() && SAVE_REQ.load(Ordering::Acquire) >= 0 && Ty::I32.read((*l).tick) == Some(0) {
-        let _ = catch_unwind(AssertUnwindSafe(|| save_pending(&*l)));
+        let _ = catch_unwind(AssertUnwindSafe(|| save_pending(&*l, true)));
+    }
+    // A save from there is loaded there, and the plan runs its tick-0 part as a restart's arming
+    // does before the first tick.
+    if !l.is_null() && LOAD_REQ.load(Ordering::Acquire) >= 0 {
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            if load_pending(true) {
+                // (The ledger and the work records start afresh after this tick's step: the tick
+                // number went back.)
+                run_due(&*l);
+                run_queue(&*l);
+                run_rules(&*l);
+            }
+        }));
     }
     // The time from one tick to the next, in buckets: a short gap is the game simulating, a long
     // one is a frame in between (drawing, input, waiting).
@@ -709,7 +738,7 @@ unsafe extern "thiscall" fn tick_hook(this: u32) {
     if !l.is_null() {
         // A panic must not cross into the game.
         let _ = catch_unwind(AssertUnwindSafe(|| {
-            load_pending();
+            load_pending(false);
             if let Some(tick) = Ty::I32.read((*l).tick) {
                 crate::ledger::tick(&*l, tick);
                 crate::works::tick(&*l, tick);
@@ -719,7 +748,7 @@ unsafe extern "thiscall" fn tick_hook(this: u32) {
                 crate::econ::tick(&*l, tick);
             }
             run_due(&*l);
-            save_pending(&*l);
+            save_pending(&*l, false);
             run_queue(&*l);
             run_rules(&*l);
             if NORUSH.load(Ordering::Acquire) {
