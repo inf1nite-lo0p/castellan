@@ -75,6 +75,12 @@ pub struct Browser {
     sort: (Col, bool),
     list: Vec<Item>,
     built: Option<(u64, Source, String, u64, (Col, bool))>,
+    /// When the list was last made (new games of a running search: at most every few seconds).
+    built_at: Option<std::time::Instant>,
+    /// Where the chosen game is in the list, and for which list and choice that was worked out.
+    at: Option<usize>,
+    at_for: Option<(u64, Option<Key>)>,
+    list_gen: u64,
     pub chosen: Option<Key>,
     loaded: Loaded,
     loading: Option<Key>,
@@ -132,6 +138,10 @@ impl Browser {
             sort: (Col::Score, true),
             list: Vec::new(),
             built: None,
+            built_at: None,
+            at: None,
+            at_for: None,
+            list_gen: 0,
             chosen: None,
             loaded: Arc::new(Mutex::new(None)),
             loading: None,
@@ -153,12 +163,23 @@ impl Browser {
     }
 
     /// The list, rebuilt when the catalog or the filters change.
-    fn rebuild(&mut self, cat: &Catalog) {
+    /// Makes the list again when something changed. Returns true when new games are waiting
+    /// (the list is made again at most every 4 s for them: it is tens of thousands of rows, and
+    /// a running search logs a game about every second).
+    fn rebuild(&mut self, cat: &Catalog) -> bool {
         let key = (cat.gen, self.source.clone(), self.query.clone(), self.min_score.to_bits(), self.sort);
         if self.built.as_ref() == Some(&key) {
-            return;
+            return false;
+        }
+        if let Some(b) = &self.built {
+            let only_new = (&b.1, &b.2, b.3, b.4) == (&key.1, &key.2, key.3, key.4);
+            if only_new && !self.list.is_empty() && self.built_at.is_some_and(|t| t.elapsed().as_secs_f32() < 4.0) {
+                return true;
+            }
         }
         self.built = Some(key);
+        self.built_at = Some(std::time::Instant::now());
+        self.list_gen += 1;
         let mut list: Vec<Item> = Vec::new();
         let in_runs = |run: &str, game: Option<i64>| -> bool {
             // A milestone file whose game the run's index has: listed once, as the log game.
@@ -253,6 +274,7 @@ impl Browser {
             }
         });
         self.list = list;
+        false
     }
 
     /// The opened game's story, once it is read.
@@ -288,7 +310,9 @@ impl Browser {
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, cat: Arc<Catalog>, s: &Shared, shared: &data::Handle, offline: bool) {
-        self.rebuild(&cat);
+        if self.rebuild(&cat) {
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        }
         if self.loading.is_some() && self.loaded.lock().unwrap().as_ref().map(|l| &l.0) == self.loading.as_ref() {
             self.loading = None;
         }
@@ -418,7 +442,12 @@ impl Browser {
             ui.label(RichText::new(if cat.gen == 0 { "Looking for replays..." } else { "No game matches." }).color(DIM));
             return;
         }
-        let at = self.chosen.as_ref().and_then(|c| self.list.iter().position(|it| &it.key == c));
+        let now = (self.list_gen, self.chosen.clone());
+        if self.at_for.as_ref() != Some(&now) {
+            self.at = self.chosen.as_ref().and_then(|c| self.list.iter().position(|it| &it.key == c));
+            self.at_for = Some(now);
+        }
+        let at = self.at;
         let mut sa = egui::ScrollArea::vertical().auto_shrink([false, false]);
         if self.scroll_to {
             if let Some(k) = at {
