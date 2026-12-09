@@ -1356,7 +1356,8 @@ const HELP: &[&str] = &[
     "policy on|off                 with policy on, the network drives every game restart starts (the plan's own actions still run): every K ticks it reads the town and picks one action of the list among those the mask allows (a build: its cost is in the stores and the nearest tile the game allows to its anchor within 40 tiles and inside home; dropped and drawn again when there is none); its actions are in the results with \"policy\": INDEX",
     "policy watch PATH|off         teacher mode: no network; each action the plan runs that is in the list is written to PATH as a record (observation and mask just before it, a build mapped to the anchor whose tile is nearest to where it went), and a decision tick from which the plan did nothing until the next as nothing",
     "policy prefilter on|off       on (default): a build's search does not ask the game about tiles it refuses anyway (a building on the tile, no stone / iron / oasis or grass near a quarry's / mine's / farm's tile, no stockpile or granary of its own near a stockpile's or later granary's); off asks about every tile (same answers, for checking)",
-    "policy stats                  this game's decisions, their time, placement checks, dropped builds, refusals by kind and reason; in teacher mode the plan's actions mapped and not (why)",
+    "policy stats                  this game's decisions, their time, placement checks, dropped builds, refusals by kind and reason; in teacher mode the plan's actions mapped and not (why), and the time reading the observation's detail by group (obs_us)",
+    "policy spotcheck TYPE [STEP]  the observation's free 3x3 spots (open tiles: on the map, no building, a walker may step out) against the game's placement check for TYPE at every STEP-th tile of home (default 4): agreement for each way the game's tile may sit in the spot",
     "unload                        remove the agent from the game",
 ];
 

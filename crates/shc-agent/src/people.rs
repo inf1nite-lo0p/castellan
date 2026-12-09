@@ -488,6 +488,12 @@ pub fn drink() -> (i64, i64) {
         .unwrap_or((0, 0))
 }
 
+/// The longest campfire wait now and the workers on a break, at the last look ((0, 0) before
+/// the game's first look).
+pub fn waits_now() -> (i64, i64) {
+    BOOK.lock().ok().and_then(|g| g.as_ref().map(|b| (b.longest_now, b.on_break_now))).unwrap_or((0, 0))
+}
+
 /// The idle count at the last look.
 pub fn idle_now() -> i64 {
     BOOK.lock().ok().and_then(|g| g.as_ref().map(|b| b.idle_now)).unwrap_or(0)

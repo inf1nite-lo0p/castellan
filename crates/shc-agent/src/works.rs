@@ -363,6 +363,24 @@ pub fn json() -> String {
     shc_core::json::array(rows)
 }
 
+/// Totals so far over all of the player's buildings of each kind: (kind, [looks at its workers,
+/// looks that found one walking, looks that found one standing at its workplace with nothing to
+/// do, goods delivered]). Every count only grows through a game (a deleted building's stay), so the
+/// difference of two readings is what happened between them. Sorted by kind.
+pub fn by_kind() -> Vec<(i64, [i64; 4])> {
+    let Ok(book) = BOOK.lock() else { return Vec::new() };
+    let Some(b) = book.as_ref() else { return Vec::new() };
+    let mut out: std::collections::BTreeMap<i64, [i64; 4]> = std::collections::BTreeMap::new();
+    for w in b.works.values() {
+        let e = out.entry(w.kind).or_insert([0; 4]);
+        e[0] += w.looks;
+        e[1] += w.walking;
+        e[2] += w.waiting;
+        e[3] += w.delivered;
+    }
+    out.into_iter().collect()
+}
+
 /// The tick of the first delivery of the building with this stamp (0: none yet).
 pub fn first(stamp: i32) -> i64 {
     BOOK.lock().ok().and_then(|b| b.as_ref().and_then(|b| b.works.get(&stamp).map(|w| w.first))).unwrap_or(0)

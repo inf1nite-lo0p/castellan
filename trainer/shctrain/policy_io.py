@@ -8,13 +8,15 @@ Weights (`policy load PATH`):
     (row-major: W1[j][i] is input i to hidden unit j). logits = W3 tanh(W2 tanh(W1 x + b1) + b2) + b3.
 
 Records (`policy record PATH`, `policy watch PATH`): a 64-byte header
-    "SHCR", u32 version 1, u32 header size 64, u32 record size, u32 spec hash, u32 n_obs, u32 n_act,
+    "SHCR", u32 version 2 (1 is read too), u32 header size 64, u32 record size, u32 spec hash, u32 n_obs, u32 n_act,
     u32 mask bytes, u32 every (K), u32 mode (0 policy, 1 teacher), u64 seed, u32 home, u32 greedy, 8 zero bytes
 then fixed-size records:
     u32 tick, i32 gold, i32 people, u32 action, f32 logp, u8 source (0 policy, 1 teacher, 2 teacher
     "nothing"), u8 accepted, u16 refusal code (REFUSALS), i16 x, i16 y (a build's tile, else -1),
     u8 dropped (builds drawn and dropped for want of a tile), u8 flags (1 greedy, 2 outside home,
-    4 not its anchor's exact tile), u16 zero, f32 obs[n_obs], mask bytes (action i allowed = bit
+    4 not its anchor's exact tile), u16 anchor_off (a build's tiles from its anchor's resolved tile
+    to where it went: a teacher build's distance from the recorded action's tile, 0 for a policy
+    build; 0xFFFF not a build; always 0 in version 1 files, read as None), f32 obs[n_obs], mask bytes (action i allowed = bit
     i % 8 of byte i // 8), zero padding to a multiple of 4.
 
 numpy is not needed (struct and array only); `columns` gives flat arrays a trainer can wrap.
@@ -30,6 +32,7 @@ SOURCES = ["policy", "teacher", "nothing"]
 HEADER = struct.Struct("<4sIIIIIIIIIQII8s")
 FIXED = struct.Struct("<IiiIfBBHhhBBH")
 WEIGHTS_HEAD = struct.Struct("<4sIIIIII")
+NO_OFF = 0xFFFF
 
 
 def _le(a):
@@ -45,45 +48,48 @@ def record_size(n_obs, n_act):
 def read_header(b):
     (magic, version, head, size, spec_hash, n_obs, n_act, mask_bytes, every, mode, seed, home, greedy,
      _) = HEADER.unpack_from(b, 0)
-    if magic != b"SHCR" or version != 1 or head != HEADER.size:
-        raise ValueError("not a version 1 record file")
+    if magic != b"SHCR" or version not in (1, 2) or head != HEADER.size:
+        raise ValueError("not a version 1 or 2 record file")
     if size != record_size(n_obs, n_act) or mask_bytes != (n_act + 7) // 8:
         raise ValueError("record size does not match n_obs and n_act")
-    return {"hash": spec_hash, "n_obs": n_obs, "n_act": n_act, "record_size": size, "every": every,
+    return {"version": version, "hash": spec_hash, "n_obs": n_obs, "n_act": n_act, "record_size": size, "every": every,
             "teacher": bool(mode), "seed": seed, "home": home, "greedy": bool(greedy)}
 
 
 def read_records(path):
     """(header, records): each record a dict with tick, gold, people, action, logp, source
-    ("policy" / "teacher" / "nothing"), accepted, refusal (name), x, y, dropped, flags, obs (list
-    of float), mask (list of bool). A partial record at the end (a game cut off) is left out."""
+    ("policy" / "teacher" / "nothing"), accepted, refusal (name), x, y, dropped, flags, anchor_off
+    (None: not a build, or a version 1 file), obs (list of float), mask (list of bool). A partial record at the end (a game cut off) is left out."""
     with open(path, "rb") as f:
         b = f.read()
     h = read_header(b)
     n_obs, n_act, size = h["n_obs"], h["n_act"], h["record_size"]
     out = []
     for at in range(HEADER.size, len(b) - size + 1, size):
-        tick, gold, people, action, logp, source, accepted, code, x, y, dropped, flags, _ = FIXED.unpack_from(b, at)
+        tick, gold, people, action, logp, source, accepted, code, x, y, dropped, flags, off = FIXED.unpack_from(b, at)
         obs = _le(array.array("f", b[at + 32:at + 32 + 4 * n_obs])).tolist()
         m = b[at + 32 + 4 * n_obs:at + 32 + 4 * n_obs + (n_act + 7) // 8]
         out.append({"tick": tick, "gold": gold, "people": people, "action": action, "logp": logp,
                     "source": SOURCES[source] if source < len(SOURCES) else source, "accepted": bool(accepted),
                     "refusal": REFUSALS[code] if code < len(REFUSALS) else code, "x": x, "y": y,
-                    "dropped": dropped, "flags": flags, "obs": obs,
+                    "dropped": dropped, "flags": flags,
+                    "anchor_off": None if h["version"] < 2 or off == NO_OFF else off, "obs": obs,
                     "mask": [bool(m[i >> 3] >> (i & 7) & 1) for i in range(n_act)]})
     return h, out
 
 
 def columns(path):
     """(header, cols): the records as flat columns, fast: "obs" an array('f') of n * n_obs,
-    "mask" bytes of n * mask_bytes (packed as in the file), and one array per fixed field."""
+    "mask" bytes of n * mask_bytes (packed as in the file), and one array per fixed field
+    ("anchor_off" as in the file: 0xFFFF not a build; 0 throughout in a version 1 file)."""
     with open(path, "rb") as f:
         b = f.read()
     h = read_header(b)
     n_obs, size = h["n_obs"], h["record_size"]
     mb = (h["n_act"] + 7) // 8
     n = (len(b) - HEADER.size) // size
-    names = ["tick", "gold", "people", "action", "logp", "source", "accepted", "code", "x", "y", "dropped", "flags"]
+    names = ["tick", "gold", "people", "action", "logp", "source", "accepted", "code", "x", "y", "dropped", "flags",
+             "anchor_off"]
     cols = {k: [] for k in names}
     obs, mask = array.array("f"), bytearray()
     for i in range(n):

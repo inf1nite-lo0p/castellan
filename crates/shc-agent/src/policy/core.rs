@@ -25,7 +25,7 @@
 //! ```text
 //! header, 64 bytes:
 //! 0   4 bytes  "SHCR"
-//! 4   u32      version = 1
+//! 4   u32      version = 2 (1: the same but bytes 30..32 of a record always zero)
 //! 8   u32      header size = 64
 //! 12  u32      record size (bytes)
 //! 16  u32      spec hash
@@ -52,7 +52,9 @@
 //! 28  u8       builds sampled and dropped because no tile was found (policy mode)
 //! 29  u8       flags: 1 greedy, 2 the build landed outside home (teacher), 4 the build's tile
 //!              is not the tile its anchor resolves to (teacher: nearest anchor, not exact)
-//! 30  u16      zero
+//! 30  u16      anchor_off: a build's tiles (Chebyshev) from its anchor's resolved tile to where
+//!              the building went (teacher: how far the plan's building is from the recorded
+//!              action's tile; policy: 0); 0xFFFF for an action that is not a build
 //! 32  f32[n_obs]   observation
 //! ..  u8[mask bytes] mask: action i possible = bit (i % 8) of byte i / 8
 //! ..  zero padding to a multiple of 4
@@ -179,6 +181,48 @@ pub struct Town {
     /// Per `Space::types`: a building of which a player has one only, and has it (the
     /// marketplace: a second one is ordered and never stands).
     pub one_only: Vec<bool>,
+
+    // ---- the detail (appended to the observation after the totals above) ----
+    /// Per `Space::types`, over all of the player's buildings of its kind: workers needed and
+    /// present now; over the recent window (`Window`): looks at their workers, of them walking,
+    /// standing at the workplace with nothing to do, and goods delivered; the mean one-way walk
+    /// (tiles) of those that walk to something (None: none stands).
+    pub need: Vec<i64>,
+    pub have: Vec<i64>,
+    pub window: Vec<Window>,
+    pub walk: Vec<Option<f64>>,
+    /// Per anchor but `same` (`PLACE_ANCHORS`): tiles from home (Chebyshev), 3x3 spots free near
+    /// it within 10 and 40 tiles (inside home), own buildings within 10 tiles.
+    pub anchor_dist: [i64; PLACE_ANCHORS],
+    pub free10: [i64; PLACE_ANCHORS],
+    pub free40: [i64; PLACE_ANCHORS],
+    pub own10: [i64; PLACE_ANCHORS],
+    /// Standing trees within 20 and 40 tiles of the home stockpile and of the woodcutter's hut
+    /// nearest to it (0 0 with no hut).
+    pub trees_home: [i64; 2],
+    pub trees_hut: [i64; 2],
+    /// Tiles at home: stone, iron, farm ground (oasis or grass) with no building on it.
+    pub stone_home: i64,
+    pub iron_home: i64,
+    pub farm_home: i64,
+    /// Ticks the longest-waiting peasant has stood at the campfire; workers (units with a
+    /// workplace); of them walking now; on a break at a good or bad thing.
+    pub idle_longest: i64,
+    pub workers: i64,
+    pub walking_now: i64,
+    pub on_break: i64,
+}
+
+/// The anchors that have a place of their own (all but `same`, whose place is per type).
+pub const PLACE_ANCHORS: usize = 7;
+
+/// One kind's worker counts over the recent window.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Window {
+    pub looks: i64,
+    pub walking: i64,
+    pub waiting: i64,
+    pub delivered: i64,
 }
 
 /// Where a bought good is stored: food in a granary, weapons and armour in an armoury, the rest
@@ -250,6 +294,18 @@ pub fn obs_names(s: &Space) -> Vec<String> {
     v.extend(s.goods.iter().map(|g| format!("sell:{}", g.0)));
     v.push("has_market".into());
     v.push("has_granary".into());
+    // The detail, after the totals (their order is unchanged).
+    for what in ["need", "staffed", "walking", "waiting", "delivered", "walk"] {
+        v.extend(s.types.iter().map(|t| format!("{what}:{}", t.0)));
+    }
+    for what in ["anchor", "dist", "free10", "free40", "own10"] {
+        v.extend(ANCHORS[..PLACE_ANCHORS].iter().map(|a| format!("{what}:{a}")));
+    }
+    v.extend(
+        ["trees20:stockpile", "trees40:stockpile", "trees20:hut", "trees40:hut", "stone_home", "iron_home", "farm_home", "idle_longest", "workers", "walking_now", "on_break"]
+            .iter()
+            .map(|n| n.to_string()),
+    );
     v
 }
 
@@ -264,6 +320,14 @@ fn slog(x: i64, cap: f64) -> f32 {
 /// 300; beds, idle, open jobs / 50; popularity / 100; report lines / 24; tax / 11; rations / 4;
 /// work speed / 200; food months (x10) / 600 (at most 1); jobs / 300; goods log-scaled to 1000;
 /// buildings of a type / 20; asleep 0 / 1; prices (for 5) / 1000; marketplace, granary 0 / 1.
+///
+/// The detail after them: per type, workers needed / 50, present / needed, of the window's looks
+/// at its workers the share walking and the share waiting with nothing to do, goods delivered in
+/// the window log-scaled to 200, the mean walk / 100 tiles (0: none); per anchor but `same`, 0 / 1
+/// it exists, tiles from home / 100, free 3x3 spots within 10 / 441 and within 40 / 6561, own
+/// buildings within 10 / 50; trees log-scaled to 500; stone and iron tiles log-scaled to 2000,
+/// farm tiles to 10000; the longest campfire wait log-scaled to 6400 ticks; workers / 300; of
+/// them walking now and on a break, as shares (0 with no workers).
 pub fn observe(s: &Space, t: &Town) -> Vec<f32> {
     let mut v = Vec::with_capacity(19 + 4 * s.goods.len() + 2 * s.types.len() + 2);
     let per = |x: i64, d: f64| (x as f64 / d) as f32;
@@ -301,6 +365,31 @@ pub fn observe(s: &Space, t: &Town) -> Vec<f32> {
     }
     v.push(t.market as u8 as f32);
     v.push(t.granary as u8 as f32);
+    // ---- the detail ----
+    let share = |a: i64, b: i64| if b > 0 { (a as f64 / b as f64) as f32 } else { 0.0 };
+    let n = s.types.len();
+    let win = |i: usize| t.window.get(i).copied().unwrap_or_default();
+    v.extend((0..n).map(|i| per(at(&t.need, i), 50.0)));
+    v.extend((0..n).map(|i| share(at(&t.have, i), at(&t.need, i))));
+    v.extend((0..n).map(|i| share(win(i).walking, win(i).looks)));
+    v.extend((0..n).map(|i| share(win(i).waiting, win(i).looks)));
+    v.extend((0..n).map(|i| slog(win(i).delivered, 200.0)));
+    v.extend((0..n).map(|i| t.walk.get(i).copied().flatten().map_or(0.0, |w| (w / 100.0) as f32)));
+    v.extend((0..PLACE_ANCHORS).map(|a| t.anchors[a] as u8 as f32));
+    v.extend(t.anchor_dist.iter().map(|&d| per(d, 100.0)));
+    v.extend(t.free10.iter().map(|&c| per(c, 441.0)));
+    v.extend(t.free40.iter().map(|&c| per(c, 6561.0)));
+    v.extend(t.own10.iter().map(|&c| per(c, 50.0)));
+    for c in t.trees_home.iter().chain(&t.trees_hut) {
+        v.push(slog(*c, 500.0));
+    }
+    v.push(slog(t.stone_home, 2000.0));
+    v.push(slog(t.iron_home, 2000.0));
+    v.push(slog(t.farm_home, 10000.0));
+    v.push(slog(t.idle_longest, 6400.0));
+    v.push(per(t.workers, 300.0));
+    v.push(share(t.walking_now, t.workers));
+    v.push(share(t.on_break, t.workers));
     v
 }
 
@@ -541,9 +630,14 @@ pub struct Record {
     pub y: i16,
     pub dropped: u8,
     pub flags: u8,
+    /// A build's tiles from its anchor's resolved tile (`NO_OFF`: not a build).
+    pub off: u16,
     pub obs: Vec<f32>,
     pub mask: Vec<bool>,
 }
+
+pub const RECORD_VERSION: u32 = 2;
+pub const NO_OFF: u16 = 0xFFFF;
 
 pub fn mask_bytes(n_act: usize) -> usize {
     n_act.div_ceil(8)
@@ -557,7 +651,7 @@ impl Header {
     pub fn encode(&self) -> Vec<u8> {
         let mut b = Vec::with_capacity(RECORD_HEADER);
         b.extend_from_slice(RECORD_MAGIC);
-        for v in [1, RECORD_HEADER as u32, record_size(self.n_obs as usize, self.n_act as usize) as u32, self.hash, self.n_obs, self.n_act] {
+        for v in [RECORD_VERSION, RECORD_HEADER as u32, record_size(self.n_obs as usize, self.n_act as usize) as u32, self.hash, self.n_obs, self.n_act] {
             b.extend_from_slice(&v.to_le_bytes());
         }
         b.extend_from_slice(&(mask_bytes(self.n_act as usize) as u32).to_le_bytes());
@@ -572,8 +666,8 @@ impl Header {
 
     #[cfg_attr(not(test), allow(dead_code))] // (the agent writes records; Python and the tests read them)
     pub fn decode(b: &[u8]) -> Result<Header, String> {
-        if b.len() < RECORD_HEADER || &b[..4] != RECORD_MAGIC || u32_at(b, 4) != 1 || u32_at(b, 8) as usize != RECORD_HEADER {
-            return Err("not a version 1 record file".into());
+        if b.len() < RECORD_HEADER || &b[..4] != RECORD_MAGIC || u32_at(b, 4) != RECORD_VERSION || u32_at(b, 8) as usize != RECORD_HEADER {
+            return Err(format!("not a version {RECORD_VERSION} record file"));
         }
         let h = Header {
             hash: u32_at(b, 16),
@@ -604,7 +698,8 @@ impl Record {
         out.extend_from_slice(&self.code.to_le_bytes());
         out.extend_from_slice(&self.x.to_le_bytes());
         out.extend_from_slice(&self.y.to_le_bytes());
-        out.extend_from_slice(&[self.dropped, self.flags, 0, 0]);
+        out.extend_from_slice(&[self.dropped, self.flags]);
+        out.extend_from_slice(&self.off.to_le_bytes());
         for v in &self.obs {
             out.extend_from_slice(&v.to_le_bytes());
         }
@@ -636,6 +731,7 @@ impl Record {
             y: i16_at(26),
             dropped: b[28],
             flags: b[29],
+            off: u16::from_le_bytes([b[30], b[31]]),
             obs,
             mask: (0..n_act).map(|i| b[m0 + i / 8] >> (i % 8) & 1 == 1).collect(),
         }
@@ -787,6 +883,45 @@ mod tests {
         assert_eq!(at("buy:bread"), 0.06);
     }
 
+    #[test]
+    fn the_detail_comes_after_the_totals_and_matches_its_names() {
+        let s = space();
+        let mut t = town(&s);
+        let n = obs_names(&s);
+        let totals = 19 + 3 * s.goods.len() + 2 * s.types.len() + 2;
+        // The totals keep their place; the detail follows.
+        assert_eq!(n[totals - 1], "has_granary");
+        assert_eq!(n[totals], "need:54");
+        assert_eq!(n.len(), totals + 6 * s.types.len() + 5 * PLACE_ANCHORS + 11);
+        (t.need, t.have) = (vec![4, 0], vec![3, 0]);
+        t.window = vec![Window { looks: 10, walking: 4, waiting: 1, delivered: 200 }, Window::default()];
+        t.walk = vec![Some(25.0), None];
+        t.anchor_dist[A_PILE] = 50;
+        t.free40[A_KEEP] = 6561;
+        t.own10[A_STONE] = 5;
+        (t.workers, t.walking_now, t.on_break) = (20, 5, 2);
+        let o = observe(&s, &t);
+        assert_eq!(o.len(), n.len());
+        let at = |name: &str| o[n.iter().position(|x| x == name).unwrap_or_else(|| panic!("{name}"))];
+        assert_eq!(at("need:54"), 0.08);
+        assert_eq!(at("staffed:54"), 0.75);
+        assert_eq!(at("staffed:80"), 0.0);
+        assert_eq!(at("walking:54"), 0.4);
+        assert_eq!(at("waiting:54"), 0.1);
+        assert_eq!(at("delivered:54"), 1.0);
+        assert_eq!(at("walking:80"), 0.0);
+        assert_eq!(at("walk:54"), 0.25);
+        assert_eq!(at("walk:80"), 0.0);
+        assert_eq!(at("anchor:keep"), 1.0);
+        assert_eq!(at("anchor:granary"), 0.0);
+        assert_eq!(at("dist:stockpile"), 0.5);
+        assert_eq!(at("free40:keep"), 1.0);
+        assert_eq!(at("own10:stone"), 0.1);
+        assert_eq!(at("walking_now"), 0.25);
+        assert_eq!(at("on_break"), 0.1);
+        assert!(!n.iter().any(|x| x.ends_with(":same") && !x.starts_with("build")));
+    }
+
     /// A 2-input, 2-2 hidden, 3-action network worked out by hand.
     fn tiny() -> Vec<u8> {
         let mut b = Vec::new();
@@ -879,6 +1014,7 @@ mod tests {
             y: -1,
             dropped: 2,
             flags: 6,
+            off: 37,
             obs: vec![0.25, -1.0, 3.5],
             mask: vec![true, false, false, true, false, false, false, false, false, true],
         };
@@ -900,10 +1036,10 @@ mod tests {
         let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
         assert_eq!(
             hex,
-            "53484352010000004000000030000000efbeadde030000000a00000002000000640000000100000002000000010000006400000000000000\
+            "53484352020000004000000030000000efbeadde030000000a00000002000000640000000100000002000000010000006400000000000000\
              0000000000000000\
              2c010000fbffffff2a00000009000000\
-             0000c0bf01000400d200ffff02060000\
+             0000c0bf01000400d200ffff02062500\
              0000803e000080bf00006040\
              09020000"
         );
