@@ -933,7 +933,7 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
             done(ok().int("tick", tick).int("pending", n as i64).finish())
         }
         "queue" => {
-            // queue [#LANE] ACTION... | queue [#LANE] wait tick|people|GOOD N | queue patience N
+            // queue [#LANE] ACTION... | queue [#LANE] wait WHAT [below|up|down] N | queue patience N
             let l = layout()?;
             let mut args = &req.args[..];
             if args.first() == Some(&"patience") {
@@ -950,16 +950,38 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
                 args = &args[1..];
             }
             let rest = args.join(" ");
-            let sub = Request::parse(&rest).ok_or("missing the step (an action, or wait tick|people|GOOD N)")?;
+            let sub = Request::parse(&rest).ok_or("missing the step (an action, or wait WHAT [below|up|down] N)")?;
             let step = if sub.cmd == "wait" {
-                let n = sub.int(1, "amount")?;
-                if !(0..=u32::MAX as i64).contains(&n) {
-                    return Err("the amount must be 0 or more".into());
+                use schedule::{Mode, What};
+                let what = sub.str(0, "tick, people, popularity, food, mood, beds, unstaffed or a good")?;
+                let (mode, at) = match sub.args.get(1).copied() {
+                    Some("below") => (Mode::Below, 2),
+                    Some("up") => (Mode::Up, 2),
+                    Some("down") => (Mode::Down, 2),
+                    _ => (Mode::AtLeast, 1),
+                };
+                let n = sub.int(at, "amount")?;
+                if !(-1_000_000..=u32::MAX as i64).contains(&n) {
+                    return Err("the amount is out of range".into());
                 }
-                match sub.str(0, "tick, people or a good")? {
-                    "tick" => schedule::Step::Tick(n as u32),
-                    "people" => schedule::Step::People(n),
-                    good => schedule::Step::Good { id: good_arg(l, good)?.id, n },
+                let what = match what {
+                    "tick" => {
+                        if at != 1 || n < 0 {
+                            return Err("wait tick takes a tick, 0 or more, and nothing else".into());
+                        }
+                        return_tick(n as u32)
+                    }
+                    "people" => Ok(What::People),
+                    "popularity" => Ok(What::Popularity),
+                    "food" => Ok(What::Food),
+                    "mood" => Ok(What::Mood),
+                    "beds" => Ok(What::Beds),
+                    "unstaffed" => Ok(What::Unstaffed),
+                    good => Ok(What::Good(good_arg(l, good)?.id)),
+                };
+                match what {
+                    Ok(what) => schedule::Step::When { what, mode, n },
+                    Err(step) => step,
                 }
             } else {
                 schedule::Step::Do(
@@ -1095,7 +1117,7 @@ const HELP: &[&str] = &[
     "watch on|off                  note every command the game runs (its id and parameters)",
     "watch                         the commands noted since the last `watch`",
     "seed [N]                      the random seed games start from (restart uses it); set it to replay a recorded game (offline only)",
-    "queue [#LANE] ACTION...       plan an action with no tick: it runs when the steps before it in its lane (0..=7) are done and the game allows it (a building: the first tick its cost is in your stores). Also: queue wait tick|people|GOOD N; queue patience TICKS (how long a step may wait before it is dropped; default 4000)",
+    "queue [#LANE] ACTION...       plan an action with no tick: it runs when the steps before it in its lane (0..=7) are done and the game allows it (a building: the first tick its cost is in your stores). Also: queue wait tick N; queue wait WHAT [below|up|down] N, WHAT = people, popularity, food (granary), mood (popularity's points a month), beds (free housing), unstaffed (buildings short of workers) or a good: at least N, under N, or risen / fallen by N since the step's turn came; queue patience TICKS (how long a step may wait before it is dropped; default 4000)",
     "save SLOT | at TICK save SLOT keep the game as it stands at the end of that tick, in memory (slots 0..=3; offline only)",
     "load SLOT                     put the game back as saved, at once, and arm the plan written since: plan clear, at ..., queue ..., load SLOT (same match only)",
     "saved [drop [SLOT]]           what is saved: [[slot, tick, bytes]...]; drop frees it",
@@ -1432,6 +1454,18 @@ pub(crate) fn state_json(l: &Layout, player: u32) -> String {
         .raw("stock", &goods(l.goods_stock))
         .raw("pending", &goods(l.goods_pending));
     o.finish()
+}
+
+/// A `wait tick` step, as the "not a When" side of the queue parser.
+fn return_tick(t: u32) -> Result<schedule::What, schedule::Step> {
+    Err(schedule::Step::Tick(t))
+}
+
+/// The popularity report's total for `player`: the points popularity moves by each month.
+pub(crate) fn mood(l: &Layout, player: u32) -> Option<i64> {
+    let s = popularity_json(l, player).ok()?;
+    let at = s.find("\"total\":")? + 8;
+    s[at..].split(|c| c == ',' || c == '}').next()?.trim().parse().ok()
 }
 
 /// The `popularity` reply for `player`. Reads only.
