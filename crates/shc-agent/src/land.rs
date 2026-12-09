@@ -1,0 +1,343 @@
+//! The map as a player sees it, once per map: the ground of every tile, its height, where a
+//! walker may step, the game's own walking regions, every tree and ore, each player's keep,
+//! campfire, stockpile and granary, and how far a walker from the keep and the stockpile has to
+//! go to each resource. Facts only: nothing here says what is good.
+//!
+//! Everything is read in place from the game's per-tile arrays (atlas/mechanics/map_data.md in
+//! the trainer's notes has how each was found and checked). A tile (x, y) of the 400x400 grid is
+//! on the map when `VALID[y * 400 + x] != 0`; its index in every per-tile array is
+//! `ROWS[y].start + x` (ROWS: 12-byte entries, the first i32 the start).
+//!
+//! Walking: the game keeps, for every tile, a byte with one bit per direction a walker may step
+//! out of it (`WALK`, bit k = direction `DIRS[k]`). It is computed by the game (0x491B90) from
+//! the tile flags (buildings, trees, rock, cliff lines, walls) and the height: a step may not
+//! climb or drop more than 16. The game also labels every tile with a region (`REGION`): the
+//! tiles a walker can reach from each other share it (0: none). A breadth-first search over
+//! `WALK` from one tile reaches exactly the tiles of its region (checked on Aw-Lub for all
+//! three large regions), so distances here are that search's step counts (8 directions, every
+//! step the same: atlas/mechanics/map.md measured walks against it).
+
+use std::collections::VecDeque;
+
+use shc_core::addresses::Layout;
+use shc_core::json::{array, Obj};
+
+pub const MAP: u32 = 0xFB_B5E8;
+const ROWS: u32 = 0xB3_2340;
+const VALID: u32 = 0x9A_9CD8;
+const FLAGS: u32 = MAP + 0x16_5160; // u32
+const GROUND: u32 = MAP + 0x1B_3FE0; // u8
+const BUILDING: u32 = MAP + 0x20_29B0; // i16: building record id
+const HEIGHT: u32 = MAP + 0x29_FA30; // u8
+const REGION: u32 = MAP + 0x36_3ED0; // i16
+const WALK: u32 = MAP + 0x38_B2F0; // u8: one bit per direction
+pub const SIZE: i32 = 400;
+
+/// The map's objects (trees): records of 0x9C bytes at `OBJECTS + id * 0x9C`, id 1..; the
+/// table's i32 at +0x10 is one past the highest id in use (the game's allocator, 0x4E9640).
+pub const OBJECTS: u32 = 0x161_BEE0;
+pub const OBJECT_STRIDE: u32 = 0x9C;
+const OBJECT_MAX: u32 = 2000;
+// Object record fields (i16): +0x60 state (0 free), +0x62 kind, +0x7E x, +0x80 y, +0x92 1/2
+// while a woodcutter cuts it (0 untouched), +0x94 cuts left (9 for a grown tree, falls by one a
+// chop), +0x96 cuts when whole, +0x9C stage (3 standing, 5 felled until the record goes).
+pub const OBJ_STATE: u32 = 0x60;
+pub const OBJ_KIND: u32 = 0x62;
+pub const OBJ_X: u32 = 0x7E;
+pub const OBJ_Y: u32 = 0x80;
+pub const OBJ_CUT: u32 = 0x92;
+pub const OBJ_LEFT: u32 = 0x94;
+pub const OBJ_FULL: u32 = 0x96;
+pub const OBJ_STAGE: u32 = 0x9C;
+
+/// Direction k of the walk byte's bit k: (dx, dy). The game's table at 0x6777EC.
+pub const DIRS: [(i32, i32); 8] = [(0, -1), (1, -1), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1)];
+
+// Tile flags (`FLAGS`) a player sees as resources.
+pub const F_STONE: u32 = 0x2_0000;
+pub const F_PITCH: u32 = 0x4_0000;
+pub const F_IRON: u32 = 0x8_0000;
+
+// Building kinds.
+const KEEP: i64 = 41;
+const CAMPFIRE: i64 = 55;
+const PILE: i64 = 10;
+const GRANARY: i64 = 19;
+
+fn r8(a: u32) -> i64 {
+    unsafe { *(a as *const u8) as i64 }
+}
+fn r16(a: u32) -> i64 {
+    unsafe { (a as *const i16).read_unaligned() as i64 }
+}
+fn r32(a: u32) -> i64 {
+    unsafe { (a as *const u32).read_unaligned() as i64 }
+}
+
+pub fn on_map(x: i32, y: i32) -> bool {
+    (0..SIZE).contains(&x) && (0..SIZE).contains(&y) && r8(VALID + (y * SIZE + x) as u32) != 0
+}
+
+/// A tile's index in the per-tile arrays (on the map only).
+pub fn index(x: i32, y: i32) -> u32 {
+    (unsafe { ((ROWS + 12 * y as u32) as *const i32).read_unaligned() } + x) as u32
+}
+
+pub fn walk(x: i32, y: i32) -> i64 {
+    r8(WALK + index(x, y))
+}
+pub fn flags(x: i32, y: i32) -> i64 {
+    r32(FLAGS + 4 * index(x, y))
+}
+pub fn region(x: i32, y: i32) -> i64 {
+    r16(REGION + 2 * index(x, y))
+}
+
+/// One layer as run-length rows: for each y, `[x0, v, n, v, n, ...]` from the first tile on the
+/// map in that row (`[]` for a row with none): n tiles of value v, then the next run.
+fn rle(f: impl Fn(i32, i32) -> i64) -> String {
+    let mut rows = Vec::with_capacity(SIZE as usize);
+    for y in 0..SIZE {
+        let mut row: Vec<i64> = Vec::new();
+        let mut run: Option<(i64, i64)> = None;
+        for x in 0..SIZE {
+            if !on_map(x, y) {
+                continue;
+            }
+            if row.is_empty() {
+                row.push(x as i64);
+            }
+            let v = f(x, y);
+            run = match run {
+                Some((rv, n)) if rv == v => Some((rv, n + 1)),
+                Some((rv, n)) => {
+                    row.push(rv);
+                    row.push(n);
+                    Some((v, 1))
+                }
+                None => Some((v, 1)),
+            };
+        }
+        if let Some((rv, n)) = run {
+            row.push(rv);
+            row.push(n);
+        }
+        rows.push(format!("[{}]", row.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(",")));
+    }
+    array(rows)
+}
+
+/// Steps from the nearest source to every tile, over the walk bits (-1: not reached), by
+/// `y * 400 + x`.
+pub fn bfs(sources: &[(i32, i32)]) -> Vec<i32> {
+    let mut dist = vec![-1i32; (SIZE * SIZE) as usize];
+    let mut q = VecDeque::new();
+    for &(x, y) in sources {
+        let i = (y * SIZE + x) as usize;
+        if on_map(x, y) && dist[i] < 0 {
+            dist[i] = 0;
+            q.push_back((x, y));
+        }
+    }
+    while let Some((x, y)) = q.pop_front() {
+        let m = walk(x, y);
+        let d = dist[(y * SIZE + x) as usize] + 1;
+        for (k, (dx, dy)) in DIRS.iter().enumerate() {
+            let (nx, ny) = (x + dx, y + dy);
+            if m >> k & 1 == 1 && on_map(nx, ny) {
+                let i = (ny * SIZE + nx) as usize;
+                if dist[i] < 0 {
+                    dist[i] = d;
+                    q.push_back((nx, ny));
+                }
+            }
+        }
+    }
+    dist
+}
+
+/// Where a walker starts from or stops at these buildings: the tiles of their footprints a
+/// walker may step out of (a keep's floor) and the tiles touching them that it may.
+fn around(l: &Layout, ids: &[i64]) -> Vec<(i32, i32)> {
+    if ids.is_empty() {
+        return Vec::new();
+    }
+    let at = |id: i64| {
+        let rec = l.buildings + id as u32 * l.building_stride;
+        (r16(rec + l.building.x) as i32, r16(rec + l.building.y) as i32)
+    };
+    // The records' origins, widened by the largest footprint (a keep is up to 15x15).
+    let (mut x0, mut y0, mut x1, mut y1) = (SIZE, SIZE, 0, 0);
+    for &id in ids {
+        let (x, y) = at(id);
+        (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+    }
+    let foot = |x: i32, y: i32| on_map(x, y) && ids.contains(&r16(BUILDING + 2 * index(x, y)));
+    let mut out = Vec::new();
+    for y in y0 - 2..y1 + 18 {
+        for x in x0 - 2..x1 + 18 {
+            if on_map(x, y) && walk(x, y) != 0 && (foot(x, y) || DIRS.iter().any(|(dx, dy)| foot(x + dx, y + dy))) {
+                out.push((x, y));
+            }
+        }
+    }
+    out
+}
+
+/// Steps from a player's keep and from its stockpiles (all piles) to every tile.
+pub fn from_home(l: &Layout, player: i64) -> (Vec<i32>, Vec<i32>) {
+    (bfs(&around(l, &all_of(l, player, KEEP))), bfs(&around(l, &all_of(l, player, PILE))))
+}
+
+/// Steps from `dist`'s sources to a resource tile: to the tile itself if walkable, else to the
+/// nearest walkable tile touching it (where a worker stands to work it). -1: not reachable.
+pub fn to(dist: &[i32], x: i32, y: i32) -> i64 {
+    let at = |x: i32, y: i32| if on_map(x, y) { dist[(y * SIZE + x) as usize] } else { -1 };
+    let mut best = at(x, y);
+    for (dx, dy) in DIRS {
+        let d = at(x + dx, y + dy);
+        if d >= 0 && (best < 0 || d < best) {
+            best = d;
+        }
+    }
+    best as i64
+}
+
+/// A player's buildings that matter to the map: (kind, id, x, y), first record of each kind.
+fn landmarks(l: &Layout, player: i64) -> [(i64, i64, i64); 4] {
+    let mut out = [(0, 0, 0); 4];
+    let last = (r32(l.buildings) as u32).min(10_000);
+    for id in 1..=last {
+        let rec = l.buildings + id * l.building_stride;
+        if r16(rec + l.building.owner) != player {
+            continue;
+        }
+        let slot = match r16(rec + l.building.kind) {
+            KEEP => 0,
+            CAMPFIRE => 1,
+            PILE => 2,
+            GRANARY => 3,
+            _ => continue,
+        };
+        if out[slot].0 == 0 {
+            out[slot] = (id as i64, r16(rec + l.building.x), r16(rec + l.building.y));
+        }
+    }
+    out
+}
+
+/// The ids of all of a player's buildings of one kind (a stockpile is four piles).
+fn all_of(l: &Layout, player: i64, kind: i64) -> Vec<i64> {
+    let last = (r32(l.buildings) as u32).min(10_000);
+    (1..=last)
+        .filter(|&id| {
+            let rec = l.buildings + id * l.building_stride;
+            r16(rec + l.building.owner) == player && r16(rec + l.building.kind) == kind
+        })
+        .map(|id| id as i64)
+        .collect()
+}
+
+/// Each live object (tree): (id, record address).
+pub fn objects(mut each: impl FnMut(u32, u32)) {
+    let last = (r32(OBJECTS + 0x10) as u32).min(OBJECT_MAX + 1);
+    for id in 1..last {
+        let rec = OBJECTS + id * OBJECT_STRIDE;
+        if r16(rec + OBJ_STATE) != 0 {
+            each(id, rec);
+        }
+    }
+}
+
+pub const COLUMNS: &str = "layers: rows [x0, v, n, v, n, ...] per y (n tiles of value v from x0); \
+trees: [id, x, y, kind, state, stage, cuts_left, cuts_full, cut, steps_keep, steps_stockpile]; \
+stone, iron, pitch: [x, y, steps_keep, steps_stockpile] (core tiles); \
+players: [player, keep_x, keep_y, campfire_x, campfire_y, stockpile_x, stockpile_y, granary_x, granary_y] (0 0: none)";
+
+/// The whole map. Game thread.
+pub fn json(l: &Layout, player: u32) -> String {
+    let p = player as i64;
+    let (from_keep, from_pile) = from_home(l, p);
+
+    let mut trees = Vec::new();
+    objects(|id, rec| {
+        let (x, y) = (r16(rec + OBJ_X) as i32, r16(rec + OBJ_Y) as i32);
+        trees.push(format!(
+            "[{id},{x},{y},{},{},{},{},{},{},{},{}]",
+            r16(rec + OBJ_KIND),
+            r16(rec + OBJ_STATE),
+            r16(rec + OBJ_STAGE),
+            r16(rec + OBJ_LEFT),
+            r16(rec + OBJ_FULL),
+            r16(rec + OBJ_CUT),
+            to(&from_keep, x, y),
+            to(&from_pile, x, y)
+        ));
+    });
+    let (mut stone, mut iron, mut pitch) = (Vec::new(), Vec::new(), Vec::new());
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            if !on_map(x, y) {
+                continue;
+            }
+            let f = flags(x, y) as u32;
+            let row = || format!("[{x},{y},{},{}]", to(&from_keep, x, y), to(&from_pile, x, y));
+            if f & F_STONE != 0 {
+                stone.push(row());
+            }
+            if f & F_IRON != 0 {
+                iron.push(row());
+            }
+            if f & F_PITCH != 0 {
+                pitch.push(row());
+            }
+        }
+    }
+    let players: Vec<String> = (1..=l.max_player as i64)
+        .map(|q| (q, landmarks(l, q)))
+        .filter(|(_, m)| m.iter().any(|b| b.0 > 0))
+        .map(|(q, m)| format!("[{q},{},{},{},{},{},{},{},{}]", m[0].1, m[0].2, m[1].1, m[1].2, m[2].1, m[2].2, m[3].1, m[3].2))
+        .collect();
+    let tiles = (0..SIZE).map(|y| (0..SIZE).filter(|&x| on_map(x, y)).count()).sum::<usize>();
+    let reach_keep = |x: i32, y: i32| (from_keep[(y * SIZE + x) as usize] >= 0) as i64;
+    Obj::new()
+        .bool("ok", true)
+        .int("size", SIZE as i64)
+        .int("tiles", tiles as i64)
+        .int("player", p)
+        .str("columns", COLUMNS)
+        .raw("height", &rle(|x, y| r8(HEIGHT + index(x, y))))
+        .raw("ground", &rle(|x, y| r8(GROUND + index(x, y))))
+        .raw("flags", &rle(flags))
+        .raw("walk", &rle(walk))
+        .raw("region", &rle(region))
+        .raw("reach", &rle(reach_keep))
+        .raw("trees", &array(trees))
+        .raw("stone", &array(stone))
+        .raw("iron", &array(iron))
+        .raw("pitch", &array(pitch))
+        .raw("players", &array(players))
+        .finish()
+}
+
+/// Steps from your keep and from your stockpile to tile (x, y) (as in `map`'s resource rows), and
+/// its region. Game thread.
+pub fn dist_json(l: &Layout, player: u32, x: i32, y: i32) -> Result<String, String> {
+    if !on_map(x, y) {
+        return Err(format!("tile {x} {y} is not on the map"));
+    }
+    let (from_keep, from_pile) = from_home(l, player as i64);
+    let (k, s) = (to(&from_keep, x, y), to(&from_pile, x, y));
+    Ok(Obj::new()
+        .bool("ok", true)
+        .int("x", x as i64)
+        .int("y", y as i64)
+        .int("steps_keep", k)
+        .int("steps_stockpile", s)
+        .int("region", region(x, y))
+        .int("walk", walk(x, y))
+        .int("height", r8(HEIGHT + index(x, y)))
+        .int("ground", r8(GROUND + index(x, y)))
+        .int("flags", flags(x, y))
+        .finish())
+}

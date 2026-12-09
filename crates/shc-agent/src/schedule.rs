@@ -96,6 +96,8 @@ pub enum What {
     /// One field of one building, named by its kind and origin tile as the plan placed it
     /// (building.rs). No such building: nothing to read, so the wait holds.
     At { kind: i64, x: i64, y: i64, field: crate::building::Field },
+    /// Trees standing, trees near your woodcutter's huts, animals (nature.rs).
+    Nature(crate::nature::Count),
 }
 
 /// A granary's and an armoury's record keep what they hold at the same place as a pile. A granary
@@ -161,6 +163,7 @@ impl What {
                 | What::Jobs
                 | What::JobsOpen
                 | What::Built(_)
+                | What::Nature(_)
         )
     }
 }
@@ -236,6 +239,7 @@ fn look(l: &Layout, player: u32, what: What) -> Option<i64> {
         What::Built(kind) => Some(crate::building::count(l, player, kind)),
         // Read in `run_queue`, which keeps where the building was found.
         What::At { .. } => None,
+        What::Nature(c) => crate::nature::look(l, player, c),
     }
 }
 
@@ -524,6 +528,7 @@ unsafe extern "thiscall" fn tick_hook(this: u32) {
                 crate::works::tick(&*l, tick);
                 crate::building::tick(&*l, tick);
                 crate::prints::tick(&*l, tick);
+                crate::nature::tick(&*l, tick);
             }
             run_due(&*l);
             save_pending(&*l);

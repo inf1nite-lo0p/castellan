@@ -685,6 +685,21 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
                 .raw("works", &crate::works::json())
                 .finish())
         }
+        "map" => {
+            // The map once: ground, height, walking, regions, trees, ores, landmarks (land.rs);
+            // map X Y: one tile and the steps to it from your keep and stockpile.
+            let l = layout()?;
+            if req.args.len() >= 2 {
+                let (x, y) = (req.int(0, "x")? as i32, req.int(1, "y")? as i32);
+                return done(gamethread::run(move || local_player(l).and_then(|p| crate::land::dist_json(l, p, x, y)))??);
+            }
+            done(gamethread::run(move || local_player(l).map(|p| crate::land::json(l, p)))??)
+        }
+        "nature" => {
+            let l = layout()?;
+            done(gamethread::run(move || local_player(l).map(|p| crate::nature::json(l, p)))??)
+        }
+        "traffic" => done(crate::nature::traffic_json()),
         "ledger" => {
             // Where each good came from and went this game (see ledger.rs).
             let l = layout()?;
@@ -1013,6 +1028,7 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
                     "pop_religion" => Ok(What::Report("religion")),
                     "pop_ale" => Ok(What::Report("ale")),
                     "armory_room" => Ok(What::ArmoryRoom),
+                    n if crate::nature::wait_name(n).is_some() => Ok(What::Nature(crate::nature::wait_name(n).unwrap())),
                     of if of.starts_with("unstaffed:") => Ok(What::UnstaffedOf(
                         of[10..].parse().map_err(|_| "unstaffed:KIND takes a building kind number".to_string())?,
                     )),
@@ -1226,6 +1242,9 @@ const HELP: &[&str] = &[
     "popularity [PLAYER]           the scribe's popularity factors, in points, and ale coverage",
     "works                         each building's workers this game: goods delivered and taken, trips, first and last delivery tick, and of the looks at them how many found them walking or waiting, and tiles moved",
     "detail                        each of your buildings that takes workers, now: kind x y workers missing working progress asleep waiting drink crop phase delivered trips {good: held} (the fields of queue wait at:...)",
+    "map [X Y]                     the map once (~0.2 MB): layers height, ground (bits: 16 oasis/farmland, 4 plateau level 80, 8 level 130, 2 under a building), flags (u32 bits: 0x1000 tree, 0x20000 stone, 0x80000 iron, 0x40000 pitch (inferred), 0x80 rock, 0x100000 cliff/wall line), walk (bit k: a walker may step to (dx,dy) = (0,-1),(1,-1),(1,0),(1,1),(0,1),(-1,1),(-1,0),(-1,-1)), region (the game's walking regions: same id = reachable, 0 none), reach (1: reachable from your keep) as rows [x0, v, n, v, n...] per y; trees [id x y kind state stage cuts_left cuts_full cut steps_keep steps_stockpile]; stone/iron/pitch core tiles [x y steps_keep steps_stockpile] (-1 unreachable); players [p keep_x keep_y campfire_x campfire_y stockpile_x stockpile_y granary_x granary_y]. X Y: that tile's steps from your keep and stockpile, region, walk, height, ground, flags",
+    "nature                        trees standing / being cut / felled, trees_near (within 20 of your woodcutter's huts), per hut [x y nearest_tree trees_within_10 20 40] (tiles from its door), animals (units of no player) [id kind x y] and per kind [kind count mean_x mean_y], series every 200 ticks [tick standing being_cut felled animals]",
+    "traffic                       where your units walked this game: rows [x y n], n = looks (every 8 ticks) that found one of your units walking on that tile; looks = looks taken",
     "ledger                        your goods this game by cause: start, made, bought, sold, built (spent on buildings), used",
     "market buy|sell GOOD [N]      trade N batches at your marketplace (offline only)",
     "sleep [KIND [on|off]]         put every building of a kind to sleep or wake it, like ZZZ (offline only)",
@@ -1243,11 +1262,11 @@ const HELP: &[&str] = &[
     "watch on|off                  note every command the game runs (its id and parameters)",
     "watch                         the commands noted since the last `watch`",
     "seed [N]                      the random seed games start from (restart uses it); set it to replay a recorded game (offline only)",
-    "queue [#LANE] ACTION...       plan an action with no tick: it runs when the steps before it in its lane (0..=7) are done and the game allows it (a building: the first tick its cost is in your stores). Also: queue wait tick N; queue wait WHAT [below|up|down] N, WHAT = people, popularity, food (granary), mood (popularity's points a month), beds (free housing), unstaffed (buildings short of workers; unstaffed:KIND for one kind of building), piles (empty stockpile piles), idle (peasants with no job), ale_coverage, blessed (percent), granary_room, armory_room (units they can still take), housing, jobs, jobs_open, work_speed, pop_food / pop_tax / pop_crowding / pop_fear / pop_religion / pop_ale (the popularity report's lines), built:KIND (how many buildings of that kind you have), at:KIND:X:Y:FIELD (one of your buildings, by its kind and origin tile as it was placed; until it stands the wait holds; FIELD = delivered and trips (what its workers brought to the stores this game), workers, missing (workers it is short), working (1 while producing: busy, and its count of ticks worked rose in the last 8-15 ticks), held:GOOD (goods lying at it; also held:logs, held:hides), waiting (output waiting to be taken: a quarry's blocks on its pile, up to 48; an iron mine's iron; a woodcutter's sawn wood; else 1 while a product waits), progress (ticks worked in the job under way, 0 when not working), asleep (1), drink (an inn's: 160 an ale), crop (a wheat or hops farm's highest growth stage on its field), phase (a farm's phase, a dairy's stage)) or a good: at least N, under N, risen / fallen by N since the step's turn came, or (still) unchanged for N ticks; queue patience TICKS (how long a step may wait before it is dropped; default 4000)",
+    "queue [#LANE] ACTION...       plan an action with no tick: it runs when the steps before it in its lane (0..=7) are done and the game allows it (a building: the first tick its cost is in your stores). Also: queue wait tick N; queue wait WHAT [below|up|down] N, WHAT = people, popularity, food (granary), mood (popularity's points a month), beds (free housing), unstaffed (buildings short of workers; unstaffed:KIND for one kind of building), piles (empty stockpile piles), idle (peasants with no job), ale_coverage, blessed (percent), granary_room, armory_room (units they can still take), housing, jobs, jobs_open, trees (standing on the map), trees_near (standing within 20 tiles of your woodcutter's huts), animals, work_speed, pop_food / pop_tax / pop_crowding / pop_fear / pop_religion / pop_ale (the popularity report's lines), built:KIND (how many buildings of that kind you have), at:KIND:X:Y:FIELD (one of your buildings, by its kind and origin tile as it was placed; until it stands the wait holds; FIELD = delivered and trips (what its workers brought to the stores this game), workers, missing (workers it is short), working (1 while producing: busy, and its count of ticks worked rose in the last 8-15 ticks), held:GOOD (goods lying at it; also held:logs, held:hides), waiting (output waiting to be taken: a quarry's blocks on its pile, up to 48; an iron mine's iron; a woodcutter's sawn wood; else 1 while a product waits), progress (ticks worked in the job under way, 0 when not working), asleep (1), drink (an inn's: 160 an ale), crop (a wheat or hops farm's highest growth stage on its field), phase (a farm's phase, a dairy's stage)) or a good: at least N, under N, risen / fallen by N since the step's turn came, or (still) unchanged for N ticks; queue patience TICKS (how long a step may wait before it is dropped; default 4000)",
     "save SLOT | at TICK save SLOT keep the game as it stands at the end of that tick, in memory (slots 0..=3; offline only)",
     "load SLOT                     put the game back as saved, at once, and arm the plan written since: plan clear, at ..., queue ..., load SLOT (same match only)",
     "saved [drop [SLOT]]           what is saved: [[slot, tick, bytes]...]; drop frees it",
-    "at TICK ACTION...             plan an action for right after TICK: build, delete, tax, rations, market, sleep KIND on|off, command, commandas, commandat KIND X Y ID ..., norush, aioff, pending, families, speed, snapshot [units] [buildings] [works] [detail] (offline only)",
+    "at TICK ACTION...             plan an action for right after TICK: build, delete, tax, rations, market, sleep KIND on|off, command, commandas, commandat KIND X Y ID ..., norush, aioff, pending, families, speed, snapshot [units] [buildings] [works] [detail] [map] [nature] [traffic] (offline only)",
     "commandas PLAYER ID [params]  queue a raw command as another player (replaying a recorded multiplayer game; offline only)",
     "plan [clear|arm]              the plan; clear drops it; arm runs it in this game (restart arms it from tick 0)",
     "rule [#ID] every TICKS [times N] when WHAT [below|up|down|still] N do ACTION [; ACTION...]   a repeating rule of the plan: on every 8th tick (64th for a line of the popularity report) once its cool-down has passed (TICKS since it last fired, at least 20), if WHAT is as asked (as in queue wait; up / down / still count from its last firing or the start of the game) it fires: its actions run one a tick, in order, like a lane's (a building waits for its cost), at most N times if given. At most 16 rules of 1..=8 actions; the same #ID replaces a rule. Each firing is in the results with \"rule\": ID (the condition as a wait line, then each action with its tick). rule: list them; rule drop ID; plan clear drops them",
