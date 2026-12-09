@@ -103,6 +103,12 @@ struct State {
 
 #[derive(Default)]
 struct Game {
+    /// Builds whose search found no tile (`core::Failures`), the player's buildings gone so far
+    /// (seen at the readings), the buildings at the last reading, the empty stockpile piles.
+    fails: core::Failures,
+    gone: u64,
+    own_prev: Option<std::collections::BTreeSet<(i64, i32, i32)>>,
+    empty_piles: i64,
     rng: Option<Rng>,
     file: Option<std::io::BufWriter<std::fs::File>>,
     opened: bool,
@@ -154,6 +160,8 @@ struct Stats {
     failed: BTreeMap<i32, u64>,
     skipped: u64,
     dropped: u64,
+    /// Builds left out of the mask because their search is known to fail (`core::Failures`).
+    known_failed: u64,
     /// Chosen actions by kind of action, and refusals by kind and code.
     chosen: BTreeMap<&'static str, u64>,
     refused: BTreeMap<String, u64>,
@@ -233,10 +241,10 @@ fn own(l: &Layout, player: u32) -> Vec<(i64, i32, i32)> {
 }
 
 /// Room in the stockpile for each good (by the game's good id; 32 ids): the room left on the
-/// piles that hold it, plus a lot for every good when a pile is empty.
-fn pile_room(l: &Layout, player: u32) -> [i64; 32] {
+/// piles that hold it, plus a lot for every good when a pile is empty; and the empty piles.
+fn pile_room(l: &Layout, player: u32) -> ([i64; 32], i64) {
     let last = Ty::I32.read(l.buildings).unwrap_or(0).clamp(0, 10_000) as u32;
-    let (mut room, mut empty) = ([0i64; 32], false);
+    let (mut room, mut empty, mut n_empty) = ([0i64; 32], false, 0);
     for id in 1..=last {
         let r = l.buildings + id * l.building_stride;
         if w16(r + l.building.owner) != player as i64 || w16(r + l.building.kind) != PILE {
@@ -245,6 +253,7 @@ fn pile_room(l: &Layout, player: u32) -> [i64; 32] {
         let (n, cap, good) = (w16(r + PILE_AMOUNT), w16(r + PILE_ROOM), w16(r + PILE_GOOD));
         if n <= 0 {
             empty = true;
+            n_empty += 1;
         } else if (0..32).contains(&good) {
             room[good as usize] += (cap - n).max(0);
         }
@@ -252,8 +261,18 @@ fn pile_room(l: &Layout, player: u32) -> [i64; 32] {
     if empty {
         room.iter_mut().for_each(|v| *v += 1_000_000);
     }
-    room
+    (room, n_empty)
 }
+
+/// The game refuses a new stockpile, wherever it goes (reason 0, no message), while this many of
+/// the player's stockpile piles are empty (amount 0); one with any goods on it counts as used,
+/// however much room it has left. Found 2026-12-09 by setting pile amounts in place and asking the
+/// placement check at a tile beside a stockpile: 12 stockpiles (48 piles), 35 empty: refused; 3
+/// piles given goods (32 empty): refused; 4 (31 empty): allowed, whether each got 1 unit or was
+/// filled; emptied again: refused. 1 stockpile (4 piles), all 4 empty: allowed. So it is a count
+/// of empty piles, not a share and not room ("keep room for goods" in the player's words); not
+/// checked: whether granaries or other players' piles count.
+pub const EMPTY_PILES_WALL: i64 = 32;
 
 fn d2(a: (i32, i32), b: (i32, i32)) -> i64 {
     let (dx, dy) = ((a.0 - b.0) as i64, (a.1 - b.1) as i64);
@@ -276,6 +295,14 @@ fn read_town(l: &Layout, player: u32, spec: &Spec, game: &mut Game, r_home: i32,
     let sp = &spec.space;
     let trees: Vec<(i32, i32)> = crate::nature::standing().into_iter().map(|(x, y)| (x as i32, y as i32)).collect();
     let b = own(l, player);
+    // (Buildings gone since the last reading: a remembered failed search depends on it.)
+    let now: std::collections::BTreeSet<(i64, i32, i32)> = b.iter().copied().collect();
+    if let Some(prev) = game.own_prev.as_ref() {
+        game.gone += prev.difference(&now).count() as u64;
+    }
+    game.own_prev = Some(now);
+    let (room, empty_piles) = pile_room(l, player);
+    game.empty_piles = empty_piles;
     let first = |k: i64| b.iter().find(|r| r.0 == k).map(|r| (r.1, r.2));
     let pile = first(PILE);
     let keep = first(KEEP);
@@ -352,10 +379,8 @@ fn read_town(l: &Layout, player: u32, spec: &Spec, game: &mut Game, r_home: i32,
         market: kinds.get(&(l.market_kind as i64)).is_some_and(|&n| n > 0),
         granary: anchors[core::A_GRANARY].is_some(),
         granary_room: look(What::GranaryRoom),
-        pile_room: {
-            let room = pile_room(l, player);
-            sp.goods.iter().map(|g| room.get(g.1 as usize).copied().unwrap_or(0)).collect()
-        },
+        pile_room: sp.goods.iter().map(|g| room.get(g.1 as usize).copied().unwrap_or(0)).collect(),
+        wall: sp.types.iter().map(|t| t.1 == PILE && empty_piles >= EMPTY_PILES_WALL).collect(),
         one_only: {
             let market = kinds.get(&(l.market_kind as i64)).is_some_and(|&n| n > 0);
             sp.types.iter().map(|t| t.1 == l.market_kind as i64 && market).collect()
@@ -440,9 +465,11 @@ impl Grounds {
 ///
 /// With the prefilter (`grounds` given), tiles the game would refuse anyway are not asked about:
 /// a tile with a building on it (a footprint holds its own tile, whichever way it lies), a tile
-/// with none of the special ground its type needs within its size (`Grounds`), and for a type
-/// that must touch its own kind (`BESIDE`) a tile with none of those within twice its size and
-/// one. `policy prefilter off` asks about every tile (the same answers, slower).
+/// with none of the special ground its type needs within its size (`Grounds`). A type that must
+/// touch its own kind (`BESIDE`) is looked for only beside those (`search_beside`): anywhere in
+/// home, not only within `NEAR`. `policy prefilter off` asks about every tile within `NEAR`
+/// (for checking; a type placed beside its own kind may then find nothing where the search beside
+/// it finds a tile further off).
 #[allow(clippy::too_many_arguments)]
 fn resolve(l: &Layout, player: u32, ty: i32, from: (i32, i32), home: (i32, i32), r_home: i32, grounds: Option<&Grounds>, b: &[(i64, i32, i32)], stats: &mut Stats) -> Option<(i32, i32)> {
     let t0 = Instant::now();
@@ -463,13 +490,11 @@ fn search(l: &Layout, player: u32, ty: i32, from: (i32, i32), home: (i32, i32), 
         let size_of: unsafe extern "thiscall" fn(u32, i32) -> i32 = std::mem::transmute(l.fn_building_size as usize);
         size_of(l.map, ty).max(1)
     };
-    // (type that touches its own kind: where those are, and how near a tile must be to one)
-    let beside: Option<Vec<(i32, i32)>> = BESIDE.iter().find(|x| x.0 == ty && filter).and_then(|&(_, kind, first_free)| {
-        let at: Vec<(i32, i32)> = b.iter().filter(|r| r.0 == kind).map(|r| (r.1, r.2)).collect();
-        (!(at.is_empty() && first_free)).then_some(at)
-    });
-    let reach = 2 * size + 1;
-    let near_own = |x: i32, y: i32, d: i32| beside.as_ref().map_or(true, |at| at.iter().any(|p| (p.0 - x).abs().max((p.1 - y).abs()) <= d));
+    if filter {
+        if let Some(kind) = beside_kind(ty, b) {
+            return search_beside(l, player, ty, kind, size, from, home, r_home, b, stats);
+        }
+    }
     let (x0, x1) = ((home.0 - r_home).max(0), (home.0 + r_home).min(400));
     let (y0, y1) = ((home.1 - r_home).max(0), (home.1 + r_home).min(400));
     if x0 > x1 || y0 > y1 {
@@ -481,16 +506,6 @@ fn search(l: &Layout, player: u32, ty: i32, from: (i32, i32), home: (i32, i32), 
         let (sy0, sy1) = ((ay - NEAR).max(y0), (ay + NEAR).min(y1));
         if !g.any(k, sx0 - size, sy0 - size, sx1 + size, sy1 + size) {
             stats.skipped += ((sx1 - sx0 + 1) * (sy1 - sy0 + 1)) as u64;
-            return None;
-        }
-    }
-    if let Some(at) = beside.as_ref() {
-        let (sx0, sx1) = ((ax - NEAR).max(x0), (ax + NEAR).min(x1));
-        let (sy0, sy1) = ((ay - NEAR).max(y0), (ay + NEAR).min(y1));
-        let (cx, cy) = ((sx0 + sx1) / 2, (sy0 + sy1) / 2);
-        let (hw, hh) = ((sx1 - sx0 + 1) / 2 + 1, (sy1 - sy0 + 1) / 2 + 1);
-        if !at.iter().any(|p| (p.0 - cx).abs() <= hw + reach && (p.1 - cy).abs() <= hh + reach) {
-            stats.skipped += ((sx1 - sx0 + 1).max(0) * (sy1 - sy0 + 1).max(0)) as u64;
             return None;
         }
     }
@@ -515,10 +530,6 @@ fn search(l: &Layout, player: u32, ty: i32, from: (i32, i32), home: (i32, i32), 
                         continue;
                     }
                 }
-                if !near_own(x, y, reach) {
-                    stats.skipped += 1;
-                    continue;
-                }
                 stats.placements += 1;
                 if let Ok(Placement::Allowed(size)) = unsafe { placement(l, player as i32, ty, x, y) } {
                     if !crate::actions::taken(now, x, y, size) {
@@ -529,6 +540,128 @@ fn search(l: &Layout, player: u32, ty: i32, from: (i32, i32), home: (i32, i32), 
         }
     }
     None
+}
+
+/// The kind a type must be placed beside now, if it must (`BESIDE`; a granary only once there is
+/// one).
+fn beside_kind(ty: i32, b: &[(i64, i32, i32)]) -> Option<i64> {
+    BESIDE.iter().find(|x| x.0 == ty).and_then(|&(_, kind, first_free)| (!(first_free && !b.iter().any(|r| r.0 == kind))).then_some(kind))
+}
+
+/// The box of home: (x0, y0, x1, y1), as `search` clips it.
+fn home_box(home: (i32, i32), r_home: i32) -> (i32, i32, i32, i32) {
+    ((home.0 - r_home).max(0), (home.1 - r_home).max(0), (home.0 + r_home).min(400), (home.1 + r_home).min(400))
+}
+
+/// Where a search from `from` starts: moved into home.
+fn start(from: (i32, i32), home: (i32, i32), r_home: i32) -> (i32, i32) {
+    let (x0, y0, x1, y1) = home_box(home, r_home);
+    (from.0.clamp(x0, x1.max(x0)), from.1.clamp(y0, y1.max(y0)))
+}
+
+/// The search for a type the game places only touching its own kind (stockpile, granary after the
+/// first). Measured 2026-12-09 (`check 52` and `check 80` on every tile around a stockpile and a
+/// granary): the game's tile is the footprint's top-left corner (as for a woodcutter's hut), and a
+/// tile is allowed (where the ground is free) exactly when the new size x size footprint shares at
+/// least one tile of edge with one of the kind's footprints; touching at a corner only, or a tile
+/// further off, is refused. So the candidates are the top-left tiles of every footprint that shares
+/// an edge with a tile of the kind (the map's building tiles of the player's records of the kind),
+/// inside home, whose footprint holds no building and is on the map; they are asked nearest to the
+/// anchor first (then by y, x). None of them allowed: no tile anywhere in home, whatever the anchor.
+#[allow(clippy::too_many_arguments)]
+fn search_beside(l: &Layout, player: u32, ty: i32, kind: i64, size: i32, from: (i32, i32), home: (i32, i32), r_home: i32, b: &[(i64, i32, i32)], stats: &mut Stats) -> Option<(i32, i32)> {
+    use crate::land::{building_at, on_map};
+    let (x0, y0, x1, y1) = home_box(home, r_home);
+    let mine = |id: i64| {
+        id > 0 && {
+            let r = l.buildings + id as u32 * l.building_stride;
+            w16(r + l.building.owner) == player as i64 && w16(r + l.building.kind) == kind
+        }
+    };
+    // The kind's tiles: around each record, as far as a footprint of the kind reaches.
+    let reach = size.max(6) + 1;
+    let mut own = std::collections::BTreeSet::new();
+    for &(_, x, y) in b.iter().filter(|r| r.0 == kind) {
+        for ty_ in y - 2..=y + reach {
+            for tx in x - 2..=x + reach {
+                if on_map(tx, ty_) && mine(building_at(tx, ty_)) {
+                    own.insert((tx, ty_));
+                }
+            }
+        }
+    }
+    let mut cand = std::collections::BTreeSet::new();
+    for &(ox, oy) in &own {
+        let sides = [((0, -1), (ox - size + 1..=ox).map(|x| (x, oy - size)).collect::<Vec<_>>()), ((0, 1), (ox - size + 1..=ox).map(|x| (x, oy + 1)).collect()), ((-1, 0), (oy - size + 1..=oy).map(|y| (ox - size, y)).collect()), ((1, 0), (oy - size + 1..=oy).map(|y| (ox + 1, y)).collect())];
+        for ((dx, dy), tiles) in sides {
+            if own.contains(&(ox + dx, oy + dy)) {
+                continue;
+            }
+            cand.extend(tiles);
+        }
+    }
+    let free = |x: i32, y: i32| (y..y + size).all(|v| (x..x + size).all(|u| on_map(u, v) && building_at(u, v) == 0));
+    let a = start(from, home, r_home);
+    let mut order: Vec<(i64, i32, i32)> = cand
+        .into_iter()
+        .filter(|&(x, y)| {
+            let ok = (x0..=x1).contains(&x) && (y0..=y1).contains(&y) && free(x, y);
+            stats.skipped += !ok as u64;
+            ok
+        })
+        .map(|(x, y)| (d2((x, y), a), y, x))
+        .collect();
+    order.sort_unstable();
+    let now = Ty::I32.read(l.tick).unwrap_or(0);
+    for (_, y, x) in order {
+        stats.placements += 1;
+        if let Ok(Placement::Allowed(size)) = unsafe { placement(l, player as i32, ty, x, y) } {
+            if !crate::actions::taken(now, x, y, size) {
+                return Some((x, y));
+            }
+        }
+    }
+    None
+}
+
+/// For a remembered failure: its anchor (None for a type placed beside its own kind: its search
+/// does not depend on the anchor) and its key now (`core::FailKey`).
+fn fail_key(game: &Game, ty: i32, b: &[(i64, i32, i32)], anchor: usize, from: (i32, i32), home: (i32, i32), r_home: i32) -> (Option<usize>, core::FailKey) {
+    match beside_kind(ty, b) {
+        Some(kind) => {
+            let pieces = b.iter().filter(|r| r.0 == kind).count() as i64;
+            let kin = pieces * 1000 + if kind == PILE { game.empty_piles } else { 0 };
+            (None, core::FailKey { from: None, gone: game.gone, kin })
+        }
+        None => (Some(anchor), core::FailKey { from: Some(start(from, home, r_home)), gone: game.gone, kin: 0 }),
+    }
+}
+
+/// Take out of the mask the builds whose search is known to fail now (`core::Failures`): the same
+/// for policy and teacher. Returns how many.
+fn drop_known(spec: &Spec, game: &mut Game, anchors: &Anchors, b: &[(i64, i32, i32)], r_home: i32, tick: i64, mask: &mut [bool]) -> u64 {
+    let home = game.home.unwrap_or((200, 200));
+    let mut n = 0;
+    for (i, a) in spec.acts.iter().enumerate() {
+        let Act::Build { t, anchor } = *a else { continue };
+        if !mask[i] {
+            continue;
+        }
+        let Some(from) = anchor_at(&spec.space, anchors, b, home, t, anchor) else { continue };
+        let (_, key) = fail_key(game, spec.space.types[t].0, b, anchor, from, home, r_home);
+        if game.fails.known(t, anchor, Some(start(from, home, r_home)), key.gone, key.kin, tick) {
+            mask[i] = false;
+            n += 1;
+        }
+    }
+    n
+}
+
+/// Remember that build (t, anchor) from `from` found no tile.
+fn remember(spec: &Spec, game: &mut Game, b: &[(i64, i32, i32)], t: usize, anchor: usize, from: (i32, i32), r_home: i32, tick: i64) {
+    let home = game.home.unwrap_or((200, 200));
+    let (a, key) = fail_key(game, spec.space.types[t].0, b, anchor, from, home, r_home);
+    game.fails.remember(t, a, key, tick);
 }
 
 fn good_of(l: &'static Layout, id: u32) -> Option<&'static shc_core::addresses::Good> {
@@ -674,9 +807,10 @@ pub fn tick(l: &'static Layout, tick: i64) {
             }
             s.game.acted = false;
             if let Some(spec) = s.spec.as_ref() {
-                let (town, _, _) = read_town(l, player, spec, &mut s.game, s.home, &mut s.stats);
+                let (town, anchors, b) = read_town(l, player, spec, &mut s.game, s.home, &mut s.stats);
                 let obs = core::observe(&spec.space, &town);
-                let mask = core::mask(&spec.acts, &town);
+                let mut mask = core::mask(&spec.acts, &town);
+                s.stats.known_failed += drop_known(spec, &mut s.game, &anchors, &b, s.home, town.tick, &mut mask);
                 s.game.noop = Some(record(&town, obs, mask, 0, 0.0, 2));
             }
             return Vec::new();
@@ -751,8 +885,9 @@ fn decide(l: &'static Layout, s: &mut State, player: u32) -> Option<String> {
     let (town, anchors, b) = read_town(l, player, spec, &mut s.game, s.home, &mut s.stats);
     let obs = core::observe(&spec.space, &town);
     let mut mask = core::mask(&spec.acts, &town);
+    s.stats.known_failed += drop_known(spec, &mut s.game, &anchors, &b, s.home, town.tick, &mut mask);
     let logits = net.forward(&obs);
-    let rng = s.game.rng.get_or_insert(Rng(s.seed));
+    let mut rng = s.game.rng.take().unwrap_or(Rng(s.seed));
     let home = s.game.home.unwrap_or((200, 200));
     let mut dropped = 0u8;
     let mut tile = None;
@@ -764,19 +899,26 @@ fn decide(l: &'static Layout, s: &mut State, player: u32) -> Option<String> {
                 s.game.grounds = Some(Grounds::read());
             }
             let grounds = if s.prefilter { s.game.grounds.as_ref() } else { None };
-            let found = anchor_at(&spec.space, &anchors, &b, home, t, anchor)
-                .and_then(|from| resolve(l, player, spec.space.types[t].0, from, home, s.home, grounds, &b, &mut s.stats));
+            let from = anchor_at(&spec.space, &anchors, &b, home, t, anchor);
+            let found = from.and_then(|from| resolve(l, player, spec.space.types[t].0, from, home, s.home, grounds, &b, &mut s.stats));
             match found {
                 Some(xy) => tile = Some(xy),
                 None => {
                     mask[a] = false;
                     dropped = dropped.saturating_add(1);
+                    if let Some(from) = from {
+                        // (Not offered again until what the answer depends on changes; a type
+                        // placed beside its own kind: at no anchor.)
+                        remember(spec, &mut s.game, &b, t, anchor, from, s.home, town.tick);
+                        s.stats.known_failed += drop_known(spec, &mut s.game, &anchors, &b, s.home, town.tick, &mut mask);
+                    }
                     continue;
                 }
             }
         }
         break a;
     };
+    s.game.rng = Some(rng);
     let lp = core::logp(&logits, &mask, a) as f32;
     let mut rec = record(&town, obs, mask, a, lp, 0);
     rec.dropped = dropped;
@@ -878,23 +1020,35 @@ pub fn before(l: &'static Layout, a: &Action) -> Option<Box<Watched>> {
         }
         let (town, anchors, b) = read_town(l, player, spec, &mut s.game, s.home, &mut s.stats);
         let obs = core::observe(&spec.space, &town);
-        let mask = core::mask(&spec.acts, &town);
+        let mut mask = core::mask(&spec.acts, &town);
+        s.stats.known_failed += drop_known(spec, &mut s.game, &anchors, &b, s.home, town.tick, &mut mask);
         let home = s.game.home.unwrap_or((200, 200));
         if s.prefilter && t_index.is_some() && s.game.grounds.is_none() {
             s.game.grounds = Some(Grounds::read());
         }
-        let grounds = if s.prefilter { s.game.grounds.as_ref() } else { None };
+        // (Out of the game state while the game state is changed below; put back after.)
+        let kept = s.game.grounds.take();
+        let grounds = if s.prefilter { kept.as_ref() } else { None };
+        // (Every allowed anchor's tile, as a decision would find it; one that finds none is
+        // remembered and taken out of the record's mask, as in a decision.)
         let build = t_index.map(|t| {
             let mut tiles = [None; 8];
-            for (anchor, tile) in tiles.iter_mut().enumerate() {
-                let allowed = mask[1 + t * ANCHORS.len() + anchor];
-                if allowed {
-                    *tile = anchor_at(&spec.space, &anchors, &b, home, t, anchor)
-                        .and_then(|from| resolve(l, player, spec.space.types[t].0, from, home, s.home, grounds, &b, &mut s.stats));
+            for anchor in 0..ANCHORS.len() {
+                let i = 1 + t * ANCHORS.len() + anchor;
+                if !mask[i] {
+                    continue;
+                }
+                let from = anchor_at(&spec.space, &anchors, &b, home, t, anchor);
+                tiles[anchor] = from.and_then(|from| resolve(l, player, spec.space.types[t].0, from, home, s.home, grounds, &b, &mut s.stats));
+                if let (None, Some(from)) = (tiles[anchor], from) {
+                    mask[i] = false;
+                    remember(spec, &mut s.game, &b, t, anchor, from, s.home, town.tick);
+                    s.stats.known_failed += drop_known(spec, &mut s.game, &anchors, &b, s.home, town.tick, &mut mask);
                 }
             }
             (t, tiles)
         });
+        s.game.grounds = kept;
         Some(Box::new(Watched { town, obs, mask, build }))
     })
 }
@@ -1290,6 +1444,8 @@ fn stats_json() -> String {
                 o.finish()
             })
             .int("dropped_builds", st.dropped as i64)
+            .int("known_failed", st.known_failed as i64)
+            .int("remembered", s.game.fails.len() as i64)
             .raw("chosen", &map(&st.chosen))
             .raw("refused", &smap(&st.refused))
             .int("records", st.records as i64)
