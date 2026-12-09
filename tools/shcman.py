@@ -152,6 +152,12 @@ def max_games():
     return min(int(os.environ.get("SHCMAN_MAX_GAMES", 12)), len(cores()))
 
 
+def reserved():
+    """Games (and so cores) kept free for watching: only `launch N watch` (the console's replay
+    window) may take them. SHCMAN_RESERVE, default 1."""
+    return max(0, int(os.environ.get("SHCMAN_RESERVE", 1)))
+
+
 def pin(pid, core):
     """Pin a process to one core, below normal priority."""
     h = kernel32.OpenProcess(0x0200 | 0x1000, False, pid)       # SET_INFORMATION | QUERY_LIMITED
@@ -295,11 +301,14 @@ class Manager:
         finally:
             lock.release()
 
-    def launch_one(self):
+    def launch_one(self, watch=False):
         with self.lock:
             if len(self.games) >= max_games():
                 raise RuntimeError(f"{len(self.games)} games are running: that is the limit "
                                    f"(SHCMAN_MAX_GAMES, and one core each)")
+            if not watch and len(self.games) >= max_games() - reserved():
+                raise RuntimeError(f"{len(self.games)} games are running: the last {reserved()} of "
+                                   f"{max_games()} are kept for watching (launch N watch; SHCMAN_RESERVE)")
             core = self.free_core()
             si = subprocess.STARTUPINFO()
             si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
@@ -439,11 +448,12 @@ class Manager:
                 pids = sorted(self.games)
             return {"ok": True, "keep": self.keep, "max": max_games(), "games": [self.describe(p) for p in pids]}
         if op == "launch":
-            n = int(a[0]) if a else 1
+            n = int(a[0]) if a and a[0].isdigit() else 1
+            watch = "watch" in a        # launch [N] [watch]: watch may use the slot kept for watching
             out = []
             with self.building:         # one game starts at a time
                 for _ in range(n):
-                    out.append(self.launch_one())
+                    out.append(self.launch_one(watch))
             return {"ok": True, "launched": out}
         if op == "kill":
             with self.lock:

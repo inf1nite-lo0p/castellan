@@ -209,7 +209,7 @@ pub fn play(shared: Handle, r: Play, speed: i64, wake: impl Fn() + Send + 'stati
             if pid.is_none() {
                 say(&shared, "opening a game window for the replay...");
                 wake();
-                let out = man::call("launch 1", long)?;
+                let out = man::call("launch 1 watch", long)?;
                 let new = &out["launched"][0];
                 let p = new["pid"].as_u64().ok_or("the manager did not say which game it opened")? as u32;
                 shared.lock().unwrap().replay_pid = Some(p);
