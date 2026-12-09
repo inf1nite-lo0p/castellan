@@ -254,3 +254,10 @@ pub fn look(l: &Layout, player: u32, what: Count) -> Option<i64> {
         Count::Animals => animal_count(l),
     })
 }
+
+/// Forget this game's record (a saved game was loaded: what is booked belongs to another game).
+pub fn reset() {
+    if let Ok(mut book) = BOOK.lock() {
+        *book = None;
+    }
+}
