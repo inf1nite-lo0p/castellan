@@ -1,0 +1,174 @@
+{
+ "area": "raw_materials",
+ "map": "Aw-Lub 3k deathmatch, seed 1181, player 1 (keep ~197,323; stockpile piles 204..209,325..330; campfire ~198..202,331..336)",
+ "units": {
+  "time": "game ticks (800 = 1 month)",
+  "distance": "tiles"
+ },
+ "walking": {
+  "rule": "ticks = speed_kind * chebyshev(dx, dy); straight and diagonal steps cost the same",
+  "ticks_per_tile": {
+   "woodcutter (unit kind 3)": 24,
+   "peasant (1)": 16,
+   "stonemason (7)": 16,
+   "ox (8)": 16,
+   "iron-mine carrier (32)": 16
+  },
+  "loaded_vs_unloaded": "no difference (woodcutter 24 both ways, measured per tick over 63 tiles each way)",
+  "terrain": "no difference seen: the woodcutter walks at 24 on the masons' route where the masons walk at 16, so the speed belongs to the unit kind. Roads/rough ground were not tested",
+  "path_vs_straight": "on open ground the path is the Chebyshev distance: a 63-tile walk took 1522 ticks against 63*24 = 1512 (+0.7%); odd slow steps (27, 34, 47, 48 ticks) appear near buildings and other units",
+  "confidence": "exact for 24 and 16 (hundreds of steps, per-tick snapshots)",
+  "scripts": [
+   "raw_materials_walk.py",
+   "raw_materials_walk_kind.py",
+   "raw_materials_quarry_detail.py"
+  ]
+ },
+ "worker_assignment": {
+  "rule": "jobs get peasants only at ticks where tick % 200 == 130 (330, 530, 730, 930 ...). At each of those, every vacant job takes an idle peasant if one is available",
+  "peasant_ready": "a newly arrived peasant (appears at ~200,331, one every 50 ticks early on) can be assigned about 250-280 ticks after it appears (seen at 250 -> assigned 530; seen at 300 -> not yet at 530)",
+  "after_assignment": "the unit changes kind at the campfire, its first step comes 47 ticks later, then it walks at its kind's speed to the building's door; a woodcutter waits 87 ticks at the door the first time",
+  "start_delay_formula": "t_assign = next tick with tick % 200 == 130 after building is placed (and a ready peasant exists); arrival at door = t_assign + 47 + speed_kind * (chebyshev(campfire ~198,334 to door) - 1)",
+  "example": "hut placed at 150 -> assigned 330 -> first step 377 -> door (201,318) 737 (16 tiles at 24) -> leaves for trees at 824",
+  "no_free_peasant": "the job stays vacant; it is filled at the first 200-tick check after a peasant becomes free. With housing 10 the town holds 10 people: of 12 huts placed at 150..161, 10 got workers (1 at 330, 4 at 530, 4 at 730, 1 at 930) and 2 stayed empty",
+  "confidence": "exact (units every 5 ticks)",
+  "scripts": [
+   "raw_materials_assign.py"
+  ]
+ },
+ "stockpile": {
+  "structure": "one stockpile building (type 52, placed adjacent to an existing one) = 4 pile records (kind 10, 3 tiles apart, a 2x2 block); the start gives one such stockpile",
+  "rule": "each pile holds ONE good, up to a cap; goods fill partial piles of the same good first, then empty piles",
+  "pile_capacity": {
+   "wood": 48,
+   "stone": 48,
+   "iron": 48,
+   "wheat": 32,
+   "pitch": 16,
+   "hops": 16
+  },
+  "capacity_examples": "4 piles: 192 wood or 192 stone or 192 iron, 128 wheat, 64 pitch, 64 hops; 8 piles: double (all measured)",
+  "mixed_example": "start goods (150 wood) take all 4 starting piles (3x48 + 6), so the 20 hops and 150 stone wait in 'pending'; with a 2nd stockpile: 150 wood (4 piles) + 20 hops (2 piles) + 96 stone (2 piles)",
+  "when_full": "a worker unloads only what fits and walks back to work at once; the rest is not stored (woodcutter brought 18, 12 fitted, wood stayed 48). Starting goods still to come simply stay pending",
+  "unload_timing": {
+   "woodcutter": "arrives, 13 ticks, then +1 wood every 5 ticks (18 wood = 108 ticks at the pile)",
+   "ox": "stone is counted +1 per tick (12 ticks) about 139 ticks after the ox reaches the pile edge; the ox turns back immediately",
+   "start_goods": "1 per 4 ticks"
+  },
+  "confidence": "exact",
+  "scripts": [
+   "raw_materials_full.py",
+   "raw_materials_stockpile.py"
+  ]
+ },
+ "woodcutter": {
+  "type": 51,
+  "kind": 3,
+  "workers": 1,
+  "cost_wood": 3,
+  "cycle": [
+   "door pause ~80 ticks (87 the first time)",
+   "3 times: walk door -> tree stand (24/tile), chop, walk back to the door",
+   "chop: 222 ticks (seen 200-240); the first chop of a fresh tree takes ~520 (felling ~+300)",
+   "saw at the hut: 1392 ticks",
+   "walk door -> stockpile (24/tile), unload 108 ticks (18 wood), walk back"
+  ],
+  "wood_per_trip": 18,
+  "rule": "cycle_ticks = 2128 + 24 * (2 * d_stock + 6 * d_tree), d = chebyshev tiles door->stockpile pile (~204,327) and door->tree stand; wood per 1000 ticks = 18000 / cycle_ticks",
+  "constants": {
+   "C": 2128,
+   "walk": 24,
+   "wood_per_trip": 18,
+   "saw": 1392,
+   "chop": 222,
+   "fell_extra": 300,
+   "unload": 108
+  },
+  "fit_point": {
+   "hut": [
+    266,
+    266
+   ],
+   "door": [
+    267,
+    269
+   ],
+   "d_stock": 63,
+   "d_tree": 2,
+   "cycle": 5440
+  },
+  "held_out": [
+   {
+    "hut": [
+     257,
+     279
+    ],
+    "door": [
+     257,
+     279
+    ],
+    "d_stock": 53,
+    "d_tree": 11,
+    "predicted": 6256,
+    "measured": 6320,
+    "error": "-1.0%"
+   }
+  ],
+  "first_delivery": "t_assign + 47 + 24*(cheb(campfire, door)-1) + 87 + 3 chops (~967 incl. felling) + 6 short tree walks + 1392 + 24*d_stock + 13; hut (266,266): first wood at 6244",
+  "trees": "the worker picks a tree near his hut; the nearest trees to the keep are ~70 tiles away (east ~268,264; west ~93..133,258..295 where the human built). Huts near the keep send the worker 70+ tiles each way (output collapses). A tree supports more than 3 chops (same stand used in successive cycles); whether trees run out or regrow was NOT measured (see unknowns)",
+  "examples_output_per_1000": {
+   "tree adjacent, stockpile 63 tiles": 3.3,
+   "tree 11, stockpile 53": 2.85
+  },
+  "confidence": "phase times exact (per-tick); rule within ~1% on one held-out site",
+  "scripts": [
+   "raw_materials_wc_detail.py",
+   "raw_materials_wc_long.py",
+   "raw_materials_wc_multi.py",
+   "raw_materials_wc_explore.py"
+  ]
+ },
+ "quarry": {
+  "type": 56,
+  "kind": 20,
+  "creates_also": "a record of kind 21 next to it (the stone pile, at 178,333 for a quarry at 171,331)",
+  "workers": "3 stonemasons (kind 7), who stay inside the quarry; ox tether (type 55, kind 4) gives 1 ox (kind 8)",
+  "sites_near_player1": "anchors x 169..173, y 330..332 and y 338..340 (stone ~30 tiles west of the stockpile); no other quarry site within ~150 tiles",
+  "ox": "load 12 stone; walks 16 ticks/tile; while idle it paces at its tether and checks the quarry pile every ~250 ticks; carries straight pile -> stockpile -> tether",
+  "output": "12 stone every 2140 ticks (gaps 2120/2160, same with seed 7) for quarry (171,331) + 1 tether (180,335), ~26 tiles from the stockpile = 5.6 stone / 1000 ticks; first stone at ~3720-3980",
+  "tethers": "0 tethers: no stone ever reaches the stockpile. 1 vs 3 tethers at this distance: the same 48 stone in 11000 ticks (quarry-limited, the 1 ox is idle half the time); extra oxen only reshuffle timing",
+  "distance_rule": "while the ox round trip (2 * 16 * d + ~140) is shorter than the quarry's 2140-tick period, output = 12 per 2140 ticks, independent of distance; beyond d ~ 60 tiles one ox becomes the bottleneck (not measured: no quarry site is that far)",
+  "site_effect": "quarry at (171,339) with the same tether gave 12 per 3520 ticks (cause unknown; perhaps the tether-to-pile path)",
+  "confidence": "period measured on 2 seeds; distance dependence inferred, not measured",
+  "scripts": [
+   "raw_materials_quarry_explore.py",
+   "raw_materials_quarry_detail.py",
+   "raw_materials_quarry_tethers.py",
+   "raw_materials_bldg_mem.py"
+  ]
+ },
+ "iron_mine": {
+  "type": 90,
+  "kind": 5,
+  "cost_wood": 20,
+  "sites_near_player1": "anchors x 171..173 and 177..179, y 322..324 (~32 tiles west of the stockpile)",
+  "workers": "2 units: kind 31 (stays inside) and kind 32 (works at the mine ~680-2300 ticks, then carries to the stockpile at 16 ticks/tile)",
+  "output": "1-2 iron per trip, trips every ~1720 ticks (mine at 172,323): 4 iron in 9000 ticks, ~0.6 iron / 1000 ticks after start-up; first iron at 3860",
+  "confidence": "one game, uncertain (few deliveries; game stalls cut longer runs)",
+  "scripts": [
+   "raw_materials_producer.py"
+  ]
+ },
+ "pitch_rig": {
+  "type": 91,
+  "result": "not measured: the map-placement scan (mech/data/scan_91, every 4th tile of the whole map) found no anchor where a pitch rig can be built on Aw-Lub; I did not run a finer scan"
+ },
+ "unknowns": [
+  "tree depletion and regrowth (needs runs past ~12,000 ticks, which this window could not finish: see lab_issue)",
+  "pitch rig (no site found)",
+  "quarry/iron output vs distance beyond the only sites near player 1",
+  "iron mine internal cycle and the role of the two worker kinds",
+  "whether the woodcutter's 6 extra tree walks scale with tree distance exactly (one held-out site only)"
+ ],
+ "lab_issue": "window 28204 freezes at random (the tick stops, the game keeps using CPU, speed commands do not help): mostly after tick ~12,000, sometimes at 2,000-9,000, and plans with >1,000 per-tick snapshots also stalled. Same plan = different freeze tick, so it is not game logic. Scripts restart the game when the tick stops for 6 s (raw_materials_common.game)."
+}

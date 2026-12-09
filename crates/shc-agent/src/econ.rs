@@ -80,6 +80,7 @@ static BOOK: Mutex<Option<Book>> = Mutex::new(None);
 
 /// Forget the last game (its months, last tax day, counts). Called when a new game starts (`schedule::disarm`), so nothing
 /// the plan looks at before the new game's first tick is left over from the game before.
+/// Also when a saved game is loaded: what is booked belongs to another game.
 pub fn reset() {
     if let Ok(mut g) = BOOK.lock() {
         *g = None;
@@ -320,3 +321,4 @@ pub fn taxes_json() -> String {
         .int("broke", w32(TAX_POP_BROKE) / 25)
         .finish()
 }
+

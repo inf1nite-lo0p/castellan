@@ -261,6 +261,7 @@ static BOOK: Mutex<Option<Book>> = Mutex::new(None);
 
 /// Forget the last game (the work clocks). Called when a new game starts (`schedule::disarm`), so nothing
 /// the plan looks at before the new game's first tick is left over from the game before.
+/// Also when a saved game is loaded: what is booked belongs to another game.
 pub fn reset() {
     if let Ok(mut g) = BOOK.lock() {
         *g = None;
@@ -354,3 +355,4 @@ pub fn json(l: &Layout, player: u32) -> String {
 
 /// The columns of `json`'s rows.
 pub const COLUMNS: &str = "kind x y workers missing working progress asleep waiting drink crop phase delivered trips held";
+

@@ -1,0 +1,190 @@
+{
+ "game": "Stronghold Crusader 1.1 (image base 0x400000), measured in window 28204 on Aw-Lub (400x400), 1024x768",
+ "view_object": {
+  "addr": "0x9A9C18",
+  "fields": {
+   "x": {
+    "addr": "0x9A9C90",
+    "off": "0x78",
+    "type": "i32",
+    "unit": "screen pixels; x/32 = left grid column"
+   },
+   "y": {
+    "addr": "0x9A9C94",
+    "off": "0x7C",
+    "type": "i32",
+    "unit": "screen pixels; y/8 = top grid row"
+   },
+   "fine_x": {
+    "addr": "0x9A9C98",
+    "off": "0x80",
+    "type": "i32",
+    "rule": "150 + (x & 31) (zoom 0), written only by the clamp"
+   },
+   "fine_y": {
+    "addr": "0x9A9C9C",
+    "off": "0x84",
+    "type": "i32",
+    "rule": "16 + (y & 15) (zoom 0), written only by the clamp"
+   },
+   "cols": {
+    "addr": "0x9A9CA0",
+    "off": "0x88",
+    "type": "i32",
+    "value_1024x768": 37,
+    "meaning": "view width in 32-px columns"
+   },
+   "rows": {
+    "addr": "0x9A9CA4",
+    "off": "0x8C",
+    "type": "i32",
+    "value_1024x768": 84,
+    "meaning": "view height in 8-px rows"
+   },
+   "zoom": {
+    "addr": "0x9A9CA8",
+    "off": "0x90",
+    "type": "i32",
+    "value": 0,
+    "meaning": "non-zero changes the clamp and fine offsets (zoomed-out view?) - not tested"
+   },
+   "half_cols": {
+    "addr": "0x9A9CC4",
+    "off": "0xAC",
+    "type": "i32",
+    "value_1024x768": 15
+   },
+   "half_rows": {
+    "addr": "0x9A9CC8",
+    "off": "0xB0",
+    "type": "i32",
+    "value_1024x768": 46
+   },
+   "grid": {
+    "addr": "0x9F81F8",
+    "off": "0x4E5E0",
+    "type": "i32[]",
+    "meaning": "screen grid -> tile index; 4 copies (one per rotation) at cell offsets 8, 0x13A18, 0x27428, 0x3AE38"
+   },
+   "row_table": {
+    "addr": "0xB32340",
+    "off": "0x188728",
+    "type": "{i32 start, i32, i32}[400]",
+    "meaning": "tile index = start[y] + x (same table as the map arrays)"
+   }
+  },
+  "rotation": {
+   "addr": "0x150FE84",
+   "type": "i32",
+   "values": [
+    0,
+    2,
+    4,
+    6
+   ],
+   "note": "0 in every game here; selects the grid copy and extra clamp rules. Name inferred (the setter 0x4F03E0 saves the centre tile, sets it, re-centres) - not tested"
+  }
+ },
+ "mapping_rotation0": {
+  "tile_to_cell": "r = x + y - 199; c = x - floor(r/2)   (400 rows, 200 cells in even rows, 201 in odd)",
+  "cell_to_tile": "x = c + floor(r/2); y = r + 199 - x",
+  "verified": "all 80,200 grid cells agree with the game's grid table (mech/view_grid.py)",
+  "centre_on_tile": "view.x = (c - half_cols) * 32; view.y = (r - half_rows) * 8; then clamp",
+  "centre_tile_of_view": "c = floor(x/32) + half_cols; r = floor(y/8) + half_rows; tile = cell_to_tile(r, c)",
+  "scroll_by_tiles_px": "dx_px = 16 * (DX - DY); dy_px = 8 * (DX + DY)",
+  "clamp_400x400_zoom0": {
+   "x_min": 32,
+   "x_max": "(200 - cols + 4) * 32 = 5344",
+   "y_min": 16,
+   "y_max": "(401 - rows) * 8 = 2536"
+  },
+  "visible": "columns x/32 .. x/32 + cols, rows y/8 .. y/8 + rows (the bottom ~16 rows are under the panel); the centre tile draws at about client (512, 368)",
+  "start_of_game": "the game centres on the keep's origin + (2, 2): keep (197,323) -> view (704, 2232) -> centre tile (199, 325), matches the formula exactly"
+ },
+ "functions": {
+  "centre_on_tile": {
+   "addr": "0x4E38A0",
+   "conv": "thiscall, callee pops 8 (ret 8)",
+   "sig": "void __thiscall centre_on_tile(view=0x9A9C18, int x, int y)",
+   "does": "tile = row_table[y].start + x; calls centre_on_index",
+   "callers": "centre on a building (0x4AB25F: rec.x+2, rec.y+2), events (0x4AB3B5), 0x42DD0B, 0x431457, 0x437CC1, 0x438BC4, 0x4ABFF9, 0x4AEBE2"
+  },
+  "centre_on_index": {
+   "addr": "0x4E38C0",
+   "conv": "thiscall, ret 4",
+   "sig": "void __thiscall centre_on_index(view, int tile_index)",
+   "does": "finds the cell holding tile_index in the grid of the current rotation, sets x=(c-half_cols)<<5, y=(r-half_rows)<<3, calls clamp. An index not in the grid ends at row 400 (then clamped to the bottom): check the tile first",
+   "callers": "F-key bookmarks (0x4AC50F, saved by Ctrl+F at 0x4AC4EA into 0xD8125C[])"
+  },
+  "clamp": {
+   "addr": "0x4E2DF0",
+   "conv": "thiscall, no args",
+   "sig": "void __thiscall clamp(view)",
+   "does": "clamps x/y to the map, writes fine_x/fine_y"
+  },
+  "minimap_click": {
+   "addr": "0x4ACDC0",
+   "does": "x = ((mx-left)/sx*scale - (cols-5)/2 + offx) << 5, y = ((my-top)/sy*scale - rows/2 + offy) << 3, clamp"
+  },
+  "minimap_rect": {
+   "addr": "0x4AC9C0",
+   "does": "draws the rectangle at ((cols-5)/2 + x>>5, rows/2 + y>>3) each frame: no stored copy of the view"
+  },
+  "edge_scroll_apply": {
+   "addr": "0x438770",
+   "does": "UI callback of the main view: c = scroll.amount (0xDC3E14) (fps-scaled), moves x/y by c in direction scroll.dir, then clamp"
+  }
+ },
+ "scrolling": {
+  "scroll_state": {
+   "addr": "0xDC3DD8",
+   "fields": {
+    "+0x4 dir (0xDC3DDC)": "0 up, 1 up-right, 2 right, 3 down-right, 4 down, 5 down-left, 6 left, 7 up-left, 15 none",
+    "+0x8..+0x14 (0xDC3DE0 right, 0xDC3DE4 left, 0xDC3DE8 down, 0xDC3DEC up)": "this frame's wish: set by the mouse poll (edge) and copied from the arrow keys; cleared every frame",
+    "+0x18..+0x24 (0xDC3DF0 right, 0xDC3DF4 left, 0xDC3DF8 down, 0xDC3DFC up)": "arrow keys held (WM_KEYDOWN/UP handler 0x4AA29D/0x4AA770); copied unless [0xDC2610] != 0",
+    "+0x38 (0xDC3E10)": "scroll speed option (saved with the options)",
+    "+0x3C (0xDC3E14)": "pixels per frame: min(ms held / 20, 26), accelerating"
+   },
+   "update": "0x468840 (thiscall, this=0xDC3DD8), called once per frame from the main loop at 0x57ABA9"
+  },
+  "mouse_poll": {
+   "addr": "0x467B10",
+   "this": "0x1BD8F50",
+   "called_from": "0x57AAB3 (each frame while [0xBA6DB4]==0 and [0xBA6DB8]!=0)",
+   "edge_rule": "GetCursorPos -> (cx, cy) at 0x1BD8F68/0x1BD8F6C; cx <= 0 left, cx >= [0xBA6D38]-1 (1023) right, cy <= 0 up, cy >= [0xBA6D3C]-1 (767) down"
+  },
+  "cnc_ddraw": "GetCursorPos/ClientToScreen/GetAsyncKeyState imports (IAT 0x589198/0x5891AC/0x5891D0) point into ddraw.dll (cnc-ddraw, windowed, devmode=true): the cursor is returned in client coordinates clamped to 0..1023 x 0..767, so a cursor outside the window reads as an edge. A window parked off-screen (at -30000,-30000) therefore scrolls down-right (dir 3) for ever; a window at (0,0) scrolls right/down whenever the desktop cursor is right of / below it.",
+  "arrow_keys": "PostMessage WM_KEYDOWN/WM_KEYUP VK_LEFT/UP/RIGHT/DOWN to the window scroll it (verified, also with edge scrolling patched off)"
+ },
+ "edge_scroll_switch": {
+  "kind": "code patch (no option exists: the only scroll option is the speed, 0xDC3E10)",
+  "site": "0x467BE8",
+  "on_bytes": "7F 06   (jg 0x467BF0)",
+  "off_bytes": "EB 38   (jmp 0x467C22: skips all four edge stores; the cursor position is still recorded)",
+  "write_order": "first byte then second: EB 06 (the intermediate) is a valid jmp that skips only the left-edge store",
+  "keeps": "arrow keys, minimap clicks, mouse clicks/hover (they use other fields)",
+  "verified": "window off-screen, cursor outside it (game cursor 1023,767): edge on -> x 2000 -> 3175 -> 4739 -> 5344 (dir 3); edge off -> x/y unchanged over 2-4 s, dir 15; done on->off twice. Arrow keys still scroll with it off (mech/view_edge.py).",
+  "poke": "the agent's `poke u8 0x467BE8 0xEB` then `poke u8 0x467BE9 0x38` works (WriteProcessMemory writes code pages); back: 0x7F, 0x06"
+ },
+ "poke_view": {
+  "persists": "yes: with edge scrolling off nothing else writes x/y (poked 2000,1600: unchanged for 2 s; screenshots show the move)",
+  "clamp": "a poke is not clamped until the next scroll/centre: stay in the limits",
+  "fine_offsets": "write fine_x = 150 + (x & 31), fine_y = 16 + (y & 15) together with x/y; a poke of x=720,y=2236 with stale fine offsets drew the same picture as 704,2232 (the renderer uses the fine offsets for the sub-cell part)"
+ },
+ "simulation_independence": {
+  "script": "mech/view_sim.py",
+  "data": "mech/data/view_sim.json",
+  "games": "seed 1181, builds hovel/woodcutter/granary/hovel + rations 3 + tax 5, until 3000, speed 150, snapshots with units and buildings (stamps) at 1000/2000/3000",
+  "A": "edge scrolling on, view untouched",
+  "B": "edge off, untouched",
+  "C": "edge off, 46 rounds of centre-on-random-tile + random raw poke, plus arrow keys held (posted) during the game",
+  "result": "B and C identical to A in every snapshot (state, popularity, players, 45 units, 22 buildings with stamps)"
+ },
+ "screenshots": "PrintWindow(hwnd, PW_RENDERFULLCONTENT) from Windows python works on this window even off-screen (mech/view_win.py `shot`, View.shot())",
+ "uncertain": [
+  "rotation (0x150FE84) and zoom (+0x90) were 0 throughout; the formulas, clamp limits and fine offsets above are for that case only. centre_on_tile (0x4E38A0) handles every rotation itself.",
+  "maps smaller than 400x400 change the clamp via 0x150FFF0 (400 here) and probably the 199 in the mapping; only Aw-Lub was measured.",
+  "other resolutions change cols/rows/half_cols/half_rows: read them, do not hard-code.",
+  "the game functions were not called from the agent (it cannot call functions); their behaviour is from the code plus matching results (start-of-game centring, bookmark/grid layout)."
+ ]
+}

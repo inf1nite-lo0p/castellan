@@ -336,6 +336,35 @@ pub struct Layout {
     pub unsupported_build_types: &'static [(u32, u32)],
     /// The game's text table (`this` for `fn_text`).
     pub text: u32,
+    /// The sound system: the game's object around the Miles Sound System (Mss32.dll), `this`
+    /// for its methods (0x473630 starts it at launch, 0x473810 shuts it down at exit). It holds
+    /// Miles handles (5 stream slots at +0xC, 32 sample handles at +0x190, the streamed sample's
+    /// CRT file at +0x174 and buffers at +0x17C) and `+8`, 1 while sound works: every method
+    /// returns at once when it is 0. A 50 ms multimedia timer (`timeSetEvent`, id in
+    /// `sound_globals`) refills the streamed sample from another thread, and choosing the next
+    /// music track draws from the game's random table, the one the match uses (`random_seed`;
+    /// 0x47422A, 0x47428D), at moments set by how long the music has played in real time.
+    pub sound: u32,
+    pub sound_size: u32,
+    /// `void __thiscall sound_shutdown(sound)`: stops the timer, closes every stream and sample,
+    /// frees the buffers, closes the driver, `AIL_shutdown`, and sets `+8` to 0. Nothing starts it
+    /// again until the game is launched anew.
+    pub fn_sound_shutdown: u32,
+    /// Other data only the sound code uses: (address, bytes): the timer id, the speech slots'
+    /// turn, the wave format, the timer period and the timer's busy flags. (Not the music
+    /// counters beside them, 0x8F4DC8-0x8F4E28: game code outside the sound object writes some
+    /// of them and draws random numbers there; left out of a load, they carried one game's
+    /// state into the next.) With `sound` these are the parts of
+    /// the data section a saved game must not put back (`load`): the Miles handles and the timer
+    /// id in them belong to the sound library's live state, not to the match.
+    pub sound_globals: &'static [(u32, u32)],
+    /// The timer resolution (ms, `i32`) the sound system asked for with `timeBeginPeriod` at
+    /// launch (the larger of 10 and the system's minimum); its shutdown ends it.
+    pub sound_period: u32,
+    /// binkw32.dll (the 1.1 install's, at its own base 0x30000000): where a video opens its sound
+    /// track, `call [slot]` (the function the sound system set; it returns 0 when there is no
+    /// sound, and the video plays silent), and that slot.
+    pub bink_sound_open: (u32, u32),
     /// `const char* __thiscall text(table, int group, int index)`: a string from the game's
     /// text file. Only reads.
     pub fn_text: u32,
@@ -603,6 +632,12 @@ const CRUSADER_11: Layout = Layout {
     minimap_effect_tiles_call: 0x004A_D071,
     unsupported_build_types: &[(0x65, 0x65), (0x8C, 0x93)],
     text: 0x00CC_27E0,
+    sound: 0x0151_00C8,
+    sound_size: 0x328C,
+    fn_sound_shutdown: 0x0047_3810,
+    sound_globals: &[(0x0066_2500, 4), (0x0066_28A8, 12), (0x008F_4E08, 0x10), (0x008F_4E24, 4), (0x008F_4E30, 8)],
+    sound_period: 0x008F_4E24,
+    bink_sound_open: (0x3000_4D89, 0x3005_F05C),
     fn_text: 0x0046_BDC0,
     text_groups: 0x104,
     placement_text: 0x4D,

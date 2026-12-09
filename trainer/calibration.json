@@ -1,0 +1,42 @@
+{
+  "keep_center": [
+    464,
+    366
+  ],
+  "neutral": [
+    40,
+    700
+  ],
+  "cat_industry": [
+    185,
+    748
+  ],
+  "btn_woodcutter": [
+    245,
+    680
+  ],
+  "cat_farm": [
+    221,
+    748
+  ],
+  "btn_apple_farm": [
+    375,
+    688
+  ],
+  "cat_town": [
+    257,
+    748
+  ],
+  "btn_hovel": [
+    155,
+    695
+  ],
+  "keep": [
+    470,
+    370
+  ],
+  "granary": [
+    365,
+    300
+  ]
+}

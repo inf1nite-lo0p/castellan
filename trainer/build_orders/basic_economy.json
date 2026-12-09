@@ -1,0 +1,56 @@
+{
+  "name": "Basic economy (clumsy v1)",
+  "comment": "Each step clicks a category tab, then a building button, then a spot on the map. 'category' and 'button' are names you calibrate once with calibrate.py.",
+  "steps": [
+    {
+      "building": "woodcutter",
+      "category": "cat_industry",
+      "button": "btn_woodcutter"
+    },
+    {
+      "building": "woodcutter",
+      "category": "cat_industry",
+      "button": "btn_woodcutter"
+    },
+    {
+      "building": "apple_farm",
+      "category": "cat_farm",
+      "button": "btn_apple_farm"
+    },
+    {
+      "building": "woodcutter",
+      "category": "cat_industry",
+      "button": "btn_woodcutter"
+    },
+    {
+      "building": "apple_farm",
+      "category": "cat_farm",
+      "button": "btn_apple_farm"
+    },
+    {
+      "building": "apple_farm",
+      "category": "cat_farm",
+      "button": "btn_apple_farm"
+    },
+    {
+      "building": "hovel",
+      "category": "cat_town",
+      "button": "btn_hovel"
+    },
+    {
+      "building": "woodcutter",
+      "category": "cat_industry",
+      "button": "btn_woodcutter"
+    },
+    {
+      "building": "apple_farm",
+      "category": "cat_farm",
+      "button": "btn_apple_farm"
+    },
+    {
+      "building": "hovel",
+      "category": "cat_town",
+      "button": "btn_hovel"
+    }
+  ]
+}

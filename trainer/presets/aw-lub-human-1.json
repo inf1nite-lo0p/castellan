@@ -1,0 +1,36 @@
+{
+ "name": "aw-lub-human-1",
+ "note": "The user's recorded game human-1 (2026-12-07): Aw-Lub, the skirmish defaults (options 3 1 4): 2,000 gold, 100 wood, 50 stone, 60 bread, as that game started. Same map and start position as the 3k deathmatch preset, same Sultan opponent. For checking replays of that game; 3k deathmatch is for training.",
+ "raw": "0a000000000000006177206c75622077617463686572730000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000102000000000000000000ffffffffffff00f601f6f6f6f6f6000001000000030000000100000004000000000000000000000007000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000064000000060000000400000000000000",
+ "setup": {
+  "map": "aw lub watchers",
+  "you": 1,
+  "options": [
+   3,
+   1,
+   4
+  ],
+  "players": [
+   {
+    "player": 1,
+    "lord": 0,
+    "name": "human",
+    "position": 0,
+    "team": 0
+   },
+   {
+    "player": 2,
+    "lord": 7,
+    "name": "Sultan",
+    "position": 2,
+    "team": 0
+   }
+  ]
+ },
+ "start": {
+  "gold": 2000,
+  "wood": 100,
+  "stone": 50,
+  "bread": 60
+ }
+}

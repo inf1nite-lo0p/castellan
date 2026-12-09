@@ -1,0 +1,511 @@
+{
+  "resolution": [
+    1024,
+    768
+  ],
+  "note": "Screen positions at 1024x768. Screenshots for each screen are in atlas/raw/.",
+  "always_visible": {
+    "advisor_book": {
+      "click": [
+        895,
+        715
+      ],
+      "shows": "popularity (big number), gold, population/housing",
+      "popularity_box": [
+        840,
+        678,
+        905,
+        700
+      ],
+      "gold_box": [
+        830,
+        700,
+        890,
+        716
+      ],
+      "population_box": [
+        830,
+        716,
+        890,
+        734
+      ]
+    },
+    "minimap": {
+      "box": [
+        683,
+        632,
+        808,
+        758
+      ],
+      "note": "white rectangle = current camera view; green = oasis/grass; click to move camera"
+    },
+    "date": {
+      "box": [
+        395,
+        742,
+        480,
+        764
+      ]
+    },
+    "message_line": {
+      "box": [
+        130,
+        620,
+        640,
+        638
+      ],
+      "note": "game error/hint text appears here, e.g. 'Farms must be placed on an oasis.'"
+    }
+  },
+  "category_tabs": {
+    "castle": {
+      "click": [
+        149,
+        748
+      ],
+      "buttons": {
+        "stairs": [
+          150,
+          690
+        ],
+        "low_wall": [
+          190,
+          690
+        ],
+        "high_wall": [
+          250,
+          690
+        ],
+        "crenelated_wall": [
+          305,
+          685
+        ],
+        "gatehouse_small": [
+          385,
+          685
+        ],
+        "tent_barracks": [
+          445,
+          685
+        ],
+        "engineers_guild": [
+          510,
+          685
+        ],
+        "towers_menu": [
+          565,
+          667
+        ],
+        "military_menu": [
+          605,
+          667
+        ],
+        "traps_menu": [
+          565,
+          712
+        ]
+      }
+    },
+    "industry": {
+      "click": [
+        185,
+        748
+      ],
+      "buttons": {
+        "stockpile": [
+          160,
+          675
+        ],
+        "woodcutter": [
+          245,
+          680
+        ],
+        "quarry": [
+          310,
+          690
+        ],
+        "ox_tether": [
+          355,
+          675
+        ],
+        "iron_mine": [
+          415,
+          690
+        ],
+        "pitch_rig": [
+          500,
+          695
+        ],
+        "market": [
+          595,
+          685
+        ]
+      }
+    },
+    "farm": {
+      "click": [
+        221,
+        748
+      ],
+      "buttons": {
+        "dairy_farm": [
+          285,
+          690
+        ],
+        "apple_farm": [
+          375,
+          688
+        ],
+        "wheat_farm": [
+          475,
+          690
+        ],
+        "hops_farm": [
+          570,
+          690
+        ]
+      },
+      "rule": "farms only on oasis grass"
+    },
+    "town": {
+      "click": [
+        257,
+        748
+      ],
+      "buttons": {
+        "hovel": [
+          155,
+          695
+        ],
+        "chapel": [
+          215,
+          690
+        ],
+        "church": [
+          285,
+          690
+        ],
+        "cathedral": [
+          375,
+          690
+        ],
+        "apothecary": [
+          460,
+          690
+        ],
+        "well": [
+          530,
+          660
+        ],
+        "water_pot": [
+          560,
+          710
+        ],
+        "good_things_menu": [
+          605,
+          667
+        ],
+        "bad_things_menu": [
+          605,
+          712
+        ]
+      }
+    },
+    "weapons": {
+      "click": [
+        293,
+        748
+      ],
+      "buttons": {
+        "fletcher": [
+          190,
+          690
+        ],
+        "poleturner": [
+          285,
+          690
+        ],
+        "blacksmith": [
+          375,
+          690
+        ],
+        "tanner": [
+          460,
+          690
+        ],
+        "armourer": [
+          560,
+          690
+        ]
+      }
+    },
+    "food": {
+      "click": [
+        329,
+        748
+      ],
+      "buttons": {
+        "granary": [
+          185,
+          690
+        ],
+        "bakery": [
+          275,
+          690
+        ],
+        "brewery": [
+          375,
+          690
+        ],
+        "mill": [
+          470,
+          680
+        ],
+        "inn": [
+          570,
+          690
+        ]
+      }
+    }
+  },
+  "panels": {
+    "book_overview": {
+      "open": "click advisor_book",
+      "buttons": {
+        "popularity": [
+          454,
+          647
+        ],
+        "army": [
+          584,
+          647
+        ],
+        "fear_factor": [
+          454,
+          680
+        ],
+        "stores": [
+          584,
+          680
+        ],
+        "population": [
+          454,
+          713
+        ],
+        "weapons": [
+          584,
+          713
+        ],
+        "food": [
+          454,
+          746
+        ],
+        "religion": [
+          584,
+          746
+        ]
+      },
+      "status_text_box": [
+        140,
+        740,
+        370,
+        760
+      ],
+      "note": "each page has a back arrow at [155, 742] returning to the overview"
+    },
+    "keep": {
+      "open": "click the keep building",
+      "tax_left": [
+        378,
+        700
+      ],
+      "tax_right": [
+        563,
+        700
+      ],
+      "tax_label_box": [
+        330,
+        732,
+        470,
+        752
+      ],
+      "popularity_effect_box": [
+        550,
+        735,
+        595,
+        752
+      ],
+      "tax_income_box": [
+        400,
+        650,
+        540,
+        670
+      ]
+    },
+    "stockpile": {
+      "open": "click the stockpile",
+      "counts_y": 737,
+      "items": {
+        "wood": 165,
+        "hops": 218,
+        "stone": 278,
+        "iron": 338,
+        "pitch": 398,
+        "wheat": 458,
+        "ale": 518,
+        "flour": 578
+      }
+    },
+    "peasant": {
+      "note": "clicking a person shows name, job and a quote; harmless"
+    },
+    "book_popularity": {
+      "open": "book -> popularity",
+      "what": "WHY popularity changes; each factor is a signed number next to a mask",
+      "factors": {
+        "food": [
+          275,
+          650
+        ],
+        "tax": [
+          280,
+          674
+        ],
+        "crowding": [
+          275,
+          698
+        ],
+        "fear_factor": [
+          275,
+          722
+        ],
+        "religion": [
+          435,
+          650
+        ],
+        "ale_coverage": [
+          435,
+          674
+        ]
+      },
+      "coming_month_total": [
+        495,
+        752
+      ]
+    },
+    "book_army": {
+      "open": "book -> army",
+      "what": "count of each unit type",
+      "counts_y": 749,
+      "counts_x": [
+        223,
+        268,
+        315,
+        361,
+        407,
+        453,
+        500,
+        545,
+        590
+      ],
+      "first_unit": "archer",
+      "next_page": [
+        640,
+        652
+      ]
+    },
+    "book_fear_factor": {
+      "open": "book -> fear factor",
+      "what": "good things vs bad things count, popularity effect, worker efficiency %"
+    },
+    "book_stores": {
+      "open": "book -> stores",
+      "what": "same 8 counts as the stockpile panel (wood, hops, stone, iron, pitch, wheat, ale, flour)",
+      "same_as": "stockpile"
+    },
+    "book_population": {
+      "open": "book -> population",
+      "what": "population graph over years"
+    },
+    "book_weapons": {
+      "open": "book -> weapons",
+      "what": "armoury counts: bow, spear, mace, crossbow, pike, sword, leather armour, metal armour",
+      "counts_y": 734,
+      "counts_x": [
+        233,
+        278,
+        325,
+        371,
+        417,
+        463,
+        510,
+        556
+      ]
+    },
+    "book_food": {
+      "open": "book -> food",
+      "what": "granary counts per food type",
+      "counts_y": 726,
+      "items": {
+        "meat": 305,
+        "cheese": 383,
+        "bread": 472,
+        "apples": 547
+      }
+    },
+    "book_religion": {
+      "open": "book -> religion",
+      "what": "priests, blessed people %, popularity effect, next level threshold"
+    },
+    "granary": {
+      "open": "click the granary building (here at [390, 300], next to the keep)",
+      "what": "total food units, months of supply, food types eaten (+popularity), rations setting",
+      "food_units_line": [
+        135,
+        703
+      ],
+      "months_supply_line": [
+        135,
+        727
+      ],
+      "food_types_line": [
+        135,
+        751
+      ],
+      "rations_label_box": [
+        550,
+        650,
+        660,
+        670
+      ],
+      "ration_bowls": [
+        [
+          480,
+          660
+        ],
+        [
+          413,
+          693
+        ],
+        [
+          540,
+          693
+        ],
+        [
+          450,
+          743
+        ],
+        [
+          515,
+          743
+        ]
+      ],
+      "rations_note": "5 bowls = the 5 ration levels; which bowl is which still to be confirmed by clicking"
+    }
+  },
+  "todo": [
+    "confirm which ration bowl is which",
+    "digit templates for reading numbers",
+    "tree detection on screen"
+  ]
+}

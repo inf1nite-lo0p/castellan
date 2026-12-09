@@ -1,0 +1,1398 @@
+{
+"44": {
+"size": 2,
+"kind": 0,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"45": {
+"size": 2,
+"kind": 0,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"50": {
+"size": 4,
+"kind": 12,
+"name": "Fletcher's Workshop",
+"cost": [
+20,
+0,
+0,
+0,
+100
+],
+"workers": 1,
+"records": 1
+},
+"51": {
+"size": 3,
+"kind": 3,
+"name": "Woodcutter's Hut",
+"cost": [
+3,
+0,
+0,
+0,
+0
+],
+"workers": 1,
+"records": 1
+},
+"54": {
+"size": 4,
+"kind": 1,
+"name": "Hovel",
+"cost": [
+6,
+0,
+0,
+0,
+0
+],
+"workers": 0,
+"records": 1
+},
+"55": {
+"size": 2,
+"kind": 4,
+"name": "Ox Tether",
+"cost": [
+5,
+0,
+0,
+0,
+0
+],
+"workers": 1,
+"records": 1
+},
+"57": {
+"size": 3,
+"kind": 50,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"58": {
+"size": 1,
+"kind": 0,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"59": {
+"size": 2,
+"kind": 52,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"65": {
+"size": 6,
+"kind": 35,
+"name": "Stable",
+"cost": [
+20,
+0,
+0,
+0,
+400
+],
+"workers": 0,
+"records": 1
+},
+"74": {
+"size": 3,
+"kind": 34,
+"name": "Mill",
+"cost": [
+20,
+0,
+0,
+0,
+0
+],
+"workers": 3,
+"records": 1
+},
+"75": {
+"size": 4,
+"kind": 17,
+"name": "Bakery",
+"cost": [
+10,
+0,
+0,
+0,
+0
+],
+"workers": 1,
+"records": 1
+},
+"76": {
+"size": 4,
+"kind": 18,
+"name": "Brewery",
+"cost": [
+10,
+0,
+0,
+0,
+0
+],
+"workers": 1,
+"records": 1
+},
+"77": {
+"size": 5,
+"kind": 26,
+"name": "Marketplace",
+"cost": [
+5,
+0,
+0,
+0,
+0
+],
+"workers": 0,
+"records": 1
+},
+"78": {
+"size": 3,
+"kind": 7,
+"name": "Hunter's Post",
+"cost": [
+5,
+0,
+0,
+0,
+0
+],
+"workers": 1,
+"records": 1
+},
+"80": {
+"size": 4,
+"kind": 19,
+"name": "Granary",
+"cost": [
+5,
+0,
+0,
+0,
+0
+],
+"workers": 0,
+"records": 1
+},
+"81": {
+"size": 4,
+"kind": 11,
+"name": "Armory",
+"cost": [
+5,
+0,
+0,
+0,
+0
+],
+"workers": 0,
+"records": 1
+},
+"82": {
+"size": 4,
+"kind": 14,
+"name": "Poleturner's Workshop",
+"cost": [
+10,
+0,
+0,
+0,
+100
+],
+"workers": 1,
+"records": 1
+},
+"83": {
+"size": 4,
+"kind": 13,
+"name": "Blacksmith's Workshop",
+"cost": [
+20,
+0,
+0,
+0,
+200
+],
+"workers": 1,
+"records": 1
+},
+"84": {
+"size": 4,
+"error": "cannot afford building type 84 (goods must be in your stores)"
+},
+"85": {
+"size": 4,
+"error": "cannot afford building type 85 (goods must be in your stores)"
+},
+"86": {
+"size": 5,
+"error": "cannot afford building type 86 (goods must be in your stores)"
+},
+"87": {
+"size": 5,
+"error": "cannot afford building type 87 (goods must be in your stores)"
+},
+"88": {
+"size": 5,
+"error": "cannot afford building type 88 (goods must be in your stores)"
+},
+"89": {
+"size": 5,
+"error": "cannot afford building type 89 (goods must be in your stores)"
+},
+"92": {
+"size": 5,
+"error": "cannot afford building type 92 (goods must be in your stores)"
+},
+"93": {
+"size": 6,
+"error": "cannot afford building type 93 (goods must be in your stores)"
+},
+"95": {
+"size": 6,
+"kind": 36,
+"name": "Chapel",
+"cost": [
+0,
+0,
+0,
+0,
+250
+],
+"workers": 1,
+"records": 1
+},
+"96": {
+"size": 9,
+"kind": 37,
+"name": "Church",
+"cost": [
+0,
+0,
+0,
+0,
+500
+],
+"workers": 1,
+"records": 1
+},
+"98": {
+"size": 1,
+"kind": 67,
+"name": "Killing Pit",
+"cost": [
+6,
+0,
+0,
+0,
+0
+],
+"workers": 0,
+"records": 1
+},
+"99": {
+"size": 1,
+"error": "the game refuses 99 at 208,192: Too far from your castle to build (reason 18)"
+},
+"101": {
+"size": 7,
+"error": "building type 101 needs extra parameters that are not mapped yet"
+},
+"102": {
+"size": 5,
+"kind": 46,
+"name": "Inner Gate",
+"cost": [
+0,
+10,
+0,
+0,
+0
+],
+"workers": 0,
+"records": 1
+},
+"104": {
+"size": 2,
+"error": "the game refuses 104 at 224,240: Too far from your castle to build (reason 18)"
+},
+"105": {
+"size": 5,
+"error": "the game refuses 105 at 240,160: Too far from your castle to build (reason 18)"
+},
+"106": {
+"size": 2,
+"error": "the game refuses 106 at 240,256: Too far from your castle to build (reason 18)"
+},
+"107": {
+"size": 2,
+"kind": 0,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"110": {
+"size": 3,
+"kind": 74,
+"name": "Look out Tower",
+"cost": [
+0,
+10,
+0,
+0,
+0
+],
+"workers": 0,
+"records": 1
+},
+"111": {
+"size": 4,
+"kind": 75,
+"name": "Perimeter Turret",
+"cost": [
+0,
+10,
+0,
+0,
+0
+],
+"workers": 0,
+"records": 1
+},
+"112": {
+"size": 5,
+"error": "the game refuses 112 at 256,224: Too far from your castle to build (reason 18)"
+},
+"113": {
+"size": 6,
+"error": "the game refuses 113 at 272,160: Too far from your castle to build (reason 18)"
+},
+"114": {
+"size": 6,
+"error": "the game refuses 114 at 272,272: Too far from your castle to build (reason 18)"
+},
+"120": {
+"size": 0,
+"kind": 0,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"121": {
+"size": 0,
+"kind": 0,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"122": {
+"size": 0,
+"kind": 0,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"123": {
+"size": 0,
+"kind": 0,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"129": {
+"size": 0,
+"kind": 0,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"140": {
+"size": 3,
+"error": "building type 140 needs extra parameters that are not mapped yet"
+},
+"141": {
+"size": 3,
+"error": "building type 141 needs extra parameters that are not mapped yet"
+},
+"142": {
+"size": 3,
+"error": "building type 142 needs extra parameters that are not mapped yet"
+},
+"143": {
+"size": 3,
+"error": "building type 143 needs extra parameters that are not mapped yet"
+},
+"144": {
+"size": 5,
+"error": "building type 144 needs extra parameters that are not mapped yet"
+},
+"145": {
+"size": 5,
+"error": "building type 145 needs extra parameters that are not mapped yet"
+},
+"146": {
+"size": 7,
+"error": "building type 146 needs extra parameters that are not mapped yet"
+},
+"147": {
+"size": 7,
+"error": "building type 147 needs extra parameters that are not mapped yet"
+},
+"148": {
+"size": 0,
+"kind": 0,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"160": {
+"size": 2,
+"kind": 66,
+"name": "Garden",
+"cost": [
+0,
+0,
+0,
+0,
+30
+],
+"workers": 0,
+"records": 1
+},
+"161": {
+"size": 2,
+"kind": 66,
+"name": "Garden",
+"cost": [
+0,
+0,
+0,
+0,
+30
+],
+"workers": 0,
+"records": 1
+},
+"162": {
+"size": 2,
+"kind": 66,
+"name": "Garden",
+"cost": [
+0,
+0,
+0,
+0,
+30
+],
+"workers": 0,
+"records": 1
+},
+"163": {
+"size": 2,
+"kind": 66,
+"name": "Garden",
+"cost": [
+0,
+0,
+0,
+0,
+30
+],
+"workers": 0,
+"records": 1
+},
+"164": {
+"size": 2,
+"kind": 66,
+"name": "Garden",
+"cost": [
+0,
+0,
+0,
+0,
+30
+],
+"workers": 0,
+"records": 1
+},
+"165": {
+"size": 2,
+"kind": 66,
+"name": "Garden",
+"cost": [
+0,
+0,
+0,
+0,
+30
+],
+"workers": 0,
+"records": 1
+},
+"166": {
+"size": 3,
+"kind": 66,
+"name": "Garden",
+"cost": [
+0,
+0,
+0,
+0,
+30
+],
+"workers": 0,
+"records": 1
+},
+"167": {
+"size": 3,
+"kind": 66,
+"name": "Garden",
+"cost": [
+0,
+0,
+0,
+0,
+30
+],
+"workers": 0,
+"records": 1
+},
+"168": {
+"size": 3,
+"kind": 66,
+"name": "Garden",
+"cost": [
+0,
+0,
+0,
+0,
+30
+],
+"workers": 0,
+"records": 1
+},
+"169": {
+"size": 4,
+"kind": 66,
+"name": "Garden",
+"cost": [
+0,
+0,
+0,
+0,
+30
+],
+"workers": 0,
+"records": 1
+},
+"170": {
+"size": 4,
+"kind": 66,
+"name": "Garden",
+"cost": [
+0,
+0,
+0,
+0,
+30
+],
+"workers": 0,
+"records": 1
+},
+"171": {
+"size": 4,
+"kind": 66,
+"name": "Garden",
+"cost": [
+0,
+0,
+0,
+0,
+30
+],
+"workers": 0,
+"records": 1
+},
+"175": {
+"size": 3,
+"kind": 65,
+"name": "Maypole",
+"cost": [
+0,
+0,
+0,
+0,
+25
+],
+"workers": 0,
+"records": 1
+},
+"176": {
+"size": 2,
+"kind": 62,
+"name": "Gallows",
+"cost": [
+0,
+0,
+0,
+0,
+50
+],
+"workers": 0,
+"records": 1
+},
+"177": {
+"size": 3,
+"kind": 63,
+"name": "Stocks",
+"cost": [
+0,
+0,
+0,
+0,
+45
+],
+"workers": 0,
+"records": 1
+},
+"180": {
+"size": 4,
+"error": "cannot afford building type 180 (goods must be in your stores)"
+},
+"190": {
+"size": 3,
+"kind": 80,
+"name": "80",
+"cost": [
+0,
+0,
+0,
+0,
+150
+],
+"workers": 0,
+"records": 1
+},
+"191": {
+"size": 3,
+"kind": 81,
+"name": "81",
+"cost": [
+0,
+0,
+0,
+0,
+150
+],
+"workers": 0,
+"records": 1
+},
+"192": {
+"size": 3,
+"kind": 82,
+"name": "82",
+"cost": [
+0,
+0,
+0,
+0,
+150
+],
+"workers": 0,
+"records": 1
+},
+"193": {
+"size": 3,
+"kind": 83,
+"name": "83",
+"cost": [
+0,
+0,
+0,
+0,
+150
+],
+"workers": 0,
+"records": 1
+},
+"194": {
+"size": 3,
+"kind": 84,
+"name": "84",
+"cost": [
+0,
+0,
+0,
+0,
+5
+],
+"workers": 0,
+"records": 1
+},
+"210": {
+"size": 0,
+"kind": 86,
+"name": "86",
+"cost": [
+0,
+0,
+0,
+0,
+50
+],
+"workers": 0,
+"records": 1
+},
+"211": {
+"size": 0,
+"kind": 87,
+"name": "87",
+"cost": [
+0,
+0,
+0,
+0,
+50
+],
+"workers": 0,
+"records": 1
+},
+"248": {
+"size": 1,
+"kind": 39,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"249": {
+"size": 1,
+"kind": 39,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"250": {
+"size": 1,
+"kind": 39,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"251": {
+"size": 1,
+"kind": 39,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"252": {
+"size": 2,
+"kind": 39,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"253": {
+"size": 2,
+"kind": 39,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"254": {
+"size": 2,
+"kind": 39,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"255": {
+"size": 2,
+"kind": 39,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"256": {
+"size": 2,
+"kind": 39,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"257": {
+"size": 2,
+"kind": 39,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"258": {
+"size": 4,
+"kind": 39,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"259": {
+"size": 4,
+"kind": 39,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"260": {
+"size": 4,
+"kind": 39,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"270": {
+"size": 0,
+"kind": 0,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"271": {
+"size": 0,
+"kind": 0,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"272": {
+"size": 0,
+"kind": 0,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"273": {
+"size": 0,
+"kind": 0,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"274": {
+"size": 0,
+"kind": 0,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"275": {
+"size": 0,
+"kind": 0,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"276": {
+"size": 0,
+"kind": 0,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"277": {
+"size": 0,
+"kind": 0,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"278": {
+"size": 0,
+"kind": 0,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"279": {
+"size": 0,
+"kind": 0,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"280": {
+"size": 0,
+"kind": 0,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"281": {
+"size": 0,
+"kind": 0,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"282": {
+"size": 0,
+"kind": 0,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"283": {
+"size": 0,
+"kind": 0,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"284": {
+"size": 0,
+"kind": 0,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"285": {
+"size": 0,
+"kind": 0,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"286": {
+"size": 0,
+"kind": 0,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"301": {
+"size": 5,
+"kind": 91,
+"name": "Cesspit",
+"cost": [
+0,
+0,
+0,
+0,
+40
+],
+"workers": 0,
+"records": 1
+},
+"302": {
+"size": 5,
+"kind": 91,
+"name": "Cesspit",
+"cost": [
+0,
+0,
+0,
+0,
+40
+],
+"workers": 0,
+"records": 1
+},
+"303": {
+"size": 5,
+"kind": 91,
+"name": "Cesspit",
+"cost": [
+0,
+0,
+0,
+0,
+40
+],
+"workers": 0,
+"records": 1
+},
+"304": {
+"size": 5,
+"kind": 91,
+"name": "Cesspit",
+"cost": [
+0,
+0,
+0,
+0,
+40
+],
+"workers": 0,
+"records": 1
+},
+"305": {
+"size": 3,
+"kind": 92,
+"name": "Burning stake",
+"cost": [
+0,
+0,
+0,
+0,
+45
+],
+"workers": 0,
+"records": 1
+},
+"306": {
+"size": 2,
+"kind": 93,
+"name": "Gibbet",
+"cost": [
+0,
+0,
+0,
+0,
+50
+],
+"workers": 0,
+"records": 1
+},
+"307": {
+"size": 5,
+"error": "cannot afford building type 307 (goods must be in your stores)"
+},
+"308": {
+"size": 3,
+"error": "cannot afford building type 308 (goods must be in your stores)"
+},
+"310": {
+"size": 3,
+"error": "cannot afford building type 310 (goods must be in your stores)"
+},
+"311": {
+"size": 5,
+"error": "cannot afford building type 311 (goods must be in your stores)"
+},
+"312": {
+"size": 3,
+"error": "the game refuses 312 at 64,208: Too far from your castle to build (reason 18)"
+},
+"313": {
+"size": 2,
+"error": "the game refuses 313 at 80,208: the ground is taken or unsuitable here (the game gives no message) (reason 0)"
+},
+"314": {
+"size": 2,
+"error": "the game refuses 314 at 112,176: the ground is taken or unsuitable here (the game gives no message) (reason 0)"
+},
+"315": {
+"size": 2,
+"error": "cannot afford building type 315 (goods must be in your stores)"
+},
+"316": {
+"size": 2,
+"error": "cannot afford building type 316 (goods must be in your stores)"
+},
+"317": {
+"size": 2,
+"error": "cannot afford building type 317 (goods must be in your stores)"
+},
+"318": {
+"size": 2,
+"error": "the game refuses 318 at 144,288: the ground is taken or unsuitable here (the game gives no message) (reason 0)"
+},
+"319": {
+"size": 2,
+"error": "the game refuses 319 at 160,208: the ground is taken or unsuitable here (the game gives no message) (reason 0)"
+},
+"320": {
+"size": 2,
+"error": "the game refuses 320 at 160,304: the ground is taken or unsuitable here (the game gives no message) (reason 0)"
+},
+"321": {
+"size": 2,
+"error": "cannot afford building type 321 (goods must be in your stores)"
+},
+"322": {
+"size": 1,
+"error": "the game refuses 322 at 176,320: the ground is taken or unsuitable here (the game gives no message) (reason 0)"
+},
+"324": {
+"size": 5,
+"error": "the game refuses 324 at 192,240: the ground is taken or unsuitable here (the game gives no message) (reason 0)"
+},
+"325": {
+"size": 5,
+"error": "the game refuses 325 at 208,176: the ground is taken or unsuitable here (the game gives no message) (reason 0)"
+},
+"326": {
+"size": 5,
+"error": "the game refuses 326 at 208,272: the ground is taken or unsuitable here (the game gives no message) (reason 0)"
+},
+"327": {
+"size": 6,
+"error": "the game refuses 327 at 224,208: the ground is taken or unsuitable here (the game gives no message) (reason 0)"
+},
+"328": {
+"size": 6,
+"error": "the game refuses 328 at 224,304: the ground is taken or unsuitable here (the game gives no message) (reason 0)"
+},
+"330": {
+"size": 3,
+"error": "the game refuses 330 at 240,224: the ground is taken or unsuitable here (the game gives no message) (reason 0)"
+},
+"332": {
+"size": 0,
+"error": "the game refuses 332 at 240,320: the ground is taken or unsuitable here (the game gives no message) (reason 0)"
+},
+"333": {
+"size": 0,
+"kind": 0,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"334": {
+"size": 0,
+"kind": 0,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"335": {
+"size": 0,
+"kind": 0,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"336": {
+"size": 0,
+"kind": 0,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"337": {
+"size": 0,
+"kind": 0,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"338": {
+"size": 0,
+"kind": 0,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"342": {
+"size": 4,
+"error": "cannot afford building type 342 (goods must be in your stores)"
+},
+"350": {
+"size": 0,
+"kind": 0,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"351": {
+"size": 0,
+"kind": 0,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"352": {
+"size": 0,
+"kind": 0,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"353": {
+"size": 0,
+"kind": 0,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"354": {
+"size": 0,
+"kind": 0,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"355": {
+"size": 0,
+"kind": 0,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"356": {
+"size": 0,
+"kind": 0,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"357": {
+"size": 0,
+"error": "the game refuses 357 at 64,208: the ground is taken or unsuitable here (the game gives no message) (reason 0)"
+},
+"358": {
+"size": 3,
+"error": "the game refuses 358 at 80,208: the ground is taken or unsuitable here (the game gives no message) (reason 0)"
+},
+"360": {
+"size": 0,
+"error": "the game refuses 360 at 112,176: the ground is taken or unsuitable here (the game gives no message) (reason 0)"
+},
+"361": {
+"size": 0,
+"kind": 0,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"362": {
+"size": 0,
+"kind": 0,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"363": {
+"size": 0,
+"kind": 0,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"364": {
+"size": 0,
+"kind": 0,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"365": {
+"size": 0,
+"kind": 0,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"366": {
+"size": 0,
+"kind": 0,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"367": {
+"size": 0,
+"kind": 0,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"368": {
+"size": 0,
+"kind": 0,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"369": {
+"size": 0,
+"kind": 0,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+},
+"370": {
+"size": 0,
+"kind": 0,
+"name": "?",
+"cost": null,
+"workers": 0,
+"records": 1
+}
+}

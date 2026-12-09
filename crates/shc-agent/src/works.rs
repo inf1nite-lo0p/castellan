@@ -108,6 +108,7 @@ static BOOK: Mutex<Option<Book>> = Mutex::new(None);
 
 /// Forget the last game (what each building delivered). Called when a new game starts (`schedule::disarm`), so nothing
 /// the plan looks at before the new game's first tick is left over from the game before.
+/// Also when a saved game is loaded: what is booked belongs to another game.
 pub fn reset() {
     if let Ok(mut g) = BOOK.lock() {
         *g = None;
@@ -366,3 +367,4 @@ pub fn json() -> String {
 pub fn first(stamp: i32) -> i64 {
     BOOK.lock().ok().and_then(|b| b.as_ref().and_then(|b| b.works.get(&stamp).map(|w| w.first))).unwrap_or(0)
 }
+

@@ -175,6 +175,7 @@ static BOOK: Mutex<Option<Book>> = Mutex::new(None);
 
 /// Forget the last game (its campfire, jobs and break counts). Called when a new game starts (`schedule::disarm`), so nothing
 /// the plan looks at before the new game's first tick is left over from the game before.
+/// Also when a saved game is loaded: what is booked belongs to another game.
 pub fn reset() {
     if let Ok(mut g) = BOOK.lock() {
         *g = None;
@@ -598,3 +599,4 @@ pub fn inns_json() -> String {
 }
 
 pub const TIMELINE_COLUMNS: &str = "type kind x y ordered placed stands assigned arrived delivered gone";
+

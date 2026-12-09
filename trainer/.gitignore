@@ -1,0 +1,11 @@
+runs/
+.venv-study/
+__pycache__/
+*.bin
+*.pkl
+*.part
+mech/data/
+re/
+/atlas/maps/20261208-005708/map.png
+.venv-store/
+data.path

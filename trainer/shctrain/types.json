@@ -1,0 +1,1286 @@
+{
+ "44": {
+  "size": 2,
+  "kind": 0,
+  "name": null,
+  "cost": null,
+  "records": 1,
+  "built_at": [
+   40,
+   200
+  ]
+ },
+ "45": {
+  "size": 2,
+  "kind": 0,
+  "name": null,
+  "cost": null,
+  "records": 1,
+  "built_at": [
+   40,
+   200
+  ]
+ },
+ "50": {
+  "size": 4,
+  "kind": 12,
+  "name": "Fletcher's Workshop",
+  "cost": [
+   20,
+   0,
+   0,
+   0,
+   100
+  ],
+  "records": 1,
+  "built_at": [
+   40,
+   200
+  ]
+ },
+ "51": {
+  "size": 3,
+  "kind": 3,
+  "name": "Woodcutter's Hut",
+  "cost": [
+   3,
+   0,
+   0,
+   0,
+   0
+  ],
+  "records": 1,
+  "built_at": [
+   40,
+   200
+  ]
+ },
+ "52": {
+  "size": 5,
+  "kind": 10,
+  "name": null,
+  "cost": null,
+  "records": 4,
+  "built_at": [
+   204,
+   320
+  ]
+ },
+ "54": {
+  "size": 4,
+  "kind": 1,
+  "name": "Hovel",
+  "cost": [
+   6,
+   0,
+   0,
+   0,
+   0
+  ],
+  "records": 1,
+  "built_at": [
+   40,
+   200
+  ]
+ },
+ "55": {
+  "size": 2,
+  "kind": 4,
+  "name": "Ox Tether",
+  "cost": [
+   5,
+   0,
+   0,
+   0,
+   0
+  ],
+  "records": 1,
+  "built_at": [
+   40,
+   200
+  ]
+ },
+ "56": {
+  "size": 6,
+  "kind": 20,
+  "name": "Quarry",
+  "cost": [
+   20,
+   0,
+   0,
+   0,
+   0
+  ],
+  "records": 2,
+  "built_at": [
+   173,
+   340
+  ]
+ },
+ "57": {
+  "size": 3,
+  "kind": 50,
+  "name": null,
+  "cost": null,
+  "records": 1,
+  "built_at": [
+   40,
+   200
+  ]
+ },
+ "58": {
+  "size": 1,
+  "kind": 0,
+  "name": null,
+  "cost": null,
+  "records": 1,
+  "built_at": [
+   40,
+   200
+  ]
+ },
+ "59": {
+  "size": 2,
+  "kind": 52,
+  "name": null,
+  "cost": null,
+  "records": 1,
+  "built_at": [
+   40,
+   200
+  ]
+ },
+ "60": {
+  "size": 7,
+  "kind": 40,
+  "name": null,
+  "cost": null,
+  "records": 4,
+  "built_at": [
+   40,
+   207
+  ]
+ },
+ "61": {
+  "size": 7,
+  "kind": 41,
+  "name": null,
+  "cost": null,
+  "records": 8,
+  "built_at": [
+   47,
+   214
+  ]
+ },
+ "62": {
+  "size": 11,
+  "kind": 42,
+  "name": null,
+  "cost": null,
+  "records": 13,
+  "built_at": [
+   54,
+   221
+  ]
+ },
+ "65": {
+  "size": 6,
+  "kind": 35,
+  "name": "Stable",
+  "cost": [
+   20,
+   0,
+   0,
+   0,
+   400
+  ],
+  "records": 2,
+  "built_at": [
+   40,
+   207
+  ]
+ },
+ "66": {
+  "size": 3,
+  "note": "no site found in the box: the ground is taken or unsuitable here (the game gives no message)"
+ },
+ "70": {
+  "size": 9,
+  "kind": 30,
+  "name": "Wheat Farm",
+  "cost": [
+   15,
+   0,
+   0,
+   0,
+   0
+  ],
+  "records": 2,
+  "built_at": [
+   187,
+   375
+  ]
+ },
+ "71": {
+  "size": 9,
+  "kind": 31,
+  "name": "Hops Farm",
+  "cost": [
+   15,
+   0,
+   0,
+   0,
+   0
+  ],
+  "records": 2,
+  "built_at": [
+   187,
+   375
+  ]
+ },
+ "72": {
+  "size": 11,
+  "kind": 32,
+  "name": "Apple Orchard",
+  "cost": [
+   5,
+   0,
+   0,
+   0,
+   0
+  ],
+  "records": 2,
+  "built_at": [
+   187,
+   375
+  ]
+ },
+ "73": {
+  "size": 10,
+  "kind": 33,
+  "name": "Dairy Farm",
+  "cost": [
+   10,
+   0,
+   0,
+   0,
+   0
+  ],
+  "records": 2,
+  "built_at": [
+   187,
+   375
+  ]
+ },
+ "74": {
+  "size": 3,
+  "kind": 34,
+  "name": "Mill",
+  "cost": [
+   20,
+   0,
+   0,
+   0,
+   0
+  ],
+  "records": 2,
+  "built_at": [
+   40,
+   207
+  ]
+ },
+ "75": {
+  "size": 4,
+  "kind": 17,
+  "name": "Bakery",
+  "cost": [
+   10,
+   0,
+   0,
+   0,
+   0
+  ],
+  "records": 2,
+  "built_at": [
+   40,
+   207
+  ]
+ },
+ "76": {
+  "size": 4,
+  "kind": 18,
+  "name": "Brewery",
+  "cost": [
+   10,
+   0,
+   0,
+   0,
+   0
+  ],
+  "records": 2,
+  "built_at": [
+   40,
+   207
+  ]
+ },
+ "77": {
+  "size": 5,
+  "kind": 26,
+  "name": "Marketplace",
+  "cost": [
+   5,
+   0,
+   0,
+   0,
+   0
+  ],
+  "records": 2,
+  "built_at": [
+   40,
+   207
+  ]
+ },
+ "78": {
+  "size": 3,
+  "kind": 7,
+  "name": "Hunter's Post",
+  "cost": [
+   5,
+   0,
+   0,
+   0,
+   0
+  ],
+  "records": 2,
+  "built_at": [
+   40,
+   207
+  ]
+ },
+ "80": {
+  "size": 4,
+  "kind": 19,
+  "name": "Granary",
+  "cost": [
+   5,
+   0,
+   0,
+   0,
+   0
+  ],
+  "records": 2,
+  "built_at": [
+   40,
+   207
+  ]
+ },
+ "81": {
+  "size": 4,
+  "kind": 11,
+  "name": "Armory",
+  "cost": [
+   5,
+   0,
+   0,
+   0,
+   0
+  ],
+  "records": 2,
+  "built_at": [
+   40,
+   207
+  ]
+ },
+ "82": {
+  "size": 4,
+  "kind": 14,
+  "name": "Poleturner's Workshop",
+  "cost": [
+   10,
+   0,
+   0,
+   0,
+   100
+  ],
+  "records": 2,
+  "built_at": [
+   40,
+   207
+  ]
+ },
+ "83": {
+  "size": 4,
+  "kind": 13,
+  "name": "Blacksmith's Workshop",
+  "cost": [
+   20,
+   0,
+   0,
+   0,
+   200
+  ],
+  "records": 2,
+  "built_at": [
+   40,
+   207
+  ]
+ },
+ "84": {
+  "size": 4,
+  "kind": 15,
+  "name": "Armorer\u00c2\u2019s Workshop",
+  "cost": [
+   20,
+   0,
+   0,
+   0,
+   100
+  ],
+  "records": 2,
+  "built_at": [
+   40,
+   207
+  ]
+ },
+ "85": {
+  "size": 4,
+  "kind": 16,
+  "name": "Tanner's Workshop",
+  "cost": [
+   10,
+   0,
+   0,
+   0,
+   100
+  ],
+  "records": 2,
+  "built_at": [
+   40,
+   207
+  ]
+ },
+ "86": {
+  "size": 5,
+  "kind": 8,
+  "name": "Mercenary post",
+  "cost": [
+   10,
+   0,
+   0,
+   0,
+   0
+  ],
+  "records": 5,
+  "built_at": [
+   40,
+   207
+  ]
+ },
+ "87": {
+  "size": 5,
+  "note": "cannot afford building type 87 (goods must be in your stores)"
+ },
+ "88": {
+  "size": 5,
+  "kind": 24,
+  "name": "Engineer's Guild",
+  "cost": [
+   10,
+   0,
+   0,
+   0,
+   100
+  ],
+  "records": 3,
+  "built_at": [
+   40,
+   207
+  ]
+ },
+ "89": {
+  "size": 5,
+  "kind": 25,
+  "name": "Tunneler's Guild",
+  "cost": [
+   10,
+   0,
+   0,
+   0,
+   100
+  ],
+  "records": 3,
+  "built_at": [
+   40,
+   207
+  ]
+ },
+ "90": {
+  "size": 4,
+  "kind": 5,
+  "name": "Iron Mine",
+  "cost": [
+   20,
+   0,
+   0,
+   0,
+   0
+  ],
+  "records": 2,
+  "built_at": [
+   172,
+   322
+  ]
+ },
+ "91": {
+  "size": 4,
+  "note": "no site found in the box: Pitch rig must be built on Oil in the marsh."
+ },
+ "92": {
+  "size": 5,
+  "kind": 22,
+  "name": "Inn",
+  "cost": [
+   20,
+   0,
+   0,
+   0,
+   100
+  ],
+  "records": 2,
+  "built_at": [
+   40,
+   207
+  ]
+ },
+ "93": {
+  "size": 6,
+  "kind": 23,
+  "name": "Apothecary",
+  "cost": [
+   20,
+   0,
+   0,
+   0,
+   150
+  ],
+  "records": 2,
+  "built_at": [
+   40,
+   207
+  ]
+ },
+ "95": {
+  "size": 6,
+  "kind": 36,
+  "name": "Chapel",
+  "cost": [
+   0,
+   0,
+   0,
+   0,
+   250
+  ],
+  "records": 2,
+  "built_at": [
+   40,
+   207
+  ]
+ },
+ "96": {
+  "size": 9,
+  "kind": 37,
+  "name": "Church",
+  "cost": [
+   0,
+   0,
+   0,
+   0,
+   500
+  ],
+  "records": 2,
+  "built_at": [
+   40,
+   207
+  ]
+ },
+ "97": {
+  "size": 13,
+  "kind": 38,
+  "name": "Cathedral",
+  "cost": [
+   0,
+   0,
+   0,
+   0,
+   1000
+  ],
+  "records": 2,
+  "built_at": [
+   40,
+   207
+  ]
+ },
+ "98": {
+  "size": 1,
+  "kind": 67,
+  "name": "Killing Pit",
+  "cost": [
+   6,
+   0,
+   0,
+   0,
+   0
+  ],
+  "records": 2,
+  "built_at": [
+   40,
+   207
+  ]
+ },
+ "99": {
+  "size": 1,
+  "note": "cannot afford building type 99 (goods must be in your stores)"
+ },
+ "101": {
+  "size": 7,
+  "note": "building type 101 needs extra parameters that are not mapped yet"
+ },
+ "102": {
+  "size": 5,
+  "note": "cannot afford building type 102 (goods must be in your stores)"
+ },
+ "104": {
+  "size": 2,
+  "kind": 48,
+  "name": null,
+  "cost": null,
+  "records": 2,
+  "built_at": [
+   40,
+   207
+  ]
+ },
+ "105": {
+  "size": 5,
+  "kind": 49,
+  "name": "Drawbridge",
+  "cost": [
+   10,
+   0,
+   0,
+   0,
+   0
+  ],
+  "records": 2,
+  "built_at": [
+   89,
+   277
+  ]
+ },
+ "106": {
+  "size": 2,
+  "kind": 0,
+  "name": null,
+  "cost": null,
+  "records": 2,
+  "built_at": [
+   40,
+   207
+  ]
+ },
+ "107": {
+  "size": 2,
+  "kind": 0,
+  "name": null,
+  "cost": null,
+  "records": 2,
+  "built_at": [
+   40,
+   207
+  ]
+ },
+ "110": {
+  "size": 3,
+  "note": "cannot afford building type 110 (goods must be in your stores)"
+ },
+ "111": {
+  "size": 4,
+  "note": "cannot afford building type 111 (goods must be in your stores)"
+ },
+ "112": {
+  "size": 5,
+  "note": "cannot afford building type 112 (goods must be in your stores)"
+ },
+ "113": {
+  "size": 6,
+  "note": "cannot afford building type 113 (goods must be in your stores)"
+ },
+ "114": {
+  "size": 6,
+  "note": "cannot afford building type 114 (goods must be in your stores)"
+ },
+ "120": {
+  "size": 0,
+  "kind": 0,
+  "name": null,
+  "cost": null,
+  "records": 2,
+  "built_at": [
+   40,
+   207
+  ]
+ },
+ "121": {
+  "size": 0,
+  "kind": 0,
+  "name": null,
+  "cost": null,
+  "records": 2,
+  "built_at": [
+   40,
+   207
+  ]
+ },
+ "122": {
+  "size": 0,
+  "kind": 0,
+  "name": null,
+  "cost": null,
+  "records": 2,
+  "built_at": [
+   40,
+   207
+  ]
+ },
+ "123": {
+  "size": 0,
+  "kind": 0,
+  "name": null,
+  "cost": null,
+  "records": 2,
+  "built_at": [
+   40,
+   207
+  ]
+ },
+ "129": {
+  "size": 0,
+  "kind": 0,
+  "name": null,
+  "cost": null,
+  "records": 2,
+  "built_at": [
+   40,
+   207
+  ]
+ },
+ "140": {
+  "size": 3,
+  "note": "building type 140 needs extra parameters that are not mapped yet"
+ },
+ "141": {
+  "size": 3,
+  "note": "building type 141 needs extra parameters that are not mapped yet"
+ },
+ "142": {
+  "size": 3,
+  "note": "building type 142 needs extra parameters that are not mapped yet"
+ },
+ "143": {
+  "size": 3,
+  "note": "building type 143 needs extra parameters that are not mapped yet"
+ },
+ "144": {
+  "size": 5,
+  "note": "building type 144 needs extra parameters that are not mapped yet"
+ },
+ "145": {
+  "size": 5,
+  "note": "building type 145 needs extra parameters that are not mapped yet"
+ },
+ "146": {
+  "size": 7,
+  "note": "building type 146 needs extra parameters that are not mapped yet"
+ },
+ "147": {
+  "size": 7,
+  "note": "building type 147 needs extra parameters that are not mapped yet"
+ },
+ "148": {
+  "size": 0,
+  "kind": 0,
+  "name": null,
+  "cost": null,
+  "records": 2,
+  "built_at": [
+   40,
+   207
+  ]
+ },
+ "160": {
+  "size": 2,
+  "kind": 66,
+  "name": "Garden",
+  "cost": [
+   0,
+   0,
+   0,
+   0,
+   30
+  ],
+  "records": 2,
+  "built_at": [
+   40,
+   207
+  ]
+ },
+ "161": {
+  "size": 2,
+  "kind": 66,
+  "name": "Garden",
+  "cost": [
+   0,
+   0,
+   0,
+   0,
+   30
+  ],
+  "records": 2,
+  "built_at": [
+   40,
+   207
+  ]
+ },
+ "162": {
+  "size": 2,
+  "kind": 66,
+  "name": "Garden",
+  "cost": [
+   0,
+   0,
+   0,
+   0,
+   30
+  ],
+  "records": 2,
+  "built_at": [
+   40,
+   207
+  ]
+ },
+ "163": {
+  "size": 2,
+  "kind": 66,
+  "name": "Garden",
+  "cost": [
+   0,
+   0,
+   0,
+   0,
+   30
+  ],
+  "records": 2,
+  "built_at": [
+   40,
+   207
+  ]
+ },
+ "164": {
+  "size": 2,
+  "kind": 66,
+  "name": "Garden",
+  "cost": [
+   0,
+   0,
+   0,
+   0,
+   30
+  ],
+  "records": 2,
+  "built_at": [
+   40,
+   207
+  ]
+ },
+ "165": {
+  "size": 2,
+  "kind": 66,
+  "name": "Garden",
+  "cost": [
+   0,
+   0,
+   0,
+   0,
+   30
+  ],
+  "records": 2,
+  "built_at": [
+   40,
+   207
+  ]
+ },
+ "166": {
+  "size": 3,
+  "kind": 66,
+  "name": "Garden",
+  "cost": [
+   0,
+   0,
+   0,
+   0,
+   30
+  ],
+  "records": 2,
+  "built_at": [
+   40,
+   207
+  ]
+ },
+ "167": {
+  "size": 3,
+  "kind": 66,
+  "name": "Garden",
+  "cost": [
+   0,
+   0,
+   0,
+   0,
+   30
+  ],
+  "records": 2,
+  "built_at": [
+   40,
+   207
+  ]
+ },
+ "168": {
+  "size": 3,
+  "kind": 66,
+  "name": "Garden",
+  "cost": [
+   0,
+   0,
+   0,
+   0,
+   30
+  ],
+  "records": 2,
+  "built_at": [
+   40,
+   207
+  ]
+ },
+ "169": {
+  "size": 4,
+  "kind": 66,
+  "name": "Garden",
+  "cost": [
+   0,
+   0,
+   0,
+   0,
+   30
+  ],
+  "records": 2,
+  "built_at": [
+   40,
+   207
+  ]
+ },
+ "170": {
+  "size": 4,
+  "kind": 66,
+  "name": "Garden",
+  "cost": [
+   0,
+   0,
+   0,
+   0,
+   30
+  ],
+  "records": 2,
+  "built_at": [
+   40,
+   207
+  ]
+ },
+ "171": {
+  "size": 4,
+  "kind": 66,
+  "name": "Garden",
+  "cost": [
+   0,
+   0,
+   0,
+   0,
+   30
+  ],
+  "records": 2,
+  "built_at": [
+   40,
+   207
+  ]
+ },
+ "175": {
+  "size": 3,
+  "kind": 65,
+  "name": "Maypole",
+  "cost": [
+   0,
+   0,
+   0,
+   0,
+   25
+  ],
+  "records": 2,
+  "built_at": [
+   40,
+   207
+  ]
+ },
+ "176": {
+  "size": 2,
+  "kind": 62,
+  "name": "Gallows",
+  "cost": [
+   0,
+   0,
+   0,
+   0,
+   50
+  ],
+  "records": 2,
+  "built_at": [
+   40,
+   207
+  ]
+ },
+ "177": {
+  "size": 3,
+  "kind": 63,
+  "name": "Stocks",
+  "cost": [
+   0,
+   0,
+   0,
+   0,
+   45
+  ],
+  "records": 2,
+  "built_at": [
+   40,
+   207
+  ]
+ },
+ "180": {
+  "size": 4,
+  "note": "cannot afford building type 180 (goods must be in your stores)"
+ },
+ "190": {
+  "size": 3,
+  "kind": 80,
+  "name": "80",
+  "cost": [
+   0,
+   0,
+   0,
+   0,
+   150
+  ],
+  "records": 2,
+  "built_at": [
+   40,
+   207
+  ]
+ },
+ "191": {
+  "size": 3,
+  "kind": 81,
+  "name": "81",
+  "cost": [
+   0,
+   0,
+   0,
+   0,
+   150
+  ],
+  "records": 2,
+  "built_at": [
+   40,
+   207
+  ]
+ },
+ "192": {
+  "size": 3,
+  "kind": 82,
+  "name": "82",
+  "cost": [
+   0,
+   0,
+   0,
+   0,
+   150
+  ],
+  "records": 2,
+  "built_at": [
+   40,
+   207
+  ]
+ },
+ "193": {
+  "size": 3,
+  "kind": 83,
+  "name": "83",
+  "cost": [
+   0,
+   0,
+   0,
+   0,
+   150
+  ],
+  "records": 2,
+  "built_at": [
+   40,
+   207
+  ]
+ },
+ "194": {
+  "size": 3,
+  "kind": 84,
+  "name": "84",
+  "cost": [
+   0,
+   0,
+   0,
+   0,
+   5
+  ],
+  "records": 2,
+  "built_at": [
+   40,
+   207
+  ]
+ },
+ "210": {
+  "size": 0,
+  "kind": 86,
+  "name": "86",
+  "cost": [
+   0,
+   0,
+   0,
+   0,
+   50
+  ],
+  "records": 2,
+  "built_at": [
+   40,
+   207
+  ]
+ },
+ "211": {
+  "size": 0,
+  "kind": 87,
+  "name": "87",
+  "cost": [
+   0,
+   0,
+   0,
+   0,
+   50
+  ],
+  "records": 2,
+  "built_at": [
+   40,
+   207
+  ]
+ },
+ "248": {
+  "size": 1,
+  "kind": 39,
+  "name": null,
+  "cost": null,
+  "records": 2,
+  "built_at": [
+   40,
+   207
+  ]
+ },
+ "249": {
+  "size": 1,
+  "kind": 39,
+  "name": null,
+  "cost": null,
+  "records": 1,
+  "built_at": [
+   40,
+   214
+  ]
+ },
+ "250": {
+  "size": 1,
+  "kind": 39,
+  "name": null,
+  "cost": null,
+  "records": 1,
+  "built_at": [
+   40,
+   221
+  ]
+ },
+ "251": {
+  "size": 1,
+  "kind": 39,
+  "name": null,
+  "cost": null,
+  "records": 1,
+  "built_at": [
+   40,
+   228
+  ]
+ },
+ "252": {
+  "size": 2,
+  "kind": 39,
+  "name": null,
+  "cost": null,
+  "records": 1,
+  "built_at": [
+   40,
+   235
+  ]
+ },
+ "253": {
+  "size": 2,
+  "kind": 39,
+  "name": null,
+  "cost": null,
+  "records": 2,
+  "built_at": [
+   47,
+   200
+  ]
+ },
+ "254": {
+  "size": 2,
+  "kind": 39,
+  "name": null,
+  "cost": null,
+  "records": 1,
+  "built_at": [
+   47,
+   207
+  ]
+ },
+ "255": {
+  "size": 2,
+  "kind": 39,
+  "name": null,
+  "cost": null,
+  "records": 1,
+  "built_at": [
+   47,
+   214
+  ]
+ }
+}
