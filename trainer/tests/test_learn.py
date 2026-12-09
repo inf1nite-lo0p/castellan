@@ -166,5 +166,32 @@ class Apart(unittest.TestCase):
         self.assertGreater(L.explained(b, c), fit0 + 0.2)
 
 
+@unittest.skipIf(torch is None, "torch is not installed here")
+class RareMoves(unittest.TestCase):
+    def test_a_rare_action_cannot_jump(self):
+        """An action never chosen in the games gets a made-up push; the step limit, measured
+        both ways round over all actions, holds its chance down."""
+        torch.manual_seed(1)
+        p, c = L.Policy(6, 8, 16), L.Critic(6, 16)
+        with torch.no_grad():
+            p.layers()[-1][1][7] -= 9.0                  # action 7: about 0.01% likely
+        T = 60
+        games = [{"obs": torch.rand(T, 6), "mask": torch.ones(T, 8), "action": torch.randint(0, 7, (T,)),
+                  "gold": torch.linspace(100, 900, T), "people": torch.linspace(4, 40, T), "end": (1000, 44)} for _ in range(8)]
+        with torch.no_grad():
+            for g in games:
+                g["logp"] = p.dist(g["obs"], g["mask"]).log_prob(g["action"])
+        b = L.batch(games, c)
+        chance = lambda: p.dist(b["obs"], b["mask"]).probs[:, 7].mean().item()
+        was = chance()
+        opt = torch.optim.SGD(p.parameters(), 0.5)
+        hook = p.body[-1].bias.register_hook(lambda g: g - 50.0 * torch.nn.functional.one_hot(torch.tensor(7), 8))   # the push
+        info = L.improve(p, c, opt, b, epochs=5, size=120, target_kl=0.01, vopt=torch.optim.Adam(c.parameters(), 1e-3))
+        hook.remove()
+        self.assertLessEqual(info["kl"], 0.01)
+        self.assertLess(chance(), 0.01)
+        self.assertGreater(was, 0)
+
+
 if __name__ == "__main__":
     unittest.main()

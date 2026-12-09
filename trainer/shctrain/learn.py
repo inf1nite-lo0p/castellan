@@ -207,9 +207,22 @@ def improve(policy, critic, opt, b, epochs=10, size=512, clip=0.2, entropy=0.01,
     info, steps, moved, over = {}, 0, 0.0, False
     nets = (policy, opt) if vopt else (policy, critic, opt)
 
+    # Both ways round, over every action and not only the one he chose: the old policy's
+    # surprise at the new one (which catches an action he made less likely) and the new one's
+    # at the old (which catches a rare action, never chosen in these games, becoming likely:
+    # a chance that goes from 0.001% to 0.4% is nothing by the first measure and a great deal
+    # by the second). The larger of the two is the distance.
+    with torch.no_grad():
+        old = torch.log_softmax(policy.dist(b["obs"], b["mask"]).logits, -1)
+        old_p = old.exp()
+
     def kl():
         with torch.no_grad():
-            return (b["logp"] - policy.dist(b["obs"], b["mask"]).log_prob(b["action"])).mean().item()
+            new = torch.log_softmax(policy.dist(b["obs"], b["mask"]).logits, -1)
+            diff = (old - new).masked_fill(b["mask"] < 0.5, 0.0)
+            fwd = (old_p * diff).sum(-1).mean().item()
+            rev = (new.exp() * -diff).sum(-1).mean().item()
+            return max(fwd, rev)
 
     def value_step(idx):
         vloss = ((critic(b["obs"][idx]) - b["ret"][idx]) ** 2).mean()
