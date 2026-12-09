@@ -240,7 +240,7 @@ impl ChartsTab {
             let (title, about, over_games) = CHARTS[k];
             let title = if !over_games && many { format!("{title} ({})", focus.name) } else { title.to_string() };
             ui.horizontal(|ui| {
-                let r = ui.add(egui::Label::new(RichText::new(&title).strong().size(16.0)).sense(egui::Sense::click()));
+                let r = ui.add(egui::Label::new(RichText::new(&title).strong().size(16.0)).selectable(false).sense(egui::Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
                 let r = r.on_hover_text(format!("{about}\n\n{}", if self.only.is_some() { "Click: back to all the charts" } else { "Click: only this chart, large" }));
                 if r.clicked() {
                     self.only = if self.only.is_some() { None } else { Some(k) };

@@ -106,6 +106,8 @@ impl Console {
         for (_, f) in style.text_styles.iter_mut() {
             f.size = (f.size * 1.12).round();
         }
+        // Whatever acts on a click shows the hand: buttons, tabs, chips, sort headers.
+        style.visuals.interact_cursor = Some(egui::CursorIcon::PointingHand);
         cc.egui_ctx.set_style(style);
 
         let demo: usize = arg("--demo").and_then(|n| n.parse().ok()).unwrap_or(0);

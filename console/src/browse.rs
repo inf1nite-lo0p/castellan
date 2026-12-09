@@ -432,6 +432,7 @@ impl Browser {
             for k in range {
                 let it = &self.list[k];
                 let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), row), Sense::click());
+                let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                 let p = ui.painter_at(rect);
                 let on = Some(k) == at;
                 if on {

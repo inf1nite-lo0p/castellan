@@ -569,7 +569,7 @@ impl Cams {
         let mut view = self.views.get(&pid).copied().unwrap_or_default();
 
         // The line above: click to focus, like the picture.
-        let hr = ui.interact(headline, ui.id().with(("cam-head", pid)), Sense::click());
+        let hr = ui.interact(headline, ui.id().with(("cam-head", pid)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         if hr.hovered() || self.big == Some(pid) {
             p.rect_filled(headline.expand2(egui::vec2(2.0, 0.0)), 4.0, Color32::from_white_alpha(if self.big == Some(pid) { 14 } else { 8 }));
         }
@@ -632,7 +632,7 @@ impl Cams {
         }
         if let Some(z) = zoom_at {
             // The zoom readout is a button: the whole picture again.
-            if ui.interact(z, ui.id().with(("cam-zoom", pid)), Sense::click()).clicked() {
+            if ui.interact(z, ui.id().with(("cam-zoom", pid)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 view = View::default();
             }
         }
