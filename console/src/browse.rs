@@ -93,6 +93,8 @@ pub struct Browser {
     works_sort: (usize, bool),
     pub speed: i64,
     scroll_to: bool,
+    /// "Why" asked for the opened log game: (run, game), taken by the console.
+    pub open_why: Option<(String, i64)>,
 }
 
 const ACT_GROUPS: [(&str, &[Act]); 6] = [
@@ -154,11 +156,12 @@ impl Browser {
                 _ => Pane::Timeline,
             },
             acts: ACT_GROUPS.iter().map(|g| g.0).filter(|g| *g != "Setup").collect(),
-            problems: false,
+            problems: std::env::args().any(|a| a == "--problems"),
             tl_query: String::new(),
             works_sort: (0, false),
             speed: 300,
             scroll_to: false,
+            open_why: None,
         }
     }
 
@@ -575,6 +578,11 @@ impl Browser {
             if ui.button("Copy as text").on_hover_text("The whole game in words, for a note or another agent").clicked() {
                 ctx.copy_text(st.to_text());
             }
+            if let (Some(run), Some(g)) = (&st.run, st.game) {
+                if ui.button("Why is each step here?").on_hover_text("Why each step of this plan is there: the games it came through, and what each step is worth today").clicked() {
+                    self.open_why = Some((run.clone(), g));
+                }
+            }
         });
         if let Some(p) = &st.play {
             ui.label(RichText::new(format!("Plays {}.", p.from)).color(DIM).small());
@@ -681,7 +689,24 @@ impl Browser {
                 p.text(egui::pos2(x + 6.0, y), Align2::CENTER_CENTER, mark, FontId::proportional(13.0), mc);
                 x += 20.0;
                 let dimmed = matches!(e.status, Status::NotReached { .. });
-                let r = p.text(egui::pos2(x, y), Align2::LEFT_CENTER, &e.text, FontId::proportional(14.0), if dimmed { DIM } else { act_colour(e.act) });
+                let colour = if dimmed { DIM } else { act_colour(e.act) };
+                let meant = if matches!(e.act, Act::Tax | Act::Rations) { names::meaning(&e.cmd, st.taxes.as_deref()) } else { None };
+                let r = match &meant {
+                    // A tax or rations step: the level's name, its popularity in a fixed place, and the rest.
+                    Some((title, pop, more, _)) => {
+                        p.text(egui::pos2(x, y), Align2::LEFT_CENTER, title, FontId::proportional(14.0), colour);
+                        let at = x + 190.0;
+                        let sign = match pop.cmp(&0) {
+                            std::cmp::Ordering::Greater => format!("+{pop}"),
+                            std::cmp::Ordering::Less => format!("−{}", -pop),
+                            std::cmp::Ordering::Equal => "0".to_string(),
+                        };
+                        let pc = if *pop > 0 { TRAIN } else if *pop < 0 { BAD } else { DIM };
+                        p.text(egui::pos2(at + 30.0, y), Align2::RIGHT_CENTER, sign, FontId::monospace(13.0), pc);
+                        p.text(egui::pos2(at + 38.0, y), Align2::LEFT_CENTER, format!("popularity · {more}"), FontId::proportional(12.5), DIM)
+                    }
+                    None => p.text(egui::pos2(x, y), Align2::LEFT_CENTER, &e.text, FontId::proportional(14.0), colour),
+                };
                 let after = match (&e.status, e.from, e.tick) {
                     (Status::Failed(Some(why)), _, _) => Some((why.clone(), BAD)),
                     (Status::Failed(None), _, _) => Some(("refused by the game".to_string(), BAD)),
@@ -694,7 +719,8 @@ impl Browser {
                 if let Some((t, c)) = after {
                     p.text(egui::pos2(r.right() + 14.0, y), Align2::LEFT_CENTER, t, FontId::proportional(12.0), c);
                 }
-                resp.on_hover_text(format!("{}\n{}", e.cmd, story::event_line(e).trim()));
+                let from = meant.as_ref().map(|m| format!("\n{}: popularity {:+} a month from {}", m.0, m.1, m.3)).unwrap_or_default();
+                resp.on_hover_text(format!("{}\n{}{from}", e.cmd, story::event_line(e).trim()));
             }
         });
     }

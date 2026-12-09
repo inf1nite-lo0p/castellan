@@ -615,8 +615,20 @@ pub fn load(cat: &Catalog, file: Option<&Path>, run: Option<&str>, game: Option<
         }
         _ => None,
     };
+    let logged = logged.map(|mut l| {
+        if let (Some(r), Some(id)) = (run.and_then(|r| cat.run(r)), game) {
+            with_reasons(&mut l, &r.dir, &r.name, id);
+        }
+        l
+    });
     match (logged, replay) {
-        (Some(l), Some(rp)) => Ok(story::merge(l, &rp)),
+        (Some(l), Some(rp)) => {
+            let mut m = story::merge(l, &rp);
+            if let (Some(r), Some(id)) = (run.and_then(|r| cat.run(r)), game) {
+                with_reasons(&mut m, &r.dir, &r.name, id);
+            }
+            Ok(m)
+        }
         (Some(l), None) => {
             // A log game with a replay saved for it.
             let saved = run.and_then(|r| cat.run(r)).and_then(|r| r.milestones.get(&game?)?.replay.clone()).map(|f| cat.replays_dir.join(f));
@@ -627,6 +639,26 @@ pub fn load(cat: &Catalog, file: Option<&Path>, run: Option<&str>, game: Option<
         }
         (None, Some(rp)) => Ok(rp),
         (None, None) => Err("nothing to read for this game".into()),
+    }
+}
+
+/// The refusal reasons of a log game, from its run's frames.jsonl.gz when the run has one (older
+/// runs do not: their refusals stay "refused by the game").
+pub fn with_reasons(st: &mut Story, dir: &Path, run: &str, id: i64) {
+    let path = dir.join("frames.jsonl.gz");
+    if !path.exists() {
+        return;
+    }
+    let cache = index_dir().join(format!("{run}.frames.tsv"));
+    let Ok(rows) = crate::frames::index(&path, &cache) else { return };
+    let at = match rows.binary_search_by_key(&id, |r| r.0) {
+        Ok(k) => Some(rows[k]),
+        Err(_) => rows.iter().find(|r| r.0 == id).copied(),
+    };
+    if let Some((_, off, len)) = at {
+        if let Ok(v) = crate::frames::read(&path, off, len) {
+            story::add_reasons(st, &v);
+        }
     }
 }
 

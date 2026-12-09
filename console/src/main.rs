@@ -9,11 +9,13 @@
 //! * Replays: saved replays, benchmark records and every game of every training run's log, and
 //!   one game told in words (timeline, town, goods, buildings); Play puts it in a game window.
 //! * Training: the search's charts, several runs side by side, against the human's game.
+//! * Why: why each step of a game's plan is there (shctrain/why.py's file): the line of games it
+//!   came through, and what each step is worth today.
 //!
 //! Everything slow (the manager, the files, the logs) happens off the interface thread.
 //!
 //! Options: --offline (touch no game and no manager: no pictures, no windows moved, no Play),
-//! --demo N (offline, with N made-up cameras), --tab cameras|replays|training, --open FILE|RUN:ID,
+//! --demo N (offline, with N made-up cameras), --tab cameras|replays|training|why, --why RUN:GAME, --title TEXT, --open FILE|RUN:ID,
 //! --no-hide, --runs DIR, --replays DIR, --play (play the opened game once the manager is up),
 //! --shot FILE.bmp (save a picture of the window after a few seconds, then close: implies --offline),
 //! --story FILE|RUN:ID [--out FILE] (print one game in words and exit),
@@ -25,11 +27,13 @@ mod browse;
 mod cams;
 mod charts;
 mod data;
+mod frames;
 mod man;
 mod names;
 mod runs;
 mod story;
 mod train;
+mod why;
 mod win;
 
 use std::path::PathBuf;
@@ -56,6 +60,7 @@ enum Tab {
     Cameras,
     Replays,
     Training,
+    Why,
 }
 
 fn arg(name: &str) -> Option<String> {
@@ -83,6 +88,7 @@ struct Console {
     cams: cams::Cams,
     browser: browse::Browser,
     charts_tab: charts::ChartsTab,
+    why_tab: why::WhyTab,
     board: train::Handle,
     catalog: runs::Handle,
     offline: bool,
@@ -131,6 +137,7 @@ impl Console {
             // The figures first: the live pictures of the games only when asked for.
             Some("replays") => Tab::Replays,
             Some("cameras") => Tab::Cameras,
+            Some("why") => Tab::Why,
             Some(_) => Tab::Training,
             None if flag("--cameras") => Tab::Cameras,
             None => Tab::Training,
@@ -143,6 +150,7 @@ impl Console {
             cams: cams::Cams::new(offline, demo),
             browser: browse::Browser::new(),
             charts_tab: charts::ChartsTab::new(),
+            why_tab: why::WhyTab::new(),
             board,
             catalog,
             offline,
@@ -159,6 +167,7 @@ impl Console {
                 ("Training", Tab::Training, "How the search is going, run against run (Ctrl+1)"),
                 ("Replays", Tab::Replays, "Every game the trainer played, in words, and Play (Ctrl+2)"),
                 ("Cameras", Tab::Cameras, "Every game window, live: shown only while this tab is open (Ctrl+3)"),
+                ("Why", Tab::Why, "Why each step of a plan is there: the games it came through, and what it is worth today (Ctrl+4)"),
             ] {
                 let label = RichText::new(text).size(16.0).strong();
                 if ui.selectable_label(self.tab == t, label).on_hover_text(tip).clicked() {
@@ -303,6 +312,8 @@ impl eframe::App for Console {
                     Some(Tab::Replays)
                 } else if i.key_pressed(egui::Key::Num3) {
                     Some(Tab::Cameras)
+                } else if i.key_pressed(egui::Key::Num4) {
+                    Some(Tab::Why)
                 } else {
                     None
                 }
@@ -338,8 +349,17 @@ impl eframe::App for Console {
                     self.charts_tab.ui(ui, &board);
                     Vec::new()
                 }
+                Tab::Why => {
+                    self.why_tab.ui(ui);
+                    Vec::new()
+                }
             })
             .inner;
+        // "Why" asked for from the Training or the Replays tab.
+        if let Some((run, game)) = self.charts_tab.open_why.take().or_else(|| self.browser.open_why.take()) {
+            self.why_tab.want(run, game);
+            self.tab = Tab::Why;
+        }
         if self.autoplay && s.manager_up && !s.busy && !self.offline {
             if let Some(st) = self.browser.loaded_play() {
                 self.autoplay = false;
@@ -396,6 +416,7 @@ fn story_cli(what: &str) -> Result<String, String> {
                     st = story::merge(st, &story::from_replay(&v, &saved.to_string_lossy()));
                 }
             }
+            runs::with_reasons(&mut st, &dir, &run, id);
             st
         }
     };
@@ -504,7 +525,8 @@ fn main() -> eframe::Result<()> {
         }
         return Ok(());
     }
-    let mut viewport = egui::ViewportBuilder::default().with_title("Stronghold Crusader: console").with_inner_size([1500.0, 900.0]).with_min_inner_size([1040.0, 700.0]);
+    let title = arg("--title").unwrap_or_else(|| "Stronghold Crusader: console".to_string());
+    let mut viewport = egui::ViewportBuilder::default().with_title(title).with_inner_size([1500.0, 900.0]).with_min_inner_size([1040.0, 700.0]);
     if let Some(size) = arg("--size").and_then(|s| s.split_once('x').and_then(|(w, h)| Some([w.parse::<f32>().ok()?, h.parse::<f32>().ok()?]))) {
         viewport = viewport.with_inner_size(size).with_min_inner_size([400.0, 300.0]);
     }

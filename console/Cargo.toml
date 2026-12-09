@@ -14,6 +14,8 @@ eframe = { version = "0.29", default-features = false, features = ["glow", "defa
 egui_plot = "0.29"
 raw-window-handle = "0.6"
 serde_json = "1"
+# (frames.jsonl.gz: the refusal reasons of a run's games)
+flate2 = "1"
 
 [profile.release]
 opt-level = 2
