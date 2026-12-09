@@ -19,7 +19,7 @@ use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText};
 use egui_plot::{Bar, BarChart, GridMark, HLine, Line, LineStyle, MarkerShape, Plot, PlotPoint, PlotPoints, Points, Polygon, VLine};
 
 use crate::data::commas;
-use crate::train::{insight_ticks, log_x, Board, Charts, Deep, Insights, Rec, HUMAN_GOLD, HUMAN_PEOPLE};
+use crate::train::{insight_ticks, log_x, Board, Charts, Deep, Insights, Rec, Round, HUMAN_GOLD, HUMAN_PEOPLE};
 use crate::{ACCENT, BAD, DIM, FG, RESEARCH, TRAIN};
 
 const PALETTE: [Color32; 12] = [
@@ -40,7 +40,7 @@ const GOLD: Color32 = Color32::from_rgb(0xf2, 0xc1, 0x4e);
 const BLUE: Color32 = Color32::from_rgb(0x6a, 0xa8, 0xff);
 
 /// The charts there are: (title, what it shows, over games: shares the x axis).
-const CHARTS: [(&str, &str, bool); 29] = [
+const CHARTS: [(&str, &str, bool); 33] = [
     ("Score", "Each game a dot; the step line is the best so far (♦ a new best), the thin line the average of the last 300.", true),
     ("Gold", "Gold at the end of each game; the average of the last 300, and the gold of the best game so far.", true),
     ("People", "People at the end of each game; the average of the last 300, and the largest town of the last 300.", true),
@@ -70,14 +70,24 @@ const CHARTS: [(&str, &str, bool); 29] = [
     ("Where children first differ", "For each band of ticks: the share of children whose game first differs from their parent's there, the share of them kept, and the new bests they made.", false),
     ("What the best have more of", "Buildings standing at the end, per game: the best 5% (green) against the rest (blue), the kinds they differ most in. Counts, not advice.", false),
     ("Bursts: best score and kept share", "Best score (top) and the share of games kept (bottom, with its slow 3,000-game average dashed), on one game axis. Shaded: bursts, where the kept share is at least 1.5 times its slow average and 1 point above it for 100 games or more.", true),
+    ("Learning: score per round", "A run that learns by playing: each round's average score (thick), its middle game (thin) and his best play (○: one game taking his first choice every time). Dashed: what a game that does nothing at all scores. Below that line he wastes gold, on it he sits still, above it he has found something that pays.", true),
+    ("Learning: how often he does nothing", "A run that learns by playing: of all the choices he made in a round, the share where he chose to do nothing, %.", true),
+    ("Learning: under the hood", "A run that learns by playing. Predictor explains (solid): how much of the games' outcomes his predictor explains (1: all, 0: none, below 0: worse than guessing the average; drawn no lower than -0.2). Share from curiosity (dashed): how much of what he learned from was the bonus for trying new things (0: none).", true),
+    ("Learning: how undecided", "A run that learns by playing: how spread his choices are. High: undecided; the dashed line is every action alike (fully random). Falling: he is making up his mind.", true),
 ];
+/// Charts drawn from a run's rounds.jsonl (a run that learns by playing).
+const LEARN: [usize; 4] = [29, 30, 31, 32];
+/// "How undecided" when every one of the 588 actions is alike: ln(588).
+const ALL_ALIKE: f64 = 6.376_726_947_898_627;
+/// The line of a game that does nothing at all, and of choices all alike.
+const IDLE: Color32 = Color32::from_rgb(0xc8, 0xc8, 0xc8);
 /// Charts drawn from a run's insights.json (tools/insights.py).
 const INSIGHTS: [usize; 6] = [22, 23, 24, 25, 26, 27];
 /// Score, its log scale, best against kinds, people inside a game, when plans act, unspent gold,
 /// kinds of town found.
 const DEFAULT: [usize; 7] = [0, 10, 18, 11, 13, 14, 6];
 /// The order of the chips (related charts side by side).
-const ORDER: [usize; 29] = [0, 28, 10, 21, 1, 2, 17, 11, 12, 13, 14, 22, 23, 24, 3, 4, 15, 25, 16, 26, 27, 6, 18, 19, 20, 5, 7, 8, 9];
+const ORDER: [usize; 33] = [0, 28, 10, 21, 1, 2, 17, 11, 12, 13, 14, 22, 23, 24, 3, 4, 15, 25, 16, 26, 27, 6, 18, 19, 20, 5, 7, 8, 9, 29, 30, 31, 32];
 
 /// A chart's place on the grid: which chart, how many columns wide (1 to 3), and tall (two rows).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -282,6 +292,10 @@ fn axes(k: usize) -> Option<(&'static str, &'static str, bool)> {
         19 => ("game", "% of the last 300 games", true),
         21 => ("game", "score gained in 1,000 games", true),
         28 => ("game", "best score", true),
+        29 => ("game", "score", true),
+        30 => ("game", "% of his choices", true),
+        31 => ("game", "share (1 = all)", true),
+        32 => ("game", "how undecided", true),
         11 => ("tick in the game", "people", false),
         12 => ("tick in the game", "gold", false),
         23 => ("tick in the game", "people / places", false),
@@ -317,6 +331,10 @@ fn changes(ops: &str) -> String {
 /// on a chart over games, each shown run's game there as a table (then what made that game).
 fn tip(ui: &egui::Ui, k: usize, p: PlotPoint, runs: &[Arc<Charts>], board: &Board) {
     let Some((xn, yn, games)) = axes(k) else { return };
+    if LEARN.contains(&k) {
+        tip_rounds(ui, k, p, yn, runs, board);
+        return;
+    }
     egui::show_tooltip_at_pointer(ui.ctx(), ui.layer_id(), egui::Id::new("chart-tip"), |ui| {
         ui.spacing_mut().item_spacing.y = 3.0;
         let dim = |t: String| RichText::new(t).color(DIM).small();
@@ -392,6 +410,104 @@ fn tip(ui: &egui::Ui, k: usize, p: PlotPoint, runs: &[Arc<Charts>], board: &Boar
             let when = clock(r.time);
             if !when.is_empty() {
                 parts.push(format!("played {when}"));
+            }
+            if !parts.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.label(RichText::new("■").color(colour(board, &c.name)).small());
+                    ui.label(dim(parts.join("  ·  ")));
+                });
+            }
+        }
+    });
+}
+
+/// Each run's round nearest to game `x` (a run that learns by playing), when there is one within
+/// a round's games of it.
+fn rounds_at<'a>(x: f64, runs: &'a [Arc<Charts>], board: &'a Board) -> Vec<(&'a Arc<Charts>, &'a Round)> {
+    runs.iter()
+        .filter_map(|c| {
+            let r = board.rounds.get(&c.name)?;
+            let (first, last) = (r.first()?, r.last()?);
+            let gap = if r.len() > 1 { (last.games - first.games) / (r.len() - 1) as f64 } else { last.games };
+            let near = r.iter().min_by(|a, b| (a.games - x).abs().total_cmp(&(b.games - x).abs()))?;
+            ((near.games - x).abs() <= gap.max(1.0)).then_some((c, near))
+        })
+        .collect()
+}
+
+/// The card beside the pointer on a chart of rounds (`LEARN`): each shown run's round there, with
+/// every figure the chart draws in its plain name.
+fn tip_rounds(ui: &egui::Ui, k: usize, p: PlotPoint, yn: &str, runs: &[Arc<Charts>], board: &Board) {
+    egui::show_tooltip_at_pointer(ui.ctx(), ui.layer_id(), egui::Id::new("chart-tip"), |ui| {
+        ui.spacing_mut().item_spacing.y = 3.0;
+        let dim = |t: String| RichText::new(t).color(DIM).small();
+        let x = p.x.round().max(0.0);
+        let y = if k == 30 { format!("{:.1}", p.y) } else { format!("{:.2}", p.y) };
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("Game {}", commas(x as i64))).strong().size(15.0));
+            ui.label(dim(format!("   pointer at {y} {yn}  ·  each run's round nearest here")));
+        });
+        let here = rounds_at(x, runs, board);
+        if here.is_empty() {
+            let any = runs.iter().any(|c| board.rounds.contains_key(&c.name));
+            ui.label(dim(if any { "no shown run has a round here" } else { "the runs shown do not learn by playing: no rounds" }.into()));
+            return;
+        }
+        ui.separator();
+        let heads: &[&str] = match k {
+            29 => &["average", "middle", "his best play"],
+            30 => &["does nothing"],
+            31 => &["predictor explains", "share from curiosity"],
+            _ => &["how undecided"],
+        };
+        let num = |v: f64| if v.is_finite() { format!("{v:.2}") } else { "-".to_string() };
+        egui::Grid::new("tip-rounds").num_columns(3 + heads.len()).spacing([14.0, 3.0]).striped(true).show(ui, |ui| {
+            for h in ["run", "round", "games so far"].iter().chain(heads) {
+                ui.label(dim(h.to_string()));
+            }
+            ui.end_row();
+            for (c, r) in &here {
+                let col = colour(board, &c.name);
+                ui.label(RichText::new(format!("■ {}", c.name)).color(col));
+                ui.label(format!("{}", r.round));
+                ui.label(commas(r.games as i64));
+                let vals: Vec<String> = match k {
+                    29 => vec![num(r.mean), num(r.median), r.greedy.map(|g| format!("{:.2}  ({} gold, {} people)", g[0], commas(g[1] as i64), g[2])).unwrap_or_else(|| "not played".into())],
+                    30 => vec![if r.nothing.is_finite() { format!("{:.1}% of his choices", 100.0 * r.nothing) } else { "-".into() }],
+                    31 => vec![num(r.value_fit), num(r.bonus_share)],
+                    _ => vec![num(r.entropy)],
+                };
+                for (j, v) in vals.into_iter().enumerate() {
+                    if j == 0 {
+                        ui.label(RichText::new(v).color(col).strong());
+                    } else {
+                        ui.label(v);
+                    }
+                }
+                ui.end_row();
+            }
+        });
+        ui.add_space(2.0);
+        ui.set_max_width(560.0);
+        let idle = here.iter().map(|(_, r)| r.idle_score).find(|v| v.is_finite());
+        let note = match k {
+            29 => idle.map(|i| format!("A game that does nothing at all scores {i:.2}: below it he wastes gold, on it he sits still, above it he has found something that pays.")).unwrap_or_default(),
+            31 => "Predictor explains: 1 = all of the games' outcomes, 0 = none, below 0 = worse than guessing the average. Share from curiosity: 0 = none of what he learned from was the bonus for trying new things.".to_string(),
+            32 => format!("{ALL_ALIKE:.2} would be every action alike (fully random); lower: he has made up his mind more."),
+            _ => String::new(),
+        };
+        if !note.is_empty() {
+            ui.add(egui::Label::new(dim(note)).wrap());
+        }
+        for (c, r) in &here {
+            let mut parts: Vec<String> = Vec::new();
+            if let (29, Some(t)) = (k, r.top) {
+                parts.push(format!("the round's best game {:.2} ({} gold, {} people)", t[0], commas(t[1] as i64), t[2]));
+            }
+            let when = if r.time.is_finite() { clock(r.time) } else { String::new() };
+            if !when.is_empty() {
+                parts.push(format!("round {} ended {when}", r.round));
             }
             if !parts.is_empty() {
                 ui.horizontal_wrapped(|ui| {
@@ -546,9 +662,23 @@ impl ChartsTab {
                 ui.label(format!("{} gold, {} people (game {})", commas(c.best.1), c.best.2, commas(c.best.3)));
                 ui.label(commas(c.since_best as i64));
                 ui.label(if c.per_min > 0.0 { format!("{:.0} games / min", c.per_min) } else { "-".into() });
-                ui.label(if c.full { commas(c.cells) } else { "-".into() });
-                if c.best.3 >= 0 && ui.small_button("Why?").on_hover_text(format!("Why each step of game {}'s plan is there, and what it is worth today", commas(c.best.3))).clicked() {
-                    self.open_why = Some((c.name.clone(), c.best.3));
+                // A run that learns by playing finds no kinds of town ("-"); its latest round's
+                // average goes after its Why? (the last column: nothing else moves).
+                let rounds = board.rounds.get(&c.name).filter(|r| !r.is_empty());
+                ui.label(if c.full && rounds.is_none() { commas(c.cells) } else { "-".into() });
+                let why = |ui: &mut egui::Ui, open: &mut Option<(String, i64)>| {
+                    if c.best.3 >= 0 && ui.small_button("Why?").on_hover_text(format!("Why each step of game {}'s plan is there, and what it is worth today", commas(c.best.3))).clicked() {
+                        *open = Some((c.name.clone(), c.best.3));
+                    }
+                };
+                match rounds.and_then(|r| r.iter().rev().find(|x| x.mean.is_finite())) {
+                    Some(last) => {
+                        ui.horizontal(|ui| {
+                            why(ui, &mut self.open_why);
+                            ui.label(RichText::new(format!("now averaging {:.2}", last.mean)).color(DIM)).on_hover_text(format!("The average score of round {}'s games", last.round));
+                        });
+                    }
+                    None => why(ui, &mut self.open_why),
                 }
                 ui.end_row();
             }
@@ -822,6 +952,76 @@ impl ChartsTab {
                         }
                     }
                     a
+                }
+                29..=32 => {
+                    let with: Vec<(&Arc<Charts>, &Arc<Vec<Round>>)> = runs.iter().filter_map(|c| board.rounds.get(&c.name).filter(|r| !r.is_empty()).map(|r| (c, r))).collect();
+                    if with.is_empty() {
+                        ui.label(RichText::new("Only for a run that learns by playing (rounds.jsonl beside its log); the runs shown are plan searches.").color(DIM));
+                        continue;
+                    }
+                    // (games, figure) of each round that has the figure.
+                    let pts = |r: &[Round], f: fn(&Round) -> f64| -> Vec<[f64; 2]> { r.iter().map(|x| [x.games, f(x)]).filter(|p| p[1].is_finite()).collect() };
+                    let dots = |p: &[[f64; 2]], c: Color32| Points::new(PlotPoints::from(cut(p, to))).radius(2.0_f32).filled(true).color(c);
+                    match k {
+                        29 => {
+                            let idle = with.iter().find_map(|(_, r)| r.iter().rev().map(|x| x.idle_score).find(|v| v.is_finite()));
+                            let mut plot = plot.y_axis_label("score (you = 100)").include_y(0.0);
+                            if let Some(i) = idle {
+                                plot = plot.include_y(i * 1.1);
+                            }
+                            plot.show(&mut ui, |pu| {
+                                for (c, r) in &with {
+                                    let col = colour(board, &c.name);
+                                    let mean = pts(r, |x| x.mean);
+                                    pu.line(line(&mean, col).width(2.5_f32));
+                                    pu.points(dots(&mean, col));
+                                    pu.line(line(&pts(r, |x| x.median), col.gamma_multiply(0.6)).width(1.0_f32));
+                                    // His best play: a ring a round (none where it was not played).
+                                    let g: Vec<[f64; 2]> = r.iter().filter_map(|x| x.greedy.map(|g| [x.games, g[0]])).collect();
+                                    pu.points(Points::new(PlotPoints::from(cut(&g, to))).shape(MarkerShape::Circle).radius(4.0_f32).filled(false).color(col));
+                                }
+                                if let Some(i) = idle {
+                                    pu.hline(HLine::new(i).color(IDLE).style(LineStyle::dashed_loose()).width(1.5_f32));
+                                    let left = pu.plot_bounds().min()[0].max(0.0);
+                                    pu.text(egui_plot::Text::new(PlotPoint::new(left, i), RichText::new(format!(" does nothing at all ({i:.2})")).size(12.0).color(IDLE)).anchor(Align2::LEFT_BOTTOM));
+                                }
+                                pu.pointer_coordinate()
+                            })
+                        }
+                        30 => plot.y_axis_label("% of his choices").include_y(0.0).show(&mut ui, |pu| {
+                            for (c, r) in &with {
+                                let col = colour(board, &c.name);
+                                let p = pts(r, |x| 100.0 * x.nothing);
+                                pu.line(line(&p, col));
+                                pu.points(dots(&p, col));
+                            }
+                            pu.pointer_coordinate()
+                        }),
+                        31 => plot.y_axis_label("share (1 = all)").include_y(0.0).include_y(1.0).show(&mut ui, |pu| {
+                            pu.hline(HLine::new(0.0).color(Color32::from_white_alpha(60)).width(1.0_f32));
+                            for (c, r) in &with {
+                                let col = colour(board, &c.name);
+                                // Far below 0 says nothing more than below 0: drawn no lower than -0.2.
+                                let fit = pts(r, |x| x.value_fit.max(-0.2));
+                                pu.line(line(&fit, col));
+                                pu.points(dots(&fit, col));
+                                let bonus = pts(r, |x| x.bonus_share);
+                                pu.line(line(&bonus, col).style(LineStyle::dashed_loose()).width(1.5_f32));
+                                pu.points(dots(&bonus, col));
+                            }
+                            pu.pointer_coordinate()
+                        }),
+                        _ => plot.y_axis_label("how undecided").include_y(0.0).include_y(ALL_ALIKE).show(&mut ui, |pu| {
+                            pu.hline(HLine::new(ALL_ALIKE).color(IDLE).style(LineStyle::dashed_loose()).width(1.5_f32));
+                            for (c, r) in &with {
+                                let col = colour(board, &c.name);
+                                let p = pts(r, |x| x.entropy);
+                                pu.line(line(&p, col));
+                                pu.points(dots(&p, col));
+                            }
+                            pu.pointer_coordinate()
+                        }),
+                    }
                 }
                 10 => plot.y_axis_label("score (you = 100)").x_axis_label("game (log scale)").x_axis_formatter(log_games).x_grid_spacer(log_grid).include_y(0.0).include_x(0.0).show(&mut ui, |pu| {
                     for c in &runs {
@@ -1184,9 +1384,36 @@ fn legend_of(k: usize, runs: &[Arc<Charts>], many: bool, human: bool, board: &Bo
                 out.push((name(c, "% kept, slow average (last 3,000)"), if many { col } else { TRAIN }, true));
                 out.push((name(c, &format!("bursts: {:.0}% of games, {} of {} new bests", c.burst_bests.1, c.burst_bests.0, c.bests.len())), (if many { col } else { TRAIN }).gamma_multiply(0.6), false));
             }
+            29..=32 => {
+                let Some(r) = board.rounds.get(&c.name).filter(|r| !r.is_empty()) else { continue };
+                match k {
+                    29 => {
+                        out.push((name(c, "average"), col, false));
+                        out.push((name(c, "middle"), col.gamma_multiply(0.6), false));
+                        out.push((name(c, "○ his best play"), col, false));
+                    }
+                    30 => {
+                        let last = r.iter().rev().map(|x| x.nothing).find(|v| v.is_finite());
+                        out.push((name(c, &last.map(|v| format!("does nothing, last round {:.1}%", 100.0 * v)).unwrap_or_else(|| "does nothing".into())), col, false));
+                    }
+                    31 => {
+                        out.push((name(c, "predictor explains"), col, false));
+                        out.push((name(c, "share from curiosity"), col, true));
+                    }
+                    _ => out.push((name(c, "how undecided"), col, false)),
+                }
+            }
 
             _ => {}
         }
+    }
+    if k == 29 {
+        if let Some(i) = runs.iter().filter_map(|c| board.rounds.get(&c.name)).find_map(|r| r.iter().rev().map(|x| x.idle_score).find(|v| v.is_finite())) {
+            out.push((format!("does nothing at all ({i:.2})"), IDLE, true));
+        }
+    }
+    if k == 32 && runs.iter().any(|c| board.rounds.get(&c.name).is_some_and(|r| !r.is_empty())) {
+        out.push((format!("every action alike, fully random ({ALL_ALIKE:.2})"), IDLE, true));
     }
     if human {
         match k {
@@ -1242,6 +1469,23 @@ mod tests {
         assert_eq!(r[4], Rect::from_min_size(egui::pos2(0.0, 150.0), egui::vec2(300.0, 50.0)));
         assert_eq!(h, 200.0);
         assert_eq!(place(&[], 3, 300.0, 50.0).1, 0.0);
+    }
+
+    #[test]
+    fn the_round_under_the_pointer() {
+        let run = |name: &str| Arc::new(Charts { name: name.into(), ..Default::default() });
+        let runs = vec![run("econ5"), run("econ4")];
+        let mut board = Board::default();
+        let rounds: Vec<Round> = [128.0, 256.0, 384.0].iter().enumerate().map(|(i, g)| Round { round: i as i64, games: *g, ..Default::default() }).collect();
+        board.rounds.insert("econ5".into(), Arc::new(rounds));
+        let at = |x: f64| rounds_at(x, &runs, &board).iter().map(|(c, r)| (c.name.clone(), r.round)).collect::<Vec<_>>();
+        // The nearest round of the run that has rounds; the plan search has none.
+        assert_eq!(at(250.0), vec![("econ5".to_string(), 1)]);
+        assert_eq!(at(330.0), vec![("econ5".to_string(), 2)]);
+        assert_eq!(at(0.0), vec![("econ5".to_string(), 0)]);
+        // Further than a round's games past the last round: nothing.
+        assert!(at(384.0 + 129.0).is_empty());
+        assert!(rounds_at(200.0, &runs[1..], &board).is_empty());
     }
 
     #[test]

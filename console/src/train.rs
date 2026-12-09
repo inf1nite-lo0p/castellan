@@ -367,6 +367,66 @@ pub fn read_insights(v: &serde_json::Value) -> Insights {
     }
 }
 
+/// One round of a run that learns by playing (rounds.jsonl, one line a round, written by
+/// trainer/shctrain/rl.py): a round plays its games, then learns once. A figure the line lacks is
+/// NaN (`greedy`: None when that extra game was not played).
+#[derive(Clone, Debug, Default)]
+pub struct Round {
+    pub round: i64,
+    /// Games played by the end of the round: the x of the charts over games.
+    pub games: f64,
+    pub time: f64,
+    /// Average and middle score of the round's games.
+    pub mean: f64,
+    pub median: f64,
+    /// The round's best game: [score, gold, people].
+    pub top: Option<[f64; 3]>,
+    /// One extra game taking his first choice every time ("his best play"): [score, gold, people].
+    pub greedy: Option<[f64; 3]>,
+    /// Share (0..1) of the round's decisions that were "do nothing".
+    pub nothing: f64,
+    /// What a game that does nothing at all scores.
+    pub idle_score: f64,
+    /// How much of the games' outcomes the predictor explains (1 all, 0 none, can be negative).
+    pub value_fit: f64,
+    /// How much of what he learned from was the curiosity bonus (0 none).
+    pub bonus_share: f64,
+    /// How spread his choices are (ln of the actions: all alike).
+    pub entropy: f64,
+}
+
+/// rounds.jsonl. A line that does not read (the last one while it is being written) is passed
+/// over; a line needs its round and games, every other figure may be missing.
+pub fn read_rounds(text: &str) -> Vec<Round> {
+    let mut out: Vec<Round> = text
+        .lines()
+        .filter_map(|l| {
+            let v: serde_json::Value = serde_json::from_str(l.trim()).ok()?;
+            let num = |k: &str| v[k].as_f64().unwrap_or(f64::NAN);
+            let three = |k: &str| -> Option<[f64; 3]> {
+                let a = v[k].as_array()?;
+                Some([a.first()?.as_f64()?, a.get(1)?.as_f64()?, a.get(2)?.as_f64()?])
+            };
+            Some(Round {
+                round: v["round"].as_i64()?,
+                games: v["games"].as_f64()?,
+                time: num("time"),
+                mean: num("mean"),
+                median: num("median"),
+                top: three("top"),
+                greedy: three("greedy"),
+                nothing: num("nothing"),
+                idle_score: num("idle_score"),
+                value_fit: num("value_fit"),
+                bonus_share: num("bonus_share"),
+                entropy: num("entropy"),
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| a.games.total_cmp(&b.games));
+    out
+}
+
 /// Every run there is a chart of, the one written to last first.
 #[derive(Default)]
 pub struct Board {
@@ -377,6 +437,8 @@ pub struct Board {
     pub human_act: Option<[f64; 2]>,
     /// Each run's insights.json (by name), when there is one.
     pub insights: HashMap<String, Arc<Insights>>,
+    /// Each run's rounds.jsonl (by name): only runs that learn by playing have one.
+    pub rounds: HashMap<String, Arc<Vec<Round>>>,
 }
 
 pub type Handle = Arc<Mutex<Arc<Board>>>;
@@ -649,6 +711,7 @@ pub fn poll(handle: Handle, catalog: runs::Handle, wake: impl Fn() + Send + 'sta
         let mut deep_seen: HashMap<String, ((usize, u64, Option<SystemTime>), std::time::Instant)> = HashMap::new();
         let mut deep: HashMap<String, Arc<Deep>> = HashMap::new();
         let mut insights: HashMap<String, (Option<SystemTime>, Arc<Insights>)> = HashMap::new();
+        let mut rounds: HashMap<String, (Option<(u64, Option<SystemTime>)>, Arc<Vec<Round>>)> = HashMap::new();
         let human = runs::runs_dir()
             .and_then(|r| r.parent().map(|p| p.join("bot").join("human-play-2-13017g.json")))
             .and_then(|p| std::fs::read(p).ok())
@@ -701,6 +764,17 @@ pub fn poll(handle: Handle, catalog: runs::Handle, wake: impl Fn() + Send + 'sta
                     }
                 }
             }
+            // rounds.jsonl (a run that learns by playing), read again when it grows or changes.
+            for r in &cat.runs {
+                let m = std::fs::metadata(r.dir.join("rounds.jsonl")).ok();
+                let key = m.as_ref().map(|m| (m.len(), m.modified().ok()));
+                if key.is_some() && rounds.get(&r.name).map(|x| x.0) != Some(key) {
+                    if let Ok(text) = std::fs::read_to_string(r.dir.join("rounds.jsonl")) {
+                        rounds.insert(r.name.clone(), (key, Arc::new(read_rounds(&text))));
+                        changed = true;
+                    }
+                }
+            }
             // The log charts: at most every few seconds a run (a live run adds a game a second),
             // and at once when a run is first seen or its index is done reading.
             for r in &cat.runs {
@@ -737,7 +811,7 @@ pub fn poll(handle: Handle, catalog: runs::Handle, wake: impl Fn() + Send + 'sta
                 // name up to its first '-') from the last name down, a family's runs by name.
                 let family = |n: &str| n.split('-').next().unwrap_or("").to_string();
                 all.sort_by(|a, b| family(&b.name).cmp(&family(&a.name)).then(a.name.cmp(&b.name)));
-                *handle.lock().unwrap() = Arc::new(Board { runs: all, deep: deep.clone(), human_act: human, insights: insights.iter().map(|(k, v)| (k.clone(), v.1.clone())).collect() });
+                *handle.lock().unwrap() = Arc::new(Board { runs: all, deep: deep.clone(), human_act: human, insights: insights.iter().map(|(k, v)| (k.clone(), v.1.clone())).collect(), rounds: rounds.iter().map(|(k, v)| (k.clone(), v.1.clone())).collect() });
                 wake();
             }
             std::thread::sleep(Duration::from_millis(3000));
@@ -857,6 +931,54 @@ mod tests {
         assert!(bursts_of(&(0..5000).map(|i| i % 10 == 0).collect::<Vec<_>>()).is_empty());
         assert!(bursts_of(&(0..600).map(|_| true).collect::<Vec<_>>()).is_empty());
         assert!(bursts_of(&[]).is_empty());
+    }
+
+    #[test]
+    fn rounds_read_what_is_there() {
+        // A full line, one without value_fit and with greedy null, one with a short "top", a line
+        // with no games (left out), and the last line cut off while being written.
+        let text = concat!(
+            "{\"round\": 1, \"games\": 256, \"time\": 1796834882.4, \"mean\": 0.55, \"median\": 0.44, \"top\": [4.42, 424, 18], \"greedy\": [0.45, 20, 4], \"best\": [4.42, 424, 18, 178], \"value_fit\": 0.566, \"nothing\": 0.015, \"idle_score\": 5.54, \"bonus_share\": 0.49, \"entropy\": 4.4049, \"kl\": 0.021, \"epochs\": 4}\n",
+            "{\"round\": 0, \"games\": 128, \"mean\": 0.6, \"median\": 0.5, \"greedy\": null, \"nothing\": 0.02, \"idle_score\": 5.54, \"bonus_share\": 0.5, \"entropy\": 4.5}\n",
+            "{\"round\": 2, \"games\": 384, \"mean\": 0.52, \"top\": [3.04, 362], \"value_fit\": -0.75}\n",
+            "{\"round\": 3, \"mean\": 1.0}\n",
+            "\n",
+            "{\"round\": 4, \"games\": 640, \"time\": 1796840000.1, \"mean\": 0.5",
+        );
+        let r = read_rounds(text);
+        assert_eq!(r.iter().map(|x| (x.round, x.games)).collect::<Vec<_>>(), vec![(0, 128.0), (1, 256.0), (2, 384.0)]); // in order of games
+        let a = &r[1];
+        assert_eq!((a.mean, a.median, a.nothing, a.idle_score, a.value_fit, a.bonus_share, a.entropy), (0.55, 0.44, 0.015, 5.54, 0.566, 0.49, 4.4049));
+        assert_eq!(a.top, Some([4.42, 424.0, 18.0]));
+        assert_eq!(a.greedy, Some([0.45, 20.0, 4.0]));
+        let b = &r[0];
+        assert!(b.greedy.is_none() && b.top.is_none());
+        assert!(b.value_fit.is_nan() && b.time.is_nan());
+        assert_eq!(b.entropy, 4.5);
+        let c = &r[2];
+        assert!(c.top.is_none(), "a top without its three figures is left out");
+        assert!(c.median.is_nan() && c.nothing.is_nan() && c.greedy.is_none());
+        assert_eq!(c.value_fit, -0.75);
+        assert!(read_rounds("").is_empty());
+        assert!(read_rounds("{\"round\": 0, \"gam").is_empty());
+    }
+
+    /// The real rounds.jsonl of the run that learns by playing, where the console finds it (run with
+    /// `cargo test -- --ignored --nocapture real_rounds`).
+    #[test]
+    #[ignore]
+    fn real_rounds() {
+        let dir = runs::runs_dir().expect("the runs folder");
+        let p = dir.join("econ5").join("rounds.jsonl");
+        let text = std::fs::read_to_string(&p).expect("rounds.jsonl");
+        let r = read_rounds(&text);
+        let lines = text.lines().filter(|l| !l.trim().is_empty()).count();
+        println!("{}: {} lines, {} rounds read", p.display(), lines, r.len());
+        for x in &r {
+            println!("  round {} games {} mean {} median {} greedy {:?} nothing {} idle {} fit {} bonus {} entropy {}", x.round, x.games, x.mean, x.median, x.greedy, x.nothing, x.idle_score, x.value_fit, x.bonus_share, x.entropy);
+        }
+        assert!(!r.is_empty());
+        assert!(r.len() + 1 >= lines, "at most the last line may not read");
     }
 
     #[test]
