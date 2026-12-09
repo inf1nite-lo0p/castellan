@@ -471,6 +471,8 @@ pub fn sound_on(l: &Layout) -> bool {
 /// for again here.
 pub fn sound_off(l: &Layout) {
     if !sound_on(l) {
+        // (Off already, maybe by an agent from before videos were made silent.)
+        unsafe { bink_silent(l) };
         return;
     }
     let period = Ty::I32.read(l.sound_period).unwrap_or(0);
@@ -501,6 +503,14 @@ unsafe fn bink_silent(l: &Layout) {
         crate::log::line("sound off: binkw32 is not the expected build; videos keep their sound");
         return;
     }
+    // Done already (the slot holds a stub, not binkw32's own opener)?
+    match Ty::I32.read(slot) {
+        Some(v) if (0x3000_0000..0x3010_0000).contains(&(v as u32)) => {}
+        v => {
+            crate::log::line(&format!("sound off: videos are silent already ({v:x?})"));
+            return;
+        }
+    }
     let stub = shc_core::win::VirtualAllocEx(
         shc_core::win::GetCurrentProcess(),
         std::ptr::null_mut(),
@@ -513,7 +523,8 @@ unsafe fn bink_silent(l: &Layout) {
     }
     // xor eax, eax; ret 0x18
     std::ptr::copy_nonoverlapping([0x33u8, 0xC0, 0xC2, 0x18, 0x00].as_ptr(), stub as *mut u8, 5);
-    crate::mem::write(slot, &(stub as u32).to_le_bytes());
+    let ok = crate::mem::write(slot, &(stub as u32).to_le_bytes());
+    crate::log::line(&format!("sound off: videos made silent ({ok})"));
 }
 
 /// The address of an export of a module the game has loaded.
