@@ -2,7 +2,8 @@
 //! what a plan does in the same terms.
 //!
 //! Every K ticks (`policy every K`, default 100) from tick K until `policy until T` (default
-//! 24000) the agent reads the town (`core::Town`: numbers a player reads off the screen), makes
+//! 24000) the agent reads the town (`core::Town`: numbers a player reads off the screen, then the
+//! detail of `detail`: how each type's workers spend their time, the ground near each anchor), makes
 //! the observation and the mask, runs the network (`core::Net`) and picks one action of the fixed
 //! list (`core::actions`) by the masked softmax with its own seeded generator, or the most likely
 //! one (`policy greedy on`). Nothing goes to Python during a game; each decision is one record of
@@ -33,6 +34,7 @@
 //! seed, no last building, no records.
 
 pub mod core;
+mod detail;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io::Write;
@@ -64,6 +66,10 @@ const PILE_GOOD: u32 = 0x1A0;
 const KEEP: i64 = 41;
 const PILE: i64 = 10;
 const GRANARY: i64 = 19;
+
+/// The detail's groups, as `policy stats` "obs_us" times them: per type (buildings, the window,
+/// walks), the home scan (free spots, stone, iron, farm ground), per anchor, trees, people.
+const OBS_GROUPS: [&str; 5] = ["types", "home_scan", "anchors", "trees", "people"];
 
 /// On or watching: the tick hook and the plan's actions call in.
 static ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -111,6 +117,11 @@ struct Game {
     /// Teacher: the "nothing" record of the last decision tick, written if the plan does nothing
     /// before the next.
     noop: Option<Record>,
+    /// works.rs's totals by kind at each window step (`detail::keep_totals`).
+    totals: VecDeque<(i64, detail::Totals)>,
+    /// Building sizes by type, and the map's stone tiles (x, y, 1), once a game.
+    sizes: BTreeMap<i32, i64>,
+    stone: Option<Vec<(i64, i64, i64)>>,
     acted: bool,
     finished: bool,
     seen: i64,
@@ -156,6 +167,9 @@ struct Stats {
     outside_home: u64,
     noops: u64,
     records: u64,
+    /// Time reading the observation's detail, by group (`OBS_GROUPS`), and the readings.
+    obs_ns: [u64; 5],
+    reads: u64,
     error: Option<String>,
 }
 
@@ -258,8 +272,9 @@ type Anchors = [Option<(i32, i32)>; 8];
 
 /// Read the town: the numbers for the mask and the observation, and where the anchors are.
 /// Game thread. The same code for policy and teacher.
-fn read_town(l: &Layout, player: u32, spec: &Spec, game: &mut Game) -> (Town, Anchors, Vec<(i64, i32, i32)>) {
+fn read_town(l: &Layout, player: u32, spec: &Spec, game: &mut Game, r_home: i32, stats: &mut Stats) -> (Town, Anchors, Vec<(i64, i32, i32)>) {
     let sp = &spec.space;
+    let trees: Vec<(i32, i32)> = crate::nature::standing().into_iter().map(|(x, y)| (x as i32, y as i32)).collect();
     let b = own(l, player);
     let first = |k: i64| b.iter().find(|r| r.0 == k).map(|r| (r.1, r.2));
     let pile = first(PILE);
@@ -272,7 +287,7 @@ fn read_town(l: &Layout, player: u32, spec: &Spec, game: &mut Game) -> (Town, An
     anchors[core::A_KEEP] = keep;
     anchors[core::A_PILE] = pile;
     anchors[core::A_GRANARY] = first(GRANARY);
-    anchors[core::A_TREES] = nearest(home, crate::nature::standing().into_iter().map(|(x, y)| (x as i32, y as i32)));
+    anchors[core::A_TREES] = nearest(home, trees.iter().copied());
     let ores = *game.ores.get_or_insert_with(|| {
         let (mut stone, mut iron) = (Vec::new(), Vec::new());
         for y in 0..crate::land::SIZE {
@@ -311,7 +326,7 @@ fn read_town(l: &Layout, player: u32, spec: &Spec, game: &mut Game) -> (Town, An
     let report = crate::server::popularity_json(l, player).unwrap_or_default();
     let line = |n: &str| crate::schedule::report_value_pub(&report, n).unwrap_or(0);
     let price = |id: u32, off: u32| Ty::I32.read(l.prices + id * 8 + off).unwrap_or(0);
-    let t = Town {
+    let mut t = Town {
         tick: Ty::I32.read(l.tick).unwrap_or(0),
         gold: crate::server::stock(l, player, l.good_gold).0,
         people: look(What::People),
@@ -347,7 +362,10 @@ fn read_town(l: &Layout, player: u32, spec: &Spec, game: &mut Game) -> (Town, An
         },
         armory_room: look(What::ArmoryRoom),
         goods: sp.goods.iter().map(|g| g.1).collect(),
+        ..Town::default()
     };
+    detail::read(l, player, sp, game, r_home, &anchors, &trees, &mut t, stats);
+    stats.reads += 1;
     (t, anchors, b)
 }
 
@@ -634,6 +652,7 @@ pub fn tick(l: &'static Layout, tick: i64) {
             return Vec::new();
         }
         s.game.seen = tick;
+        detail::keep_totals(&mut s.game, tick);
         if !s.game.out.is_empty() {
             flush(l, s, tick, false);
         }
@@ -655,7 +674,7 @@ pub fn tick(l: &'static Layout, tick: i64) {
             }
             s.game.acted = false;
             if let Some(spec) = s.spec.as_ref() {
-                let (town, _, _) = read_town(l, player, spec, &mut s.game);
+                let (town, _, _) = read_town(l, player, spec, &mut s.game, s.home, &mut s.stats);
                 let obs = core::observe(&spec.space, &town);
                 let mask = core::mask(&spec.acts, &town);
                 s.game.noop = Some(record(&town, obs, mask, 0, 0.0, 2));
@@ -686,6 +705,7 @@ fn record(t: &Town, obs: Vec<f32>, mask: Vec<bool>, action: usize, logp: f32, so
         y: -1,
         dropped: 0,
         flags: 0,
+        off: core::NO_OFF,
         obs,
         mask,
     }
@@ -728,7 +748,7 @@ fn check_of(l: &Layout, a: &Action, out: &Outcome, tick: i64) -> Option<Check> {
 fn decide(l: &'static Layout, s: &mut State, player: u32) -> Option<String> {
     let t0 = Instant::now();
     let (Some(spec), Some(net)) = (s.spec.as_ref(), s.net.as_ref()) else { return None };
-    let (town, anchors, b) = read_town(l, player, spec, &mut s.game);
+    let (town, anchors, b) = read_town(l, player, spec, &mut s.game, s.home, &mut s.stats);
     let obs = core::observe(&spec.space, &town);
     let mut mask = core::mask(&spec.acts, &town);
     let logits = net.forward(&obs);
@@ -768,7 +788,7 @@ fn decide(l: &'static Layout, s: &mut State, player: u32) -> Option<String> {
     let mut check = None;
     if let Some((action, cmd)) = action_of(l, &spec.space, spec.acts[a], tile) {
         if let Some((x, y)) = tile {
-            (rec.x, rec.y) = (x as i16, y as i16);
+            (rec.x, rec.y, rec.off) = (x as i16, y as i16, 0);
         }
         let o = Obj::new().int("tick", town.tick).raw("cmd", &string(&cmd)).int("policy", a as i64);
         line = Some(match action.apply(l) {
@@ -856,7 +876,7 @@ pub fn before(l: &'static Layout, a: &Action) -> Option<Box<Watched>> {
             Action::Tax(_) | Action::Rations(_) | Action::Sleep { .. } => {}
             _ => return None,
         }
-        let (town, anchors, b) = read_town(l, player, spec, &mut s.game);
+        let (town, anchors, b) = read_town(l, player, spec, &mut s.game, s.home, &mut s.stats);
         let obs = core::observe(&spec.space, &town);
         let mask = core::mask(&spec.acts, &town);
         let home = s.game.home.unwrap_or((200, 200));
@@ -917,6 +937,7 @@ pub fn after(l: &'static Layout, a: &Action, w: Option<Box<Watched>>, r: &Result
         let find = |want: Act| spec.acts.iter().position(|&b| b == want);
         let mut flags = 0u8;
         let mut xy = (-1i16, -1i16);
+        let mut off = core::NO_OFF;
         let index = match (a, out) {
             (Action::Build { .. }, Outcome::Build { x, y, .. }) => {
                 let (t, tiles) = w.build.expect("a build has its type");
@@ -933,6 +954,7 @@ pub fn after(l: &'static Layout, a: &Action, w: Option<Box<Watched>>, r: &Result
                     .min_by_key(|&(i, d)| (d, i));
                 match best {
                     Some((anchor, d)) => {
+                        off = d.clamp(0, core::NO_OFF as i32 - 1) as u16;
                         if d == 0 {
                             s.stats.exact += 1;
                         } else {
@@ -975,7 +997,7 @@ pub fn after(l: &'static Layout, a: &Action, w: Option<Box<Watched>>, r: &Result
         }
         *s.stats.mapped.entry(kind_name(spec.acts[index])).or_insert(0) += 1;
         let mut rec = record(&w.town, w.obs, w.mask, index, 0.0, 1);
-        (rec.x, rec.y, rec.flags) = (xy.0, xy.1, flags);
+        (rec.x, rec.y, rec.flags, rec.off) = (xy.0, xy.1, flags, off);
         let check = check_of(l, a, out, tick);
         s.game.out.push_back((rec, check));
     });
@@ -1098,7 +1120,18 @@ pub fn command(args: &[&str]) -> Result<String, String> {
             Ok(status())
         }
         Some("stats") => Ok(stats_json()),
-        Some(o) => Err(format!("policy takes space, spec, load, every, until, seed, greedy, home, record, watch, on, off or stats, not {o:?}")),
+        Some("spotcheck") => {
+            let ty = num(1, "building type")? as i32;
+            let step = if args.len() > 2 { num(2, "step")?.clamp(1, 50) as i32 } else { 4 };
+            let r_home = with(|s| s.home);
+            crate::gamethread::run(move || -> Result<String, String> {
+                let player = crate::server::local_player(l)?;
+                let b = own(l, player);
+                let home = b.iter().find(|r| r.0 == PILE).or(b.iter().find(|r| r.0 == KEEP)).map(|r| (r.1, r.2)).ok_or("no stockpile or keep: no game?")?;
+                Ok(detail::spotcheck(l, player, home, r_home, ty, step))
+            })?
+        }
+        Some(o) => Err(format!("policy takes space, spec, load, every, until, seed, greedy, home, record, watch, on, off, prefilter, stats or spotcheck, not {o:?}")),
     }
 }
 
@@ -1268,6 +1301,14 @@ fn stats_json() -> String {
             .int("anchor_off_tiles", st.off_by as i64)
             .int("outside_home", st.outside_home as i64)
             .int("nothing_records", st.noops as i64)
+            .int("obs_reads", st.reads as i64)
+            .raw("obs_us", &{
+                let mut o = Obj::new();
+                for (k, name) in OBS_GROUPS.iter().enumerate() {
+                    o = o.int(name, (st.obs_ns[k] / 1000) as i64);
+                }
+                o.finish()
+            })
             .bool("finished", s.game.finished);
         match &st.error {
             Some(e) => o.str("error", e).finish(),

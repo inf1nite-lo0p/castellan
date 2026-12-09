@@ -12,10 +12,10 @@ from shctrain import policy_io as P
 from shctrain import space
 
 GOLDEN = bytes.fromhex(
-    "53484352010000004000000030000000efbeadde030000000a00000002000000640000000100000002000000010000006400000000000000"
+    "53484352020000004000000030000000efbeadde030000000a00000002000000640000000100000002000000010000006400000000000000"
     "0000000000000000"
     "2c010000fbffffff2a00000009000000"
-    "0000c0bf01000400d200ffff02060000"
+    "0000c0bf01000400d200ffff02062500"
     "0000803e000080bf00006040"
     "09020000")
 
@@ -33,13 +33,13 @@ class TestRecords(unittest.TestCase):
 
     def test_the_golden_record_reads_as_the_agent_wrote_it(self):
         h, recs = P.read_records(self.path("g.rec", GOLDEN))
-        self.assertEqual(h, {"hash": 0xDEADBEEF, "n_obs": 3, "n_act": 10, "record_size": 48, "every": 100,
+        self.assertEqual(h, {"version": 2, "hash": 0xDEADBEEF, "n_obs": 3, "n_act": 10, "record_size": 48, "every": 100,
                              "teacher": True, "seed": 0x1_0000_0002, "home": 100, "greedy": False})
         self.assertEqual(len(recs), 1)
         r = recs[0]
         self.assertEqual((r["tick"], r["gold"], r["people"], r["action"], r["logp"]), (300, -5, 42, 9, -1.5))
         self.assertEqual((r["source"], r["accepted"], r["refusal"]), ("teacher", False, "not_placed"))
-        self.assertEqual((r["x"], r["y"], r["dropped"], r["flags"]), (210, -1, 2, 6))
+        self.assertEqual((r["x"], r["y"], r["dropped"], r["flags"], r["anchor_off"]), (210, -1, 2, 6, 37))
         self.assertEqual(r["obs"], [0.25, -1.0, 3.5])
         self.assertEqual([i for i, m in enumerate(r["mask"]) if m], [0, 3, 9])
 
@@ -54,6 +54,19 @@ class TestRecords(unittest.TestCase):
         self.assertEqual(list(cols["obs"]), [0.25, -1.0, 3.5] * 2)
         self.assertEqual(cols["mask"], bytes([9, 2, 9, 2]))
         self.assertEqual(list(cols["code"]), [4, 4])
+        self.assertEqual(list(cols["anchor_off"]), [37, 37])
+
+    def test_a_version_1_file_reads_with_no_anchor_off(self):
+        v1 = bytearray(GOLDEN)
+        v1[4] = 1
+        v1[64 + 30:64 + 32] = b"\0\0"
+        h, recs = P.read_records(self.path("v1.rec", bytes(v1)))
+        self.assertEqual(h["version"], 1)
+        self.assertIsNone(recs[0]["anchor_off"])
+        self.assertEqual(recs[0]["obs"], [0.25, -1.0, 3.5])
+        not_build = bytearray(GOLDEN)
+        not_build[64 + 30:64 + 32] = b"\xff\xff"
+        self.assertIsNone(P.read_records(self.path("nb.rec", bytes(not_build)))[1][0]["anchor_off"])
 
     def test_another_file_is_refused(self):
         with self.assertRaises(ValueError):
