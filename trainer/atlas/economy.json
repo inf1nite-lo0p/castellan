@@ -1,0 +1,229 @@
+{
+  "note": "Measured in game (Stronghold Crusader v1.1, Free Build, 1024x768). Costs read from the hover tooltip on each build button: '<Name> <cost> <icon> (<you have>)'.",
+  "keeps": {
+    "manor_house": {
+      "button": [
+        255,
+        690
+      ],
+      "housing": 8
+    },
+    "stone_keep": {
+      "button": [
+        360,
+        690
+      ],
+      "housing": 10
+    },
+    "stronghold": {
+      "button": [
+        470,
+        690
+      ],
+      "housing": null
+    }
+  },
+  "start": {
+    "free_build": {
+      "wood": 50,
+      "food": 20,
+      "gold": 0,
+      "popularity": 90,
+      "order": "place keep (stockpile appears next to it) -> 'Site your granary' (granary button at [190,690])",
+      "food_lasts": "20 food lasted ~5 months with ~15-25 people at full rations"
+    }
+  },
+  "buildings": {
+    "woodcutter": {
+      "tab": "industry",
+      "wood": 3,
+      "workers": 1,
+      "wood_per_month_estimate": 4,
+      "note": "~24 wood in ~6 months, 1 cutter, first year"
+    },
+    "stockpile": {
+      "tab": "industry",
+      "wood": 0,
+      "button": [
+        160,
+        680
+      ]
+    },
+    "quarry": {
+      "tab": "industry",
+      "wood": 20
+    },
+    "ox_tether": {
+      "tab": "industry",
+      "wood": 5
+    },
+    "iron_mine": {
+      "tab": "industry",
+      "wood": 20
+    },
+    "pitch_rig": {
+      "tab": "industry",
+      "wood": 20
+    },
+    "market": {
+      "tab": "industry",
+      "wood": 5
+    },
+    "dairy_farm": {
+      "tab": "farm",
+      "wood": 10
+    },
+    "apple_farm": {
+      "tab": "farm",
+      "wood": 5,
+      "footprint_px": [
+        340,
+        170
+      ],
+      "note": "ghost is a flat pale diamond ~340x170 px centred on the cursor",
+      "workers": 1
+    },
+    "wheat_farm": {
+      "tab": "farm",
+      "wood": 15
+    },
+    "hops_farm": {
+      "tab": "farm",
+      "wood": 15
+    },
+    "hovel": {
+      "tab": "town",
+      "wood": 6,
+      "housing": 8,
+      "build_time": "instant"
+    },
+    "chapel": {
+      "tab": "town",
+      "gold": 250,
+      "workers": 1,
+      "effect": "religion +2 popularity/month with 1 chapel and ~41 people",
+      "button": [
+        215,
+        690
+      ]
+    },
+    "church": {
+      "tab": "town",
+      "gold": 500
+    },
+    "cathedral": {
+      "tab": "town",
+      "gold": 1000
+    },
+    "apothecary": {
+      "tab": "town",
+      "wood": 20,
+      "gold": 150
+    },
+    "well": {
+      "tab": "town",
+      "gold": 30
+    },
+    "water_pot": {
+      "tab": "town",
+      "gold": 60
+    },
+    "granary": {
+      "tab": "food",
+      "wood": 5
+    },
+    "bakery": {
+      "tab": "food",
+      "wood": 10,
+      "workers": 1
+    },
+    "brewery": {
+      "tab": "food",
+      "wood": 10,
+      "workers": 1
+    },
+    "mill": {
+      "tab": "food",
+      "wood": 20,
+      "workers": 3
+    },
+    "inn": {
+      "tab": "food",
+      "wood": 20,
+      "gold": 100
+    }
+  },
+  "rules": [
+    "Farms must be placed on oasis grass (game message: 'Farms must be placed on an oasis').",
+    "A build-button hover shows cost and current stock on the message line (y 620-638) - a cheap way to read wood/gold without opening the stockpile.",
+    "Oasis = lush, even green grass (big oasis areas near water/palms). The scrubby light grass (green tufts on sand) is NOT oasis: 'Farms must be placed on an oasis'.",
+    "A placement that is blocked by plants/trees/shrubs/fern inside the footprint fails SILENTLY (no message, no wood spent). Pick open grass.",
+    "The placement ghost does not show valid/invalid; the only feedback is the message line, the stock count, or the building appearing. Probe with clicks and verify.",
+    "A building with no worker shows a red 'no entry' sign over it. Its panel says e.g. 'Peasant on his way' while the worker walks there.",
+    "Place the keep close to the oasis: farms far from the granary waste walking time.",
+    "Order at start: keep -> stockpile appears -> 'Site your granary'. Then build food first (20 starting food goes fast).",
+    "Woodcutters placed among palms can fail silently (blocked); place them on open grass/sand next to trees.",
+    "Rest the cursor on the spot ~0.5 s (ghost visible) before clicking to place; an instant click sometimes does not place.",
+    "Verify placement by cost: gold drops for gold buildings (book), wood for wood buildings (stockpile panel). Screen-change checks are fooled by swaying olive trees and blossoming orchards; farm huts can be counted with atlas/labels/farm_hut.png."
+  ],
+  "timing": {
+    "game_speed_keys": "numpad + / - change speed in steps of 5 (20 -> 30 after two presses); 'Game Speed N' shows top-right",
+    "month_seconds_at_speed_30": 26.2
+  },
+  "popularity": {
+    "no_food": -8,
+    "no_taxes": 1,
+    "book_page_shows": "per-factor numbers (Food, Tax, Crowding, Fear Factor, Religion, Ale coverage) and 'In the coming month N'",
+    "crash": "with no food popularity fell 99 -> 0 in ~13 months; people leave once it is low (32 housing -> 4 people)",
+    "below_50": "at popularity ~45 people start leaving (34 -> 32)"
+  },
+  "population": {
+    "arrival": "about 4 new peasants per game month while popularity is high (92-100) and there is room (13 -> 26 in ~3.5 months)",
+    "idle_cap": "at most 24 idle peasants wait at the campfire: population stops at jobs + 24 even with free housing and popularity 100 (32 with 8 jobs, 34 with 10 jobs). To grow, add jobs AND housing.",
+    "leaving": "with popularity falling low people leave (32 housing -> 4 people when popularity hit 0)",
+    "idle_cap_confirmed_run4": "42 people with ~18 jobs and 74 housing: still jobs + 24"
+  },
+  "tax": {
+    "measured": {
+      "no_taxes": {
+        "popularity_per_month": 1,
+        "gold_per_month_34_people": 0
+      },
+      "low": {
+        "popularity_per_month": -2,
+        "gold_per_month_34_people": 20
+      },
+      "average": {
+        "popularity_per_month": -4,
+        "gold_per_month_34_people": 27
+      }
+    },
+    "note": "gold is paid once per month; popularity changes gradually through the month (about 1 point every 26/|change| seconds at speed 30). Set via keep panel arrows (378,700) left / (563,700) right; label read by LabelReader.tax_level."
+  },
+  "food": {
+    "orchard_supports": "2 orchards could not feed 26 people at full rations (granary fell to 0); 4 orchards fed 32 people with a surplus of ~+2.7 food/month (51 -> 75 in 9 months)",
+    "granary_panel": "shows 'N units of food.', 'M months supply.', 'K food type eaten.' - read with watch.read_granary",
+    "consumption": "read it from the granary: food_units / months_supply = food eaten per month. Full rations: ~5.5/month for 34 people (~0.16 per person per month). Extra rations: ~8.5/month for 34 people (~1.5x full). Half: ~0.5x full (expected).",
+    "orchard_output": "~2 food per orchard per game month (4 orchards: net +2.7 to +3/month while 32-34 people ate ~5.5) -> one apple orchard feeds ~13 people at full rations",
+    "rule_of_thumb": "orchards = ceil(people / 12) at full rations; keep months_supply >= 6"
+  },
+  "rations": {
+    "popularity_per_month_measured": {
+      "half": "about -4 (plus tax)",
+      "full": 0,
+      "extra": "about +4 (plus tax)"
+    },
+    "note": "measured with no taxes (+1): half 55->45 in 4 months, extra 43->61 in 4 months, full 52->56. Set with granary bowls: none (450,743) half (413,693) full (480,660) extra (540,693) double (515,743)."
+  },
+  "workers_method": "measured as the population rise after building it (population settles at jobs + 24 idle when housing allows)",
+  "storage": {
+    "stockpile_wood_cap_observed": {
+      "value": 192,
+      "note": "run 4: wood stayed at exactly 192 for 8 months with 7 woodcutters and 4 full wood piles on the first stockpile (4 x 48?). More woodcutters are useless until wood is spent or the stockpile grows.",
+      "second_tile": "a second stockpile tile at +140,+31 (click points) raised the wood cap from 192 to 288 (flat for 3 months after)",
+      "four_tiles": 576,
+      "model": "max(192, 144 * tiles)"
+    },
+    "stockpile_placement": "industry tab, first button (160,680), free; must touch an existing stockpile tile ('Needs to be placed adjacent to the stock pile'); +140,+31 from the first tile's click point worked, (156,0) and (78,48) did not"
+  }
+}

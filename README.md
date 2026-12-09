@@ -134,3 +134,14 @@ note on how it was confirmed.
 | 4 | Building placement through the game's own command queue | done (type table and walls next) |
 | 5 | Skirmish setup and restart without the menus | map, lords, adding and removing players, restart (also from the menu), quit done; teams next |
 | 6 | Map and tile data | |
+
+## Layout
+
+- `crates/`: the bridge (the agent that runs inside the game, and the `shc` command).
+- `console/`: the desktop app (training figures, replays, game windows).
+- `tools/`: the game manager (`shcman.py`), `deploy-agent.sh`, chart insights.
+- `trainer/`: the search that learns the economy (Python: `shctrain`, `shcbot`, tests, research
+  scripts in `mech/`, notes in `atlas/`). Its data (every run's games) is not in the repository:
+  `trainer/data.path` names the folder (see `trainer/shctrain/paths.py`). Tests:
+  `cd trainer && python3 -m unittest discover -s tests -t .`; before a long run:
+  `python3 -m shctrain.preflight --pids ... -- <the run's settings>`.

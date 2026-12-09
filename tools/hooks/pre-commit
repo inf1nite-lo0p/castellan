@@ -1,0 +1,5 @@
+#!/bin/sh
+# Installed as .git/hooks/pre-commit (cp tools/hooks/pre-commit .git/hooks/): a commit that
+# touches trainer/ must pass the trainer's tests.
+git diff --cached --name-only | grep -q '^trainer/' || exit 0
+cd "$(git rev-parse --show-toplevel)/trainer" && python3 -W ignore -m unittest discover -s tests -t . 2>&1 | tail -4 | grep -q '^OK' || { echo "trainer tests failed: cd trainer && python3 -m unittest discover -s tests -t ."; exit 1; }
