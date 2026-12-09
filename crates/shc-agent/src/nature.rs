@@ -7,7 +7,9 @@
 //!   woodcutter goes to the nearest standing tree whatever the distance (huts 7, 68 and 114 tiles
 //!   from the nearest tree all got their worker there), so the per-hut counts are given at
 //!   several distances and with the nearest tree's distance.
-//! * Animals are the units no player owns (owner 0).
+//! * Animals: the units no player owns (owner 0). Some belong to a building (unit +0x5F8, its
+//!   home): a dairy farm's cows (kind 51) and one unit of kind 52 at each hunter's post. The
+//!   others (no home) are the wild animals; `animals` counts those.
 //! * Traffic: every `EVERY` ticks (the looks works.rs does) each of the player's units that is
 //!   walking adds one to its tile. Read at the end of a game as a sparse table.
 //!
@@ -23,7 +25,7 @@ use crate::land::{self, OBJ_CUT, OBJ_STAGE, OBJ_X, OBJ_Y, SIZE};
 pub const EVERY: i64 = 8;
 /// Ticks between rows of the tree and animal series.
 pub const SERIES_EVERY: i64 = 200;
-/// Distances (Chebyshev, from a hut's door) the per-hut tree counts are given at.
+/// Distances (Chebyshev, from a hut's centre) the per-hut tree counts are given at.
 pub const NEAR: [i64; 3] = [10, 20, 40];
 /// What `trees_near` counts: standing trees within this many tiles of one of your huts.
 pub const NEAR_WAIT: i64 = 20;
@@ -73,8 +75,9 @@ fn standing() -> Vec<(i64, i64)> {
     v
 }
 
-/// The doors of the player's woodcutter's huts: (hut x, hut y, door x, door y). The door is the
-/// middle of the hut's +y side (atlas/mechanics/map.md).
+/// The player's woodcutter's huts: (hut x, hut y, centre x, centre y). Distances are from the
+/// centre of the 3x3 hut (its worker leaves by a free tile next to it, which side depends on
+/// what is around it).
 fn huts(l: &Layout, player: u32) -> Vec<(i64, i64, i64, i64)> {
     let last = (unsafe { (l.buildings as *const i32).read_unaligned() }).clamp(0, 10_000) as u32;
     (1..=last)
@@ -82,7 +85,7 @@ fn huts(l: &Layout, player: u32) -> Vec<(i64, i64, i64, i64)> {
         .filter(|&r| r16(r + l.building.owner) == player as i64 && r16(r + l.building.kind) == HUT)
         .map(|r| {
             let (x, y) = (r16(r + l.building.x), r16(r + l.building.y));
-            (x, y, x + 1, y + 3)
+            (x, y, x + 1, y + 1)
         })
         .collect()
 }
@@ -96,20 +99,26 @@ pub fn trees_near(l: &Layout, player: u32, n: i64) -> i64 {
         .count() as i64
 }
 
-/// Live animals: (id, kind, x, y).
-fn animals(l: &Layout) -> Vec<(u32, i64, i64, i64)> {
+const HOME: u32 = 0x5F8; // i16: the building a unit belongs to (units.md)
+
+/// Live units of no player: (id, kind, x, y, kind of the building it belongs to, 0 for none).
+fn animals(l: &Layout) -> Vec<(u32, i64, i64, i64, i64)> {
+    let last = (unsafe { (l.buildings as *const i32).read_unaligned() }).clamp(0, 10_000) as i64;
     let mut v = Vec::new();
     for id in 1..l.unit_count {
         let u = l.units + id * l.unit_stride;
         if r16(u + l.unit.state) == 2 && r16(u + l.unit.owner) == 0 {
-            v.push((id, r16(u + l.unit.kind), r16(u + l.unit.x), r16(u + l.unit.y)));
+            let home = r16(u + HOME);
+            let hk = if home > 0 && home <= last { r16(l.buildings + home as u32 * l.building_stride + l.building.kind) } else { 0 };
+            v.push((id, r16(u + l.unit.kind), r16(u + l.unit.x), r16(u + l.unit.y), hk));
         }
     }
     v
 }
 
+/// Wild animals: units of no player that belong to no building.
 pub fn animal_count(l: &Layout) -> i64 {
-    animals(l).len() as i64
+    animals(l).iter().filter(|a| a.4 == 0).count() as i64
 }
 
 /// Every tick (acts on every `EVERY`-th). Game thread.
@@ -165,9 +174,11 @@ pub fn traffic_json() -> String {
         .finish()
 }
 
-pub const COLUMNS: &str = "series: [tick, trees_standing, trees_being_cut, trees_felled, animals] every 200 ticks; \
-huts: [hut_x, hut_y, nearest_tree (tiles from the door, -1 none), trees within 10, 20, 40 tiles]; \
-animals: [id, kind, x, y]; animal_kinds: [kind, count, mean_x, mean_y]";
+pub const COLUMNS: &str = "series: [tick, trees_standing, trees_being_cut, trees_felled, wild animals] every 200 ticks; \
+huts: [hut_x, hut_y, nearest_tree (tiles from the hut's centre, -1 none), trees within 10, 20, 40 tiles]; \
+animals: wild animals (units of no player and no building) now; \
+animal_list: every unit of no player [id, kind, x, y, kind of the building it belongs to (0: none, wild)]; \
+animal_kinds: wild ones by kind [kind, count, mean_x, mean_y]";
 
 /// Trees and animals now, and their series this game. Game thread.
 pub fn json(l: &Layout, player: u32) -> String {
@@ -183,8 +194,9 @@ pub fn json(l: &Layout, player: u32) -> String {
         })
         .collect();
     let an = animals(l);
+    let wild = an.iter().filter(|a| a.4 == 0).count() as i64;
     let mut kinds: Vec<(i64, i64, i64, i64)> = Vec::new();
-    for &(_, k, x, y) in &an {
+    for &(_, k, x, y, _) in an.iter().filter(|a| a.4 == 0) {
         match kinds.iter_mut().find(|e| e.0 == k) {
             Some(e) => {
                 e.1 += 1;
@@ -208,9 +220,9 @@ pub fn json(l: &Layout, player: u32) -> String {
         .int("trees_felled", f)
         .int("trees_near", trees_near(l, player, NEAR_WAIT))
         .raw("huts", &array(huts))
-        .int("animals", an.len() as i64)
+        .int("animals", wild)
         .raw("animal_kinds", &array(kinds.iter().map(|(k, n, x, y)| format!("[{k},{n},{},{}]", x / n, y / n))))
-        .raw("animal_list", &array(an.iter().map(|(id, k, x, y)| format!("[{id},{k},{x},{y}]"))))
+        .raw("animal_list", &array(an.iter().map(|(id, k, x, y, h)| format!("[{id},{k},{x},{y},{h}]"))))
         .raw("series", &series)
         .finish()
 }
