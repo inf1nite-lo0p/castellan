@@ -1,7 +1,7 @@
-"""Camera wall: every Stronghold Crusader window, live, in one window.
+"""Console (the older Python one; the Rust app in console\\ replaced it): every Stronghold Crusader window, live, in one window.
 
-    pythonw tools\\camera_wall.py            (or double-click tools\\camera-wall.cmd)
-    python  tools\\camera_wall.py --check    (print what it finds and exit: a self-test)
+    pythonw tools\\console_legacy.py            (or double-click tools\\console.cmd)
+    python  tools\\console_legacy.py --check    (print what it finds and exit: a self-test)
     options: --per N (start with N cameras per page), --zoom (start with the first camera large)
 
 Each game window is shown as a live picture drawn by Windows itself (a DWM thumbnail: the same thing
@@ -11,11 +11,11 @@ A minimised game shows no live picture: Windows does not draw minimised windows.
 Above each picture, two lines: how far the game is (% of 24,000 ticks), gold, people/housing,
 popularity (and its change per month), tick, process id, CPU core; then tax, rations, food and the
 goods in store. What does not fit above a small picture is cut from the end (from the game manager,
-shcman, when it is running; the pictures work without it). The wall is watch-only: the pictures are
-drawn by Windows, they are not the game windows, so clicks and keys on the wall never reach a game
-and the wall never brings a game to the front. It follows games opening and closing by itself.
+shcman, when it is running; the pictures work without it). The console is watch-only: the pictures are
+drawn by Windows, they are not the game windows, so clicks and keys on the console never reach a game
+and the console never brings a game to the front. It follows games opening and closing by itself.
 
-Mouse, on the wall only: click a camera to see it large with the others in a strip beside it (click
+Mouse, on the console only: click a camera to see it large with the others in a strip beside it (click
 it again to go back, Esc for the full grid); drag a camera onto another to swap their places; the mouse
 wheel changes the number of cameras per row in the grid, or the large camera's size; drag the bar
 between the large camera and the strip to resize; resize the window and everything scales.
@@ -23,26 +23,26 @@ between the large camera and the strip to resize; resize the window and everythi
 The middle mouse button moves a game's map: drag on a camera to pan it, double-click to go back to
 the keep. The game's own minimap works on the camera too: click or drag on it (left or middle
 button) and that game's map goes there, as in the game. "No edge scrolling in the games" (on by default) stops the games' maps from sliding away
-because the mouse is outside their window; closing the wall turns edge scrolling back on. Both act
+because the mouse is outside their window; closing the console turns edge scrolling back on. Both act
 on the game's view only, which is not part of the game (measured: the same game with the view left
-alone and with it moved ends identically). Everything else on the wall stays watch-only.
+alone and with it moved ends identically). Everything else on the console stays watch-only.
 
 Replays: the second row lists the saved games in the repo's replays folder, newest first (the
 trainer keeps its best plan there as bot-NAME.json). Play runs the chosen one in a window that is
-not training, at the speed you set, and shows that camera large. This is the one thing on the wall
+not training, at the speed you set, and shows that camera large. This is the one thing on the console
 that starts a game.
 
 Layouts (the "Show" buttons): All, or 1, 2, 3, 4 or 6 cameras per page. With pages, the slider and
 the left/right arrow keys move through them (1 per page is a gallery), and "Auto-cycle" turns the
 page every few seconds by itself (zoomed: it steps the large camera through the games).
 
-"Keep the game windows behind this wall" (on by default; --no-hide starts with it off) moves them
-right behind the wall, so only the wall is in view. They are not minimised and not moved off the
+"Keep the game windows behind this console" (on by default; --no-hide starts with it off) moves them
+right behind the console, so only the console is in view. They are not minimised and not moved off the
 screen on purpose: this game draws only the part of its window that is not covered, so a game under
 another program's window, minimised or off-screen runs on but its picture here stops. Behind the
-wall it keeps drawing, because the wall is a layered window, which Windows does not count as cover.
-Keep the wall at least as large as a game window (1024x768) or the games show around its edges.
-Untick it or close the wall and they come back where they were.
+console it keeps drawing, because the console is a layered window, which Windows does not count as cover.
+Keep the console at least as large as a game window (1024x768) or the games show around its edges.
+Untick it or close the console and they come back where they were.
 """
 import ctypes
 import json
@@ -240,7 +240,7 @@ REPLAYS = Path(__file__).resolve().parent.parent / "replays"
 SORTS = [("score", "score"), ("gold", "gold"), ("people", "people"), ("progress", "progress")]
 SORT_START = 1
 HUMAN_GOLD, HUMAN_PEOPLE = 13017, 304
-GROUPS = [("replay", "#6fb7ff"), ("training", "#7ee08a"), ("research", "#ffc861"), ("", FG)]    # role prefix, colour; in this order on the wall
+GROUPS = [("replay", "#6fb7ff"), ("training", "#7ee08a"), ("research", "#ffc861"), ("", FG)]    # role prefix, colour; in this order on the console
 
 
 def roles():
@@ -261,7 +261,7 @@ def set_role(pid, role):
         d[str(pid)] = role
     else:
         d.pop(str(pid), None)
-    tmp = QUEUE / "roles-wall.tmp"
+    tmp = QUEUE / "roles-console.tmp"
     tmp.write_text(json.dumps(d))
     tmp.replace(QUEUE / "roles.json")
 
@@ -273,17 +273,17 @@ def group_of(role):
 SCREENS = {14: "", 41: "main menu", 29: "end of game (stats)"}
 
 
-class Wall:
+class Console:
     def __init__(self, check=False):
         self.check = check
         self.root = tk.Tk()
-        self.root.title("Stronghold Crusader: camera wall")
+        self.root.title("Stronghold Crusader: console")
         self.root.configure(bg=BG)
         self.root.geometry("1280x760")
         bar = tk.Frame(self.root, bg=BG)
         bar.pack(fill="x")
         self.hide = tk.BooleanVar(value="--no-hide" not in sys.argv)
-        tk.Checkbutton(bar, text="Keep the game windows behind this wall", variable=self.hide, command=self.apply_hide,
+        tk.Checkbutton(bar, text="Keep the game windows behind this console", variable=self.hide, command=self.apply_hide,
                        bg=BG, fg=FG, selectcolor=BG, activebackground=BG, activeforeground=FG,
                        font=("Segoe UI", 10)).pack(side="left", padx=6, pady=3)
         tk.Label(bar, text="Sort:", bg=BG, fg=DIM, font=("Segoe UI", 10)).pack(side="left", padx=(14, 2))
@@ -349,7 +349,7 @@ class Wall:
         self.top = user32.GetParent(self.canvas.winfo_id()) or self.canvas.winfo_id()
         while user32.GetParent(self.top):
             self.top = user32.GetParent(self.top)
-        # Layered: Windows then does not count the wall as covering the windows behind it, so the
+        # Layered: Windows then does not count the console as covering the windows behind it, so the
         # games behind it keep drawing (a covered game stops drawing and its picture here freezes).
         user32.SetWindowLongW(self.top, -20, user32.GetWindowLongW(self.top, -20) | 0x80000)
         user32.SetLayeredWindowAttributes(self.top, 0, 255, 2)
@@ -388,7 +388,7 @@ class Wall:
         # A replay plays in its own game window, watched there: no camera for it, and not tucked away.
         away = {p for p, r in roles().items() if (r or "").startswith("replay")} | ({self.replay_pid} - {None})
         every = game_windows()
-        if self.replay_pid is None:         # a replay window an earlier wall opened: Stop closes it too
+        if self.replay_pid is None:         # a replay window an earlier console opened: Stop closes it too
             self.replay_pid = next((p for p in away if p in every), None)
         now = {p: h for p, h in every.items() if p not in away}
         for pid in [p for p, (hwnd, _) in self.thumbs.items() if now.get(p) != hwnd]:
@@ -405,7 +405,7 @@ class Wall:
                 if hr == 0:
                     self.thumbs[pid] = (hwnd, t)
         if self.hide.get():
-            self.apply_hide()       # games opened since, and the wall moved
+            self.apply_hide()       # games opened since, and the console moved
         before, was = list(self.order), self.roles
         self.roles = roles()
         self.order = [p for p in self.order if p in self.thumbs] + sorted(p for p in self.thumbs if p not in self.order)
@@ -503,7 +503,7 @@ class Wall:
         self.cells = {}
         if not self.order:
             c.create_text(W // 2, H // 2, fill=DIM, font=("Segoe UI", 13),
-                          text="No Stronghold Crusader window is open.\nThe wall fills in by itself when games start.",
+                          text="No Stronghold Crusader window is open.\nThe console fills in by itself when games start.",
                           justify="center")
             return
         # Canvas -> top-level client coordinates, for Windows.
@@ -567,7 +567,7 @@ class Wall:
             parts.pop()
         return "   ".join(parts)
 
-    # --- the mouse: on the wall only; nothing here is sent to a game ---
+    # --- the mouse: on the console only; nothing here is sent to a game ---
     def cell_at(self, x, y):
         for pid, (px, py, w, h) in self.cells.items():
             if px <= x <= px + w and py - STRIP <= y <= py + h:
@@ -788,7 +788,7 @@ class Wall:
         try:
             r = json.loads(path.read_text())            # read now: the trainer rewrites its best as it improves
             # A replay gets a game window of its own, opened here and closed by Stop: it never
-            # borrows one from the trainer. The wall's own replay window is used again while it lives.
+            # borrows one from the trainer. The console's own replay window is used again while it lives.
             games = send(["games"], timeout=15)
             alive = {g["pid"] for g in games[0].get("games", [])} if games and games[0].get("ok") else set()
             pid = self.replay_pid if self.replay_pid in alive else None
@@ -799,7 +799,7 @@ class Wall:
                     return say("cannot open a new window: " + (out[0].get("error") if out else "no answer from the game manager"))
                 new = out[0]["launched"][0]
                 pid = new["pid"]
-                self.replay_pid = pid       # from here on the wall leaves this window alone
+                self.replay_pid = pid       # from here on the console leaves this window alone
                 if not new.get("menu"):
                     send([f"kill {pid}"], timeout=60)
                     return say("the new game window did not reach the main menu; try again")
@@ -824,7 +824,7 @@ class Wall:
                 for cmd, out in zip(part, send([f"agent {pid} {c}" for c in part], timeout=120) or []):
                     if not out.get("ok"):
                         raise RuntimeError(f"cannot plan {cmd!r}: {out.get('error')}")
-            # The wall may have switched edge scrolling off in it before it knew: the window is yours to use.
+            # The console may have switched edge scrolling off in it before it knew: the window is yours to use.
             send([f"agent {pid} poke u8 {EDGE_AT} {EDGE_ON[0]}", f"agent {pid} poke u8 {EDGE_AT + 1} {EDGE_ON[1]}"], timeout=5)
             agent("restart nowait", timeout=180)
             self.root.after(0, self.replay_show, pid)
@@ -834,7 +834,7 @@ class Wall:
             say(f"could not play: {err}")
 
     def replay_show(self, pid):
-        """The replay's own game window in front of everything, the wall included."""
+        """The replay's own game window in front of everything, the console included."""
         hwnd = game_windows().get(pid)
         if hwnd:
             self.bring_back(hwnd)
@@ -855,11 +855,11 @@ class Wall:
 
     # --- out of the way, still running and still drawing ---
     def apply_hide(self):
-        """Tuck the game windows behind the wall, or put them back.
+        """Tuck the game windows behind the console, or put them back.
 
         The game draws only the part of its window that nothing covers (and nothing at all when it is
-        off the screen), so a covered game freezes in its picture here. The wall is a layered window,
-        which Windows does not count as covering: a game directly behind the wall keeps drawing in full.
+        off the screen), so a covered game freezes in its picture here. The console is a layered window,
+        which Windows does not count as covering: a game directly behind the console keeps drawing in full.
         """
         if self.hide.get():
             r = RECT()
@@ -871,7 +871,7 @@ class Wall:
                 user32.GetWindowRect(hwnd, ctypes.byref(g))
                 if hwnd not in self.home:
                     self.home[hwnd] = (g.left, g.top)
-                # Right below the wall in the stack, at its top-left corner; no resize, no focus.
+                # Right below the console in the stack, at its top-left corner; no resize, no focus.
                 user32.SetWindowPos(hwnd, self.top, r.left + 8, r.top + 8, 0, 0, 0x0001 | 0x0010)
         else:
             for hwnd in list(self.home):
@@ -965,23 +965,23 @@ def main():
     except Exception:
         pass
     check = "--check" in sys.argv
-    wall = Wall(check)
+    console = Console(check)
     if "--per" in sys.argv:                 # start in a layout: --per 3 (cameras per page), --zoom (first camera large)
-        wall.per.set(int(sys.argv[sys.argv.index("--per") + 1]))
-        wall.set_per()
-    if "--zoom" in sys.argv and wall.order:
-        wall.big = wall.order[0]
-        wall.layout()
+        console.per.set(int(sys.argv[sys.argv.index("--per") + 1]))
+        console.set_per()
+    if "--zoom" in sys.argv and console.order:
+        console.big = console.order[0]
+        console.layout()
     if "--play" in sys.argv:                # start the newest replay at once, as the Play button would
-        wall.list_replays()
-        wall.root.after(1500, wall.replay_play)
+        console.list_replays()
+        console.root.after(1500, console.replay_play)
     if check:
-        wall.root.update()
+        console.root.update()
         r = send(["games"])
-        print("manager:", "up" if r else "not running", "; games shown:", len(wall.thumbs))
-        wall.close()
+        print("manager:", "up" if r else "not running", "; games shown:", len(console.thumbs))
+        console.close()
         return
-    wall.root.mainloop()
+    console.root.mainloop()
 
 
 if __name__ == "__main__":

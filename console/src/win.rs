@@ -1,4 +1,4 @@
-//! The few Win32 calls the wall needs, declared by hand.
+//! The few Win32 calls the console needs, declared by hand.
 #![allow(non_snake_case, clippy::upper_case_acronyms)]
 
 use std::ffi::c_void;
@@ -117,8 +117,8 @@ pub fn minimised(h: HWND) -> bool {
     unsafe { IsIconic(h) != 0 }
 }
 
-/// Make the wall a layered window: Windows does not count one as covering what is behind it, so
-/// a game right behind the wall keeps drawing (this game draws only what nothing covers).
+/// Make the console a layered window: Windows does not count one as covering what is behind it, so
+/// a game right behind the console keeps drawing (this game draws only what nothing covers).
 pub fn make_layered(h: HWND) {
     unsafe {
         let ex = GetWindowLongW(h, -20);
@@ -151,7 +151,7 @@ impl Thumb {
         (unsafe { DwmRegisterThumbnail(dest, src, &mut id) } == 0).then_some(Thumb(id))
     }
 
-    /// Show it in `dest` (pixels of the wall's client area), or hide it. `source`: the part of the
+    /// Show it in `dest` (pixels of the console's client area), or hide it. `source`: the part of the
     /// game's picture to show (pixels of its inside: a zoomed camera), else all of it.
     pub fn place(&self, dest: Option<RECT>, source: Option<RECT>) {
         let p = ThumbProps {

@@ -1,4 +1,4 @@
-//! What the wall shows of the games, gathered off the interface thread (from the manager), and
+//! What the console shows of the games, gathered off the interface thread (from the manager), and
 //! playing a replay in a game window of its own.
 
 use std::collections::HashMap;
@@ -127,7 +127,7 @@ pub fn poll(shared: Handle, edge_off: Arc<AtomicBool>, wake: impl Fn() + Send + 
                     let pid = g["pid"].as_i64().unwrap_or(0) as u32;
                     cams.insert(pid, cam_of(g, rs.get(3 * i), rs.get(3 * i + 1), rs.get(3 * i + 2)));
                 }
-                // Edge scrolling, in the games the wall shows (never in a replay's own window).
+                // Edge scrolling, in the games the console shows (never in a replay's own window).
                 let want = if edge_off.load(Ordering::Relaxed) { EDGE_OFF } else { EDGE_ON };
                 edge_done.retain(|p, _| cams.contains_key(p));
                 for &pid in cams.keys() {
@@ -148,7 +148,7 @@ pub fn poll(shared: Handle, edge_off: Arc<AtomicBool>, wake: impl Fn() + Send + 
                     }
                 }
             }
-            // A replay window an earlier wall opened is this wall's to stop; marks of windows that
+            // A replay window an earlier console opened is this console's to stop; marks of windows that
             // are gone are cleared.
             if !cams.is_empty() {
                 for (pid, role) in &roles {
@@ -173,7 +173,7 @@ pub fn poll(shared: Handle, edge_off: Arc<AtomicBool>, wake: impl Fn() + Send + 
     });
 }
 
-/// Put edge scrolling back on in every game (the wall is closing).
+/// Put edge scrolling back on in every game (the console is closing).
 pub fn restore_edges(shared: &Handle) {
     let pids: Vec<u32> = shared.lock().unwrap().cams.keys().copied().collect();
     let cmds: Vec<String> = pids

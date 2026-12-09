@@ -1,4 +1,4 @@
-//! The Replays tab: every game the wall can read (saved replays, benchmark records, and every game
+//! The Replays tab: every game the console can read (saved replays, benchmark records, and every game
 //! of every training run's log), sortable and filterable, and one game told in words: its
 //! timeline, the town at checkpoints, the goods and the buildings. Play puts it in a game window.
 
@@ -510,7 +510,7 @@ impl Browser {
         ui.horizontal_wrapped(|ui| {
             let can = st.play.is_some() && !s.busy && s.manager_up && !offline;
             let why = if offline {
-                "The wall is offline (--offline): it opens no game window"
+                "The console is offline (--offline): it opens no game window"
             } else if st.play.is_none() {
                 "This record cannot be played: its run has no saved replay with the game's settings"
             } else if !s.manager_up {

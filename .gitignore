@@ -1,4 +1,5 @@
 target/
 target-dev/
-wall/target/
+console/target/
+wall/
 __pycache__/

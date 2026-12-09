@@ -59,7 +59,7 @@ pub fn call(cmd: &str, timeout: Duration) -> Result<Value, String> {
     }
 }
 
-/// {pid: role} from roles.json (the trainer and the wall write it).
+/// {pid: role} from roles.json (the trainer and the console write it).
 pub fn roles() -> HashMap<u32, String> {
     let mut out = HashMap::new();
     if let Some(Value::Object(m)) = std::fs::read_to_string(dir().join("roles.json")).ok().and_then(|s| serde_json::from_str(&s).ok()) {

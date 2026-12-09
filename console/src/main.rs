@@ -1,10 +1,10 @@
-//! shc-wall: every Stronghold Crusader game window live in one window, every game the trainer
+//! shc-console: every Stronghold Crusader game window live in one window, every game the trainer
 //! played readable in words, and how the training runs are going.
 //!
 //! Three tabs:
 //! * Cameras: the pictures are DWM thumbnails: Windows draws each game's own window into a
-//!   rectangle of the wall, at the screen's rate, with no capturing and no cost to the games.
-//!   Clicks never reach a game. The games sit right behind the wall (a layered window, which
+//!   rectangle of the console, at the screen's rate, with no capturing and no cost to the games.
+//!   Clicks never reach a game. The games sit right behind the console (a layered window, which
 //!   Windows does not count as covering them, so they keep drawing).
 //! * Replays: saved replays, benchmark records and every game of every training run's log, and
 //!   one game told in words (timeline, town, goods, buildings); Play puts it in a game window.
@@ -73,7 +73,7 @@ fn key_of(text: &str) -> browse::Key {
     }
 }
 
-struct Wall {
+struct Console {
     shared: Handle,
     edge_off: Arc<AtomicBool>,
     hwnd: win::HWND,
@@ -90,8 +90,8 @@ struct Wall {
     shot: Option<(PathBuf, Instant, bool)>,
 }
 
-impl Wall {
-    fn new(cc: &eframe::CreationContext<'_>) -> Wall {
+impl Console {
+    fn new(cc: &eframe::CreationContext<'_>) -> Console {
         let mut v = egui::Visuals::dark();
         v.panel_fill = PANEL;
         v.window_fill = PANEL;
@@ -131,7 +131,7 @@ impl Wall {
             None if flag("--cameras") => Tab::Cameras,
             None => Tab::Training,
         };
-        Wall {
+        Console {
             shared,
             edge_off,
             hwnd: 0,
@@ -258,7 +258,7 @@ fn wake(ctx: &egui::Context) -> impl Fn() + Send + 'static {
     move || ctx.request_repaint()
 }
 
-impl eframe::App for Wall {
+impl eframe::App for Console {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         if self.hwnd == 0 && !self.offline {
             if let Ok(h) = frame.window_handle() {
@@ -376,7 +376,7 @@ fn story_cli(what: &str) -> Result<String, String> {
         }
         browse::Key::Game(run, id) => {
             let dir = runs::runs_dir().ok_or("no runs folder (--runs DIR)")?.join(&run);
-            let cache = std::env::temp_dir().join(format!("shc-wall-story-{run}.tsv"));
+            let cache = std::env::temp_dir().join(format!("shc-console-story-{run}.tsv"));
             let mut ix = runs::Index::open(dir.join("games.jsonl"), cache);
             let had = ix.rows.len();
             ix.update(|_| {})?;
@@ -423,7 +423,7 @@ fn main() -> eframe::Result<()> {
         }
         return Ok(());
     }
-    let mut viewport = egui::ViewportBuilder::default().with_title("Stronghold Crusader: the wall").with_inner_size([1500.0, 900.0]).with_min_inner_size([1040.0, 700.0]);
+    let mut viewport = egui::ViewportBuilder::default().with_title("Stronghold Crusader: console").with_inner_size([1500.0, 900.0]).with_min_inner_size([1040.0, 700.0]);
     if let Some(size) = arg("--size").and_then(|s| s.split_once('x').and_then(|(w, h)| Some([w.parse::<f32>().ok()?, h.parse::<f32>().ok()?]))) {
         viewport = viewport.with_inner_size(size).with_min_inner_size([400.0, 300.0]);
     }
@@ -435,5 +435,5 @@ fn main() -> eframe::Result<()> {
         }
     }
     let options = eframe::NativeOptions { viewport, ..Default::default() };
-    eframe::run_native("shc-wall", options, Box::new(|cc| Ok(Box::new(Wall::new(cc)))))
+    eframe::run_native("shc-console", options, Box::new(|cc| Ok(Box::new(Console::new(cc)))))
 }

@@ -1,13 +1,13 @@
 //! The cameras: every game window live, as DWM thumbnails (Windows draws each game's own window
-//! into a rectangle of the wall).
+//! into a rectangle of the console).
 //!
-//! Anything the wall paints where a picture is lies under it (Windows draws the thumbnails over
-//! the wall's own drawing), so the labels and the zoom readout live in the line above each
+//! Anything the console paints where a picture is lies under it (Windows draws the thumbnails over
+//! the console's own drawing), so the labels and the zoom readout live in the line above each
 //! picture, and nothing here opens a popup or a tooltip that could land on a picture.
 //!
-//! Mouse, on the wall only (nothing reaches a game): click a camera to focus it (large, the
+//! Mouse, on the console only (nothing reaches a game): click a camera to focus it (large, the
 //! others in a strip), click it again or Esc for the grid; the wheel on a picture zooms into it
-//! around the mouse and a drag moves the zoomed picture (the wall's view of the game, not the
+//! around the mouse and a drag moves the zoomed picture (the console's view of the game, not the
 //! game's map); the zoom readout above it (or 0 for all) is the whole picture again.
 
 use std::collections::HashMap;
@@ -53,7 +53,7 @@ pub enum Focus {
     Cycle,
 }
 
-/// The wall's view of one game's picture: how far it is zoomed and where its middle is (0..1).
+/// The console's view of one game's picture: how far it is zoomed and where its middle is (0..1).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct View {
     pub z: f32,
@@ -261,7 +261,7 @@ impl Cams {
     }
 
     /// Which game windows exist: a live picture for each (not for a replay's own window), and
-    /// the games kept right behind the wall.
+    /// the games kept right behind the console.
     pub fn scan(&mut self, roles: &HashMap<u32, String>, replay_pid: Option<u32>) {
         if self.offline || self.hwnd == 0 || self.last_scan.elapsed() < Duration::from_millis(1000) {
             return;
@@ -326,7 +326,7 @@ impl Cams {
         }
     }
 
-    /// Put every game back where it was (the wall is closing).
+    /// Put every game back where it was (the console is closing).
     pub fn release(&mut self) {
         for hwnd in self.home.keys().copied().collect::<Vec<_>>() {
             self.bring_back(hwnd);
@@ -496,7 +496,7 @@ impl Cams {
                     tip(ui, "← →", "pages.");
                     tip(ui, "Ctrl+1 / 2 / 3", "Training, Replays, Cameras.");
                     ui.label(
-                        RichText::new("The wall only shows the games: clicks, the wheel and drags change what the wall shows, never a game. A minimised game has no picture (Windows does not draw it).")
+                        RichText::new("The console only shows the games: clicks, the wheel and drags change what the console shows, never a game. A minimised game has no picture (Windows does not draw it).")
                             .color(DIM)
                             .small(),
                     );
@@ -508,9 +508,9 @@ impl Cams {
         let vis = self.visible(s);
         if vis.is_empty() {
             let text = if self.offline && self.demo == 0 {
-                "Offline: the wall is not looking at any game window.".to_string()
+                "Offline: the console is not looking at any game window.".to_string()
             } else if self.order.is_empty() {
-                "No game windows are open. The wall fills in by itself when games start.".to_string()
+                "No game windows are open. The console fills in by itself when games start.".to_string()
             } else {
                 "No window of this kind is open.".to_string()
             };

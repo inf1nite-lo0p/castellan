@@ -1,11 +1,11 @@
-//! Every record of a game the wall can show, gathered off the interface thread: the saved replays
+//! Every record of a game the console can show, gathered off the interface thread: the saved replays
 //! (the repo's `replays` folder and the benchmark records in the trainer's `runs/bot`), and every
 //! game of every training run (`runs/train/NAME/games.jsonl`).
 //!
 //! A run's log is large (econ2's is 600 MB), so it is never loaded whole: it is read once, line
 //! by line, into a small index (where each game's line is, and its figures), kept on disk so the
 //! next start only reads what the trainer appended since. One game's line is read when it is
-//! opened. Nothing here writes anywhere but the wall's own index folder.
+//! opened. Nothing here writes anywhere but the console's own index folder.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
@@ -166,10 +166,10 @@ pub fn runs_dir() -> Option<PathBuf> {
     RUNS_DEFAULT.iter().map(PathBuf::from).find(|p| p.is_dir())
 }
 
-/// Where the wall keeps its indexes.
+/// Where the console keeps its indexes.
 fn index_dir() -> PathBuf {
     let base = std::env::var("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|_| std::env::temp_dir());
-    base.join("shc-wall").join("index")
+    base.join("shc-console").join("index")
 }
 
 fn fnv(bytes: &[u8]) -> u64 {
@@ -284,7 +284,7 @@ fn parse_row_line(l: &str) -> Option<GameRow> {
     })
 }
 
-/// The index of one run's log: kept in `cache` (a file of the wall's own), brought up to date
+/// The index of one run's log: kept in `cache` (a file of the console's own), brought up to date
 /// with what was appended since, `progress` called every few thousand games.
 pub struct Index {
     pub log: PathBuf,
@@ -300,7 +300,7 @@ impl Index {
         let mut ix = Index { log, cache, rows: Vec::new(), indexed: 0, fingerprint };
         if let Ok(text) = std::fs::read_to_string(&ix.cache) {
             let mut lines = text.lines();
-            if lines.next() == Some(&format!("shc-wall-index 1 {fingerprint:016x}")) {
+            if lines.next() == Some(&format!("shc-console-index 1 {fingerprint:016x}")) {
                 ix.rows = lines.filter_map(parse_row_line).collect();
                 ix.indexed = ix.rows.last().map(|r| r.off + r.len as u64 + 1).unwrap_or(0);
             }
@@ -338,7 +338,7 @@ impl Index {
         let mut out = std::fs::OpenOptions::new().create(true).append(!fresh).write(true).truncate(fresh).open(&self.cache).ok();
         if fresh {
             if let Some(o) = out.as_mut() {
-                let _ = writeln!(o, "shc-wall-index 1 {:016x}", self.fingerprint);
+                let _ = writeln!(o, "shc-console-index 1 {:016x}", self.fingerprint);
             }
         }
         let mut line = Vec::with_capacity(16 << 10);
@@ -561,7 +561,7 @@ mod tests {
     use super::*;
 
     fn tmp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("shc-wall-test-{name}-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("shc-console-test-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
