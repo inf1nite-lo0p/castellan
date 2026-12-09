@@ -5,8 +5,9 @@ Everything below is run from WSL unless it says Windows.
 1. Start the game manager (Windows; it keeps itself running):
    `powershell.exe -NoProfile -Command "Start-Process cmd.exe -ArgumentList '/c','C:\Users\Mohammad\dev\shc-bridge\tools\shcman-loop.cmd' -WindowStyle Minimized"`
    Check: `cd trainer && python3 -c "from shcbot import man; print(man.call('ping', 10))"`
-2. Open game windows (17 slots; the last one is kept for watching a replay):
-   `python3 -c "from shcbot import man; print(man.call('launch 16', 900))"`
+2. Open game windows (12 on the fast threads 15..4; a 13th slot, on a slow core, is kept for watching a replay):
+   `python3 -c "from shcbot import man; print(man.call('launch 12', 900))"`
+   Check with `man.call('games')` that their cores are 4..15.
 3. Load the agent into each window: `tools/deploy-agent.sh PID...` (pids from `man.call('games')`).
    The agent is built with `cargo.exe build --release --target-dir target-dev`.
 4. Tests: `cd trainer && python3 -m unittest discover -s tests -t .`
