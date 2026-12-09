@@ -168,6 +168,24 @@ def clone(policy, opt, obs, mask, action, epochs=1, size=2048):
     return loss_sum / n, hit / n
 
 
+def clone_any(policy, opt, obs, mask, ok, size=2048):
+    """One pass of imitation where several actions may count as the recorded choice (ok [n, N],
+    1 for each): the chance of choosing any of them is raised. Returns the mean loss and the
+    share of decisions where the network's first choice is one of them."""
+    n, loss_sum, hit = len(obs), 0.0, 0.0
+    for idx in torch.randperm(n, device=obs.device).split(size):
+        d = policy.dist(obs[idx], mask[idx])
+        logp = torch.log_softmax(d.logits, -1)
+        loss = -torch.logsumexp(logp.masked_fill(ok[idx] < 0.5, -1e9), -1).mean()
+        opt.zero_grad()
+        loss.backward()
+        nn.utils.clip_grad_norm_(policy.parameters(), 1.0)
+        opt.step()
+        loss_sum += loss.item() * len(idx)
+        hit += ok[idx].gather(1, d.logits.argmax(-1, keepdim=True)).sum().item()
+    return loss_sum / n, hit / n
+
+
 def improve(policy, critic, opt, b, epochs=4, size=4096, clip=0.2, entropy=0.01, target_kl=0.03):
     """PPO on one batch of fresh games. Stops early when the policy has moved further from the
     one that played than target_kl. Returns what happened, for the log."""

@@ -70,6 +70,20 @@ class Learning(unittest.TestCase):
         self.assertLess(first, 0.8)
         self.assertGreater(last, 0.95)
 
+    def test_imitation_where_any_of_a_group_counts(self):
+        torch.manual_seed(5)
+        obs = torch.randn(3000, 4)
+        ok = torch.zeros(3000, 6)
+        ok[obs[:, 0] > 0, 0:2] = 1          # in one case either of actions 0, 1 is the recorded choice
+        ok[obs[:, 0] <= 0, 4] = 1
+        p = L.Policy(4, 6, hidden=32)
+        opt = torch.optim.Adam(p.parameters(), 3e-3)
+        for _ in range(30):
+            _, hit = L.clone_any(p, opt, obs, torch.ones(3000, 6), ok)
+        self.assertGreater(hit, 0.95)
+        probs = p.dist(obs[obs[:, 0] > 0.5], torch.ones(1, 6)).probs
+        self.assertGreater((probs[:, 0] + probs[:, 1]).mean().item(), 0.9)
+
     def test_playing_makes_the_better_action_more_likely(self):
         # Games of one decision: action 2 ends with more gold and people than the others.
         torch.manual_seed(2)

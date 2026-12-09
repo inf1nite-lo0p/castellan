@@ -1,0 +1,337 @@
+"""A run in which a network learns to play (econ5 on): play a round of games, learn, repeat.
+
+    python -m shctrain.rl teach RUN --from econ4 econ3 --top 300 --pids ...   # old plan games -> imitation records
+    python -m shctrain.rl clone RUN                                            # the network learns to imitate them
+    python -m shctrain.rl play RUN --pids ... [--rounds N] [--resume]          # play, learn, repeat
+
+Run with the .venv-learn environment (torch). The game-side agent plays whole games with the
+network (policy mode) and writes one record file a game; learn.py makes the next network from a
+round's records. A run's folder (runs/train/RUN):
+    settings.json   what the run was started with (a resume uses it)
+    games.jsonl     one line a game: id, round, seed, score [value, gold, people], what it did
+    rounds.jsonl    one line a round: scores, what learning did, how much the curiosity bonus weighed
+    net.pt          the networks and their optimisers (the newest); weights.bin the agent's file
+    teach/          imitation records (teacher mode);  rec/ the games' record files (all kept)
+The limits are the agent's and the space's: only possible actions are offered, look-alikes once,
+buildings at home (--home), no market without a marketplace.
+"""
+import argparse
+import concurrent.futures as cf
+import json
+import os
+import sys
+import time
+
+import numpy as np
+import torch
+
+from . import evaluator as E
+from . import learn as L
+from . import policy_io as P
+from . import policy_play as PP
+from . import search as S
+from . import space as SPACE
+from .paths import RUNS
+
+DEFAULTS = {"every": 100, "home": 100, "hidden": 256, "games": 128, "lr": 3e-4, "entropy": 0.01,
+            "curiosity": 0.003, "epochs": 4, "seed": 5}
+BUILD_ANCHORS = 8
+
+
+def the_space():
+    SPACE.TWINS = False
+    return SPACE.Space()
+
+
+def game(path):
+    """A record file as arrays: obs [T, D], mask [T, N] (1 possible), action, logp, gold, people,
+    tick, source, accepted, code, x, y, flags; and the header."""
+    h, c = P.columns(path)
+    n, d, a = c["n"], h["n_obs"], h["n_act"]
+    mask = np.unpackbits(np.frombuffer(c["mask"], dtype=np.uint8).reshape(n, -1), axis=1, bitorder="little")[:, :a]
+    out = {k: np.asarray(c[k]) for k in ("tick", "gold", "people", "action", "source", "accepted", "code", "x", "y", "flags")}
+    out.update(obs=np.asarray(c["obs"], dtype=np.float32).reshape(n, d), mask=mask.astype(np.float32),
+               logp=np.asarray(c["logp"], dtype=np.float32), n=n)
+    return h, out
+
+
+def what_it_did(spec, g):
+    """A game's accepted actions as steps on ticks ([[tick, step]], the plan form the console and
+    the replay window read): a build with the tile it took."""
+    out = []
+    for t, a, ok, x, y in zip(g["tick"], g["action"], g["accepted"], g["x"], g["y"]):
+        if a == 0 or not ok:
+            continue
+        w = spec["actions"][a].split()
+        if w[0] == "build":
+            out.append([int(t), ["build", int(w[1]), int(x), int(y)]])
+        elif w[0] in ("tax", "rations"):
+            out.append([int(t), [w[0], int(w[1])]])
+        elif w[0] == "market":
+            out.append([int(t), ["market", w[1], w[2], int(w[3])]])
+        elif w[0] == "sleep":
+            out.append([int(t), ["sleep", int(w[1]), 1 if w[2] == "on" else 0]])
+    return out
+
+
+class Run:
+    def __init__(self, name, pids, settings=None, resume=False):
+        self.dir = os.path.join(RUNS, name)
+        self.name = name
+        for d in ("", "rec", "teach"):
+            os.makedirs(os.path.join(self.dir, d), exist_ok=True)
+        sp = os.path.join(self.dir, "settings.json")
+        if os.path.exists(sp):
+            self.st = json.load(open(sp))               # a run keeps what it was started with
+        else:
+            self.st = {**DEFAULTS, **(settings or {})}
+            json.dump(self.st, open(sp, "w"))
+        print("settings:", self.st, flush=True)
+        self.space = the_space()
+        SPACE.HOME = None
+        self.windows = [E.Window(p) for p in pids]
+        self.spec = None
+        for w in self.windows:
+            self.spec = PP.setup(w, self.space, every=self.st["every"], home=self.st["home"])
+        self.device = "cuda" if torch.cuda.is_available() else "cpu"
+        if self.spec:
+            json.dump(self.spec, open(os.path.join(self.dir, "spec.json"), "w"))
+        else:
+            self.spec = json.load(open(os.path.join(self.dir, "spec.json")))
+        torch.manual_seed(self.st["seed"])
+        d, a, h = self.spec["n_obs"], self.spec["n_act"], self.st["hidden"]
+        self.policy, self.critic, self.curious = L.Policy(d, a, h).to(self.device), L.Critic(d, h).to(self.device), L.Curiosity(d).to(self.device)
+        self.opt = torch.optim.Adam(list(self.policy.parameters()) + list(self.critic.parameters()), self.st["lr"])
+        self.round, self.games, self.best = 0, 0, None
+        self.net = os.path.join(self.dir, "net.pt")
+        if os.path.exists(self.net):
+            self.load()
+        self.weights = os.path.join(self.dir, "weights.bin")
+
+    # --- the networks' file ---
+    def save(self):
+        tmp = self.net + ".tmp"
+        torch.save({"policy": self.policy.state_dict(), "critic": self.critic.state_dict(), "curious": self.curious.state_dict(),
+                    "opt": self.opt.state_dict(), "copt": self.curious.opt.state_dict(),
+                    "round": self.round, "games": self.games, "best": self.best, "hash": self.spec["hash"]}, tmp)
+        os.replace(tmp, self.net)
+
+    def load(self):
+        s = torch.load(self.net, map_location=self.device, weights_only=False)
+        if s["hash"] != self.spec["hash"]:
+            sys.exit(f"{self.net} was made for another list of inputs and actions (hash {s['hash']}, now {self.spec['hash']})")
+        self.policy.load_state_dict(s["policy"])
+        self.critic.load_state_dict(s["critic"])
+        self.curious.load_state_dict(s["curious"])
+        self.opt.load_state_dict(s["opt"])
+        self.curious.opt.load_state_dict(s["copt"])
+        self.round, self.games, self.best = s["round"], s["games"], s["best"]
+        print(f"went on from round {self.round}, {self.games} games, best {self.best}", flush=True)
+
+    def write_weights(self, path=None):
+        P.write_weights(path or self.weights, [(w.tolist(), b.tolist()) for w, b in self.policy.layers()], spec_hash=self.spec["hash"])
+
+    # --- playing ---
+    def play_round(self, n, greedy=1):
+        """n games with the dice and `greedy` games without (his first choice every time: what he
+        would do if asked to play his best), over the windows. [(kind, seed, record path, result)]"""
+        self.write_weights()
+        jobs = [("greedy", self.round, os.path.join(self.dir, "rec", f"r{self.round:05d}-greedy.rec"))][:greedy]
+        jobs += [("play", self.st["seed"] * 1_000_000 + self.games + i, os.path.join(self.dir, "rec", f"g{self.games + i:07d}.rec")) for i in range(n)]
+        todo, out = list(jobs), []
+
+        def work(w):
+            got = []
+            while True:
+                try:
+                    kind, seed, rec = todo.pop(0)
+                except IndexError:
+                    return got
+                for attempt in range(3):
+                    try:
+                        res, _ = PP.play_policy(w, self.weights, rec, seed=seed, greedy=kind == "greedy")
+                        got.append((kind, seed, rec, res))
+                        break
+                    except Exception as e:      # (a window that lost a game plays it again)
+                        print(f"  game failed on {w.pid} ({str(e)[:120]}), again", flush=True)
+                        w.clean = False
+                else:
+                    got.append((kind, seed, rec, None))
+
+        with cf.ThreadPoolExecutor(len(self.windows)) as ex:
+            for got in ex.map(work, self.windows):
+                out += got
+        return sorted(out, key=lambda j: j[2])
+
+    def learn_round(self, played):
+        games, rows = [], []
+        for kind, seed, rec, res in played:
+            if res is None:
+                continue
+            _, g = game(rec)
+            score = S.value(res.gold, res.people)
+            if kind == "play":
+                games.append({**g, "end": (res.gold, res.people)})
+                rows.append({"id": self.games, "round": self.round, "seed": seed, "score": [score, res.gold, res.people],
+                             "decisions": int(g["n"]), "did": int((g["action"] > 0).sum()), "refused": int(((g["action"] > 0) & (g["accepted"] == 0)).sum()),
+                             "genome": {"lanes": [], "timed": what_it_did(self.spec, g)}, "ops": ["policy"], "parent": None})
+                self.games += 1
+            else:
+                rows.append({"round": self.round, "greedy": True, "score": [score, res.gold, res.people],
+                             "genome": {"lanes": [], "timed": what_it_did(self.spec, g)}})
+        b = L.batch(games, self.critic, self.device, curiosity=self.curious, weight=self.st["curiosity"])
+        plain = L.batch(games, self.critic, self.device)
+        fit = L.explained(plain, self.critic)
+        info = L.improve(self.policy, self.critic, self.opt, b, epochs=self.st["epochs"], entropy=self.st["entropy"])
+        self.curious.learn(b["obs"])
+        scores = sorted(r["score"][0] for r in rows if "id" in r)
+        top = max((r for r in rows if "id" in r), key=lambda r: r["score"][0])
+        if self.best is None or top["score"][0] > self.best[0]:
+            self.best = top["score"] + [top["id"]]
+        greedy = [r["score"] for r in rows if r.get("greedy")]
+        line = {"round": self.round, "games": self.games, "time": time.time(),
+                "mean": round(float(np.mean(scores)), 2), "median": scores[len(scores) // 2], "top": top["score"], "greedy": greedy[0] if greedy else None,
+                "best": self.best, "value_fit": round(fit, 3),
+                # how much of what he learned from was the curiosity bonus (0: none of it)
+                "bonus_share": round(float((b["ret"] - plain["ret"]).abs().mean() / (b["ret"].abs().mean() + 1e-8)), 3),
+                **{k: round(v, 4) for k, v in info.items()}}
+        with open(os.path.join(self.dir, "games.jsonl"), "a") as f:
+            for r in rows:
+                if "id" in r:
+                    f.write(json.dumps(r) + "\n")
+        with open(os.path.join(self.dir, "greedy.jsonl"), "a") as f:
+            for r in rows:
+                if r.get("greedy"):
+                    f.write(json.dumps(r) + "\n")
+        with open(os.path.join(self.dir, "rounds.jsonl"), "a") as f:
+            f.write(json.dumps(line) + "\n")
+        self.round += 1
+        self.save()
+        return line
+
+
+def play(a):
+    run = Run(a.name, a.pids, {k: getattr(a, k) for k in DEFAULTS if getattr(a, k, None) is not None})
+    t0, g0 = time.time(), run.games
+    while a.rounds is None or run.round < a.rounds:
+        played = run.play_round(run.st["games"])
+        line = run.learn_round(played)
+        rate = (run.games - g0) / (time.time() - t0) * 60
+        print(f"round {line['round']}: {line['games']} games, {rate:.0f}/min, mean {line['mean']}, top {line['top'][0]}, "
+              f"his best play {line['greedy'][0] if line['greedy'] else '-'}, best ever {line['best'][0]}, "
+              f"value fit {line['value_fit']}, bonus share {line['bonus_share']}, kl {line.get('kl')}, entropy {line.get('entropy')}", flush=True)
+
+
+def teach(a):
+    """Old plan games played again with teacher mode on: what each plan did, as records."""
+    run = Run(a.name, a.pids, {k: getattr(a, k) for k in DEFAULTS if getattr(a, k, None) is not None})
+    jobs = []
+    for src in a.sources:
+        rows = {}
+        for e in S.log_lines(os.path.join(RUNS, src, "games.jsonl")):
+            if e.get("genome") and e.get("score"):
+                rows[e["id"]] = e
+        st = os.path.join(RUNS, src, "settings.json")
+        rules = json.load(open(st)) if os.path.exists(st) else {}
+        top = sorted(rows.values(), key=lambda e: -e["score"][0])[:a.top]
+        jobs += [(src, e, rules) for e in top]
+        print(f"{src}: the best {len(top)} of {len(rows)} games (scores {top[-1]['score'][0]} to {top[0]['score'][0]}), rules {rules or 'none'}", flush=True)
+    # (The module switches that turn a plan into commands are one set a process: one source's rules at a time.)
+    done = []
+    for src in a.sources:
+        mine = [j for j in jobs if j[0] == src]
+        S.apply_settings(mine[0][2] if mine else {})
+        todo = list(mine)
+
+        def work(w):
+            got = []
+            while True:
+                try:
+                    _, e, _ = todo.pop(0)
+                except IndexError:
+                    return got
+                rec = os.path.join(run.dir, "teach", f"{src}-{e['id']}.rec")
+                try:
+                    res, stats = PP.watch_plan(w, e["genome"], rec)
+                    same = [res.gold, res.people] == list(e["score"][-2:])
+                    got.append({"source": src, "id": e["id"], "score": e["score"], "played": [res.gold, res.people], "same": same, "rec": rec, "stats": stats})
+                except Exception as ex:
+                    w.clean = False
+                    got.append({"source": src, "id": e["id"], "error": str(ex)[:200]})
+
+        with cf.ThreadPoolExecutor(len(run.windows)) as ex:
+            for got in ex.map(work, run.windows):
+                done += got
+    json.dump(done, open(os.path.join(run.dir, "teach", "index.json"), "w"))
+    ok = [d for d in done if d.get("same")]
+    print(f"{len(done)} plan games watched: {len(ok)} ended as logged, {sum(1 for d in done if 'error' in d)} failed, "
+          f"{sum(1 for d in done if d.get('same') is False)} ended differently (left out of the imitation data)", flush=True)
+
+
+def teacher_set(run, exact_within=6):
+    """The imitation data: every decision of the watched games that ended as logged. For a build
+    the plan's tile is seldom an anchor's: unless it landed within `exact_within` tiles of the
+    recorded anchor's, any anchor of that building type counts as the plan's choice."""
+    idx = json.load(open(os.path.join(run.dir, "teach", "index.json")))
+    obs, mask, act, ok = [], [], [], []
+    n_act = run.spec["n_act"]
+    for d in idx:
+        if not d.get("same"):
+            continue
+        _, g = game(d["rec"])
+        want = np.zeros((g["n"], n_act), dtype=np.float32)
+        want[np.arange(g["n"]), g["action"]] = 1
+        for i, a in enumerate(g["action"]):
+            if 1 <= a <= run.n_builds and (g["flags"][i] & 4):          # not its anchor's exact tile
+                t = (a - 1) // BUILD_ANCHORS
+                want[i, 1 + t * BUILD_ANCHORS:1 + (t + 1) * BUILD_ANCHORS] = 1
+        m = np.maximum(g["mask"], want)        # (what the plan did was possible, whatever the mask said)
+        obs.append(g["obs"]), mask.append(m), act.append(g["action"]), ok.append(want)
+    f = lambda v: torch.as_tensor(np.concatenate(v)).to(run.device)
+    return f(obs), f(mask), f(act).long(), f(ok)
+
+
+def clone(a):
+    run = Run(a.name, [])
+    run.n_builds = sum(1 for s in run.spec["actions"] if s.startswith("build "))
+    obs, mask, act, ok = teacher_set(run)
+    n = len(obs)
+    nothing = (act == 0).float().mean().item()
+    print(f"{n} decisions to imitate, {nothing:.0%} of them 'nothing'", flush=True)
+    perm = torch.randperm(n, device=obs.device, generator=torch.Generator(device=obs.device).manual_seed(1))
+    hold, train = perm[: n // 10], perm[n // 10:]
+    opt = torch.optim.Adam(run.policy.parameters(), 1e-3)
+    for epoch in range(a.passes):
+        loss, hit = L.clone_any(run.policy, opt, obs[train], mask[train], ok[train])
+        with torch.no_grad():
+            d = run.policy.dist(obs[hold], mask[hold])
+            held = ok[hold].gather(1, d.logits.argmax(-1, keepdim=True)).mean().item()
+            acted = act[hold] > 0
+            held_acts = ok[hold][acted].gather(1, d.logits[acted].argmax(-1, keepdim=True)).mean().item()
+        if epoch % 5 == 0 or epoch == a.passes - 1:
+            print(f"pass {epoch}: loss {loss:.3f}, first choice is the plan's: {hit:.1%} of the learned decisions, "
+                  f"{held:.1%} of decisions kept aside ({held_acts:.1%} of those where the plan did something)", flush=True)
+    run.save()
+    run.write_weights()
+    print("saved", run.net, flush=True)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    for name in ("teach", "clone", "play"):
+        p = sub.add_parser(name)
+        p.add_argument("name")
+        p.add_argument("--pids", type=int, nargs="*", default=[])
+        for k, v in DEFAULTS.items():
+            p.add_argument("--" + k, type=type(v))
+    sub.choices["teach"].add_argument("--from", dest="sources", nargs="+", required=True)
+    sub.choices["teach"].add_argument("--top", type=int, default=300)
+    sub.choices["clone"].add_argument("--passes", type=int, default=40)
+    sub.choices["play"].add_argument("--rounds", type=int)
+    a = ap.parse_args()
+    {"teach": teach, "clone": clone, "play": play}[a.cmd](a)
+
+
+if __name__ == "__main__":
+    main()
