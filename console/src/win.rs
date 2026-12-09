@@ -55,6 +55,22 @@ extern "system" {
     fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
     fn CloseHandle(h: *mut c_void) -> i32;
     fn QueryFullProcessImageNameW(h: *mut c_void, flags: u32, name: *mut u16, len: *mut u32) -> i32;
+    fn GetCurrentProcess() -> *mut c_void;
+    fn K32GetProcessMemoryInfo(h: *mut c_void, counters: *mut [usize; 10], size: u32) -> i32;
+}
+
+/// This program's memory: (working set, peak working set, private bytes), in bytes.
+pub fn memory() -> (usize, usize, usize) {
+    // PROCESS_MEMORY_COUNTERS: cb and page faults (two u32: one usize), peak working set, working
+    // set, four pool figures, pagefile usage (private bytes), peak pagefile usage.
+    let mut c = [0usize; 10];
+    let size = 8 + 8 * std::mem::size_of::<usize>();
+    c[0] = size;
+    let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, size as u32) };
+    if ok == 0 {
+        return (0, 0, 0);
+    }
+    (c[2], c[1], c[7])
 }
 
 fn exe_of(pid: u32) -> String {

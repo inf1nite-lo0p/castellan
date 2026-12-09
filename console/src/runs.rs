@@ -80,6 +80,56 @@ pub struct GameRow {
     pub failed: i32,
     pub parent: i32,
     pub ops: Box<str>,
+    /// Steps the plan ran (summary.steps; -1: not logged).
+    pub steps: i32,
+    /// The ticks by which half and 90% of the game's lane steps had run (diag.ticks; -1: not logged).
+    pub act: [i32; 2],
+    /// Gold and people at each checkpoint (ticks 2,400, 4,800 ... 24,000; -1: not logged).
+    pub checks: [[i32; 2]; CHECKS],
+}
+
+/// Checkpoints in a game (summary.checks): every 2,400 ticks of 24,000.
+pub const CHECKS: usize = 10;
+pub const CHECK_TICKS: i64 = 2400;
+
+impl GameRow {
+    /// A line that did not read: kept so it is not read again.
+    fn blank(off: u64, len: u32) -> GameRow {
+        GameRow { id: -1, off, len, score: 0.0, gold: 0, people: 0, peak: 0, failed: 0, parent: -1, ops: "".into(), steps: -1, act: [-1; 2], checks: [[-1; 2]; CHECKS] }
+    }
+}
+
+/// The tick by which `pct` % of the steps had run: the smallest tick with at least that share
+/// at or before it. `ticks` sorted.
+pub fn tick_share(ticks: &[i64], pct: usize) -> i64 {
+    if ticks.is_empty() {
+        return -1;
+    }
+    ticks[(ticks.len() * pct).div_ceil(100).max(1) - 1]
+}
+
+/// diag.ticks ({lane: [tick each step ran]}) -> the ticks of half and 90% of all its steps.
+fn act_of(diag: &Value) -> [i32; 2] {
+    let Some(lanes) = diag["ticks"].as_object() else { return [-1; 2] };
+    let mut all: Vec<i64> = lanes.values().filter_map(|v| v.as_array()).flatten().filter_map(|t| t.as_i64()).collect();
+    all.sort_unstable();
+    [tick_share(&all, 50) as i32, tick_share(&all, 90) as i32]
+}
+
+/// summary.checks ({"2400": [gold, people, housing], ...}) -> gold and people at each checkpoint.
+fn checks_of(sum: &Value) -> [[i32; 2]; CHECKS] {
+    let mut out = [[-1; 2]; CHECKS];
+    if let Some(m) = sum["checks"].as_object() {
+        for (t, v) in m {
+            let Ok(t) = t.parse::<i64>() else { continue };
+            if t % CHECK_TICKS != 0 || t < CHECK_TICKS || t > CHECK_TICKS * CHECKS as i64 {
+                continue;
+            }
+            let (Some(g), Some(p)) = (v[0].as_f64(), v[1].as_f64()) else { continue };
+            out[(t / CHECK_TICKS - 1) as usize] = [g as i32, p as i32];
+        }
+    }
+    out
 }
 
 #[derive(Clone, Debug)]
@@ -168,6 +218,9 @@ pub fn runs_dir() -> Option<PathBuf> {
 
 /// Where the console keeps its indexes.
 fn index_dir() -> PathBuf {
+    if let Some(p) = arg("--index").or_else(|| std::env::var("SHC_INDEX").ok()) {
+        return p.into();
+    }
     let base = std::env::var("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|_| std::env::temp_dir());
     base.join("shc-console").join("index")
 }
@@ -258,17 +311,35 @@ fn row_of(line: &[u8], off: u64) -> Option<GameRow> {
         failed: sum["failed"].as_i64().unwrap_or(-1) as i32,
         parent: e["parent"].as_i64().unwrap_or(-1) as i32,
         ops: e["ops"].as_array().map(|a| a.iter().filter_map(|o| o.as_str()).collect::<Vec<_>>().join(" ")).unwrap_or_default().into(),
+        steps: sum["steps"].as_i64().unwrap_or(-1) as i32,
+        act: act_of(&e["diag"]),
+        checks: checks_of(sum),
     })
 }
 
+/// The cache's format: bumped whenever a row keeps more (an older cache is then read again).
+const CACHE_VERSION: u32 = 2;
+
 fn row_line(r: &GameRow) -> String {
-    format!("{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", r.id, r.off, r.len, r.score, r.gold, r.people, r.peak, r.failed, r.parent, r.ops)
+    let checks = r.checks.iter().map(|c| format!("{},{}", c[0], c[1])).collect::<Vec<_>>().join(",");
+    format!(
+        "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+        r.id, r.off, r.len, r.score, r.gold, r.people, r.peak, r.failed, r.parent, r.steps, r.act[0], r.act[1], checks, r.ops
+    )
 }
 
 fn parse_row_line(l: &str) -> Option<GameRow> {
-    let f: Vec<&str> = l.splitn(10, '\t').collect();
-    if f.len() < 10 {
+    let f: Vec<&str> = l.splitn(14, '\t').collect();
+    if f.len() < 14 {
         return None;
+    }
+    let nums: Vec<i32> = f[12].split(',').map(|v| v.parse().ok()).collect::<Option<_>>()?;
+    if nums.len() != 2 * CHECKS {
+        return None;
+    }
+    let mut checks = [[-1; 2]; CHECKS];
+    for (k, c) in checks.iter_mut().enumerate() {
+        *c = [nums[2 * k], nums[2 * k + 1]];
     }
     Some(GameRow {
         id: f[0].parse().ok()?,
@@ -280,7 +351,10 @@ fn parse_row_line(l: &str) -> Option<GameRow> {
         peak: f[6].parse().ok()?,
         failed: f[7].parse().ok()?,
         parent: f[8].parse().ok()?,
-        ops: f[9].trim_end().into(),
+        steps: f[9].parse().ok()?,
+        act: [f[10].parse().ok()?, f[11].parse().ok()?],
+        checks,
+        ops: f[13].trim_end().into(),
     })
 }
 
@@ -300,7 +374,7 @@ impl Index {
         let mut ix = Index { log, cache, rows: Vec::new(), indexed: 0, fingerprint };
         if let Ok(text) = std::fs::read_to_string(&ix.cache) {
             let mut lines = text.lines();
-            if lines.next() == Some(&format!("shc-console-index 1 {fingerprint:016x}")) {
+            if lines.next() == Some(&format!("shc-console-index {CACHE_VERSION} {fingerprint:016x}")) {
                 ix.rows = lines.filter_map(parse_row_line).collect();
                 ix.indexed = ix.rows.last().map(|r| r.off + r.len as u64 + 1).unwrap_or(0);
             }
@@ -338,7 +412,7 @@ impl Index {
         let mut out = std::fs::OpenOptions::new().create(true).append(!fresh).write(true).truncate(fresh).open(&self.cache).ok();
         if fresh {
             if let Some(o) = out.as_mut() {
-                let _ = writeln!(o, "shc-console-index 1 {:016x}", self.fingerprint);
+                let _ = writeln!(o, "shc-console-index {CACHE_VERSION} {:016x}", self.fingerprint);
             }
         }
         let mut line = Vec::with_capacity(16 << 10);
@@ -355,7 +429,7 @@ impl Index {
             let body = &line[..n - 1];
             let body = body.strip_suffix(b"\r").unwrap_or(body);
             // A line that does not read is kept as a row of no game, so it is not read again.
-            let row = row_of(body, off).unwrap_or(GameRow { id: -1, off, len: body.len() as u32, score: 0.0, gold: 0, people: 0, peak: 0, failed: 0, parent: -1, ops: "".into() });
+            let row = row_of(body, off).unwrap_or_else(|| GameRow::blank(off, body.len() as u32));
             pending.push_str(&row_line(&row));
             self.rows.push(row);
             added += 1;
@@ -615,6 +689,49 @@ mod tests {
         assert_eq!(again.rows.len(), 1);
         assert_eq!(again.rows[0].gold, 9);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_index_keeps_checkpoints_and_when_plans_act() {
+        let d = tmp("deep");
+        let log = d.join("games.jsonl");
+        let cache = d.join("cache").join("run.tsv");
+        // A game of today's log, and one of an older log without diag or steps.
+        let new = r#"{"id":0,"parent":null,"ops":["random"],"score":[7.4,1019,21],"summary":{"gold":1019,"people":21,"failed":3,"steps":12,"peak":58,"checks":{"2400":[126,35,58],"4800":[0,58,58],"24000":[1019,21,58]}},"diag":{"ticks":{"1":[0,16,64,66],"0":[4,6,8,10,12],"2":[89,91,108]}}}"#;
+        let old = r#"{"id":1,"parent":0,"ops":["tweak"],"score":[5.0,2900,4],"summary":{"gold":2900,"people":4,"peak":10}}"#;
+        std::fs::write(&log, format!("{new}\n{old}\n")).unwrap();
+        let mut ix = Index::open(log.clone(), cache.clone());
+        ix.update(|_| {}).unwrap();
+        let (a, b) = (&ix.rows[0], &ix.rows[1]);
+        // 12 ticks sorted: 0 4 6 8 10 12 16 64 66 89 91 108; half = 6th, 90% = 11th (ceil 10.8).
+        assert_eq!(a.act, [12, 91]);
+        assert_eq!((a.failed, a.steps), (3, 12));
+        assert_eq!(a.checks[0], [126, 35]);
+        assert_eq!(a.checks[1], [0, 58]);
+        assert_eq!(a.checks[2], [-1, -1]);
+        assert_eq!(a.checks[9], [1019, 21]);
+        assert_eq!((b.act, b.steps, b.failed, b.checks[9]), ([-1, -1], -1, -1, [-1, -1]));
+        // The cache gives the same rows back.
+        let again = Index::open(log.clone(), cache.clone());
+        assert_eq!(again.rows, ix.rows);
+        // A cache of the older format is read again from the log, not misread.
+        let text = std::fs::read_to_string(&cache).unwrap().replacen("shc-console-index 2", "shc-console-index 1", 1);
+        std::fs::write(&cache, text).unwrap();
+        let mut old_cache = Index::open(log.clone(), cache.clone());
+        assert!(old_cache.rows.is_empty());
+        assert!(old_cache.update(|_| {}).unwrap());
+        assert_eq!(old_cache.rows, ix.rows);
+        assert!(std::fs::read_to_string(&cache).unwrap().starts_with("shc-console-index 2 "));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn tick_shares() {
+        assert_eq!(tick_share(&[], 50), -1);
+        assert_eq!(tick_share(&[7], 50), 7);
+        assert_eq!(tick_share(&[1, 2, 3, 4], 50), 2);
+        assert_eq!(tick_share(&[1, 2, 3, 4], 90), 4);
+        assert_eq!(tick_share(&(1..=10).collect::<Vec<_>>(), 90), 9);
     }
 
     #[test]

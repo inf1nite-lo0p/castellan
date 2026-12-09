@@ -15,6 +15,12 @@ pub const HUMAN_PEOPLE: f64 = 304.0;
 pub const WINDOW: usize = 300;
 /// Games the "what works" chart looks back over.
 pub const RECENT: usize = 3000;
+/// Games the "progress per 1,000 games" chart looks back over.
+pub const SLOPE: usize = 1000;
+/// Games in the people-against-gold scatter.
+pub const SCATTER: usize = 2000;
+/// The least time between two rebuilds of a run's log charts (a live run adds a game a second).
+pub const DEEP_EVERY: Duration = Duration::from_secs(8);
 
 type Series = Vec<[f64; 2]>;
 
@@ -54,6 +60,73 @@ pub struct Charts {
     pub restarts: Vec<f64>,
     /// What made the bests: (change, new bests it was part of, score gained in them).
     pub best_ops: Vec<(String, usize, f64)>,
+    /// The score chart on a log axis of games: x = log10(game) (game 0 at 0).
+    pub log_dots: Series,
+    pub log_best: Series,
+    pub log_avg: Series,
+    pub log_marks: Series,
+    /// Score the best gained in each doubling of games: (games at its end, gain), oldest first.
+    pub doublings: Vec<(f64, f64)>,
+    /// The largest town (peak people) so far, a step line; and each new record.
+    pub frontier: Series,
+    pub frontier_marks: Series,
+    /// Score the best gained over the last 1,000 games.
+    pub per_1000: Series,
+    /// The best score so far against the kinds of town found then (progress file only).
+    pub best_by_cells: Series,
+    /// Share of the last 300 games that kept a new kind of town that also set a record (people or
+    /// score), and a new kind that did not (progress file only).
+    pub new_front: Series,
+    pub new_behind: Series,
+    /// People (x) and gold (y) at the end of the last 2,000 games.
+    pub end_dots: Series,
+    /// The kept share's slow average (last 3,000 games), %, beside `success` (progress file only).
+    pub success_slow: Series,
+    /// Bursts: stretches of games (first, last) where the kept share ran well above its slow
+    /// average (see `bursts_of`).
+    pub bursts: Vec<(f64, f64)>,
+    /// New bests inside the bursts, and the share of games the bursts cover (%).
+    pub burst_bests: (usize, f64),
+}
+
+/// Games in the kept share's slow average.
+pub const SLOW: usize = 3000;
+
+/// Bursts of finding: game i is in one when the share of the last 300 games the archive kept is
+/// at least 1.5 times its average over the last 3,000 and at least 1 point above it (from game 600
+/// on). Stretches less than 150 games apart are joined; stretches shorter than 100 games dropped.
+/// `kept[i]`: game i was kept. Returns (first, last) indexes.
+pub fn bursts_of(kept: &[bool]) -> Vec<(usize, usize)> {
+    let (mut fast, mut slow) = (0usize, 0usize);
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for i in 0..kept.len() {
+        fast += kept[i] as usize;
+        slow += kept[i] as usize;
+        if i >= WINDOW {
+            fast -= kept[i - WINDOW] as usize;
+        }
+        if i >= SLOW {
+            slow -= kept[i - SLOW] as usize;
+        }
+        if i < 2 * WINDOW {
+            continue;
+        }
+        let f = 100.0 * fast as f64 / WINDOW as f64;
+        let s = 100.0 * slow as f64 / (i + 1).min(SLOW) as f64;
+        if f >= 1.5 * s && f - s >= 1.0 {
+            match runs.last_mut() {
+                Some(r) if i - r.1 < 150 => r.1 = i,
+                _ => runs.push((i, i)),
+            }
+        }
+    }
+    runs.retain(|r| r.1 - r.0 + 1 >= 100);
+    runs
+}
+
+/// x of a game on a log axis.
+pub fn log_x(id: f64) -> f64 {
+    id.max(1.0).log10()
 }
 
 /// One game, as the progress file (or the log's index) has it.
@@ -85,10 +158,225 @@ impl Charts {
     }
 }
 
+/// What only a run's log has (runs.rs keeps it in its index), and its re-checks.
+#[derive(Default)]
+pub struct Deep {
+    /// The ticks by which half and 90% of a game's lane steps had run, average of the last 300.
+    pub act_half: Series,
+    pub act_90: Series,
+    /// Share of a plan's steps the game refused (failed / steps), average of the last 300, %.
+    pub refused: Series,
+    /// Inside a game (x = tick): the best game's people and gold at each checkpoint, and the
+    /// average of the last 300 games.
+    pub best_game: Option<i64>,
+    pub in_best_people: Series,
+    pub in_best_gold: Series,
+    pub in_avg_people: Series,
+    pub in_avg_gold: Series,
+    /// Re-checks (rechecks.jsonl, x = the game they came after): the share so far that came out
+    /// different, %; each one that did; and (all, different).
+    pub recheck: Series,
+    pub recheck_diff: Series,
+    pub rechecks: (usize, usize),
+    /// The index, for the read-outs.
+    pub games: Arc<Vec<runs::GameRow>>,
+}
+
+impl Deep {
+    pub fn game(&self, id: i64) -> Option<&runs::GameRow> {
+        // In id order but for the lines that did not read (id -1): then a search through all.
+        match self.games.binary_search_by_key(&id, |g| g.id) {
+            Ok(k) => Some(&self.games[k]),
+            Err(_) => self.games.iter().find(|g| g.id == id),
+        }
+    }
+}
+
+/// A run's log charts, from its index. Games that lack a figure (older logs) add no point there.
+pub fn deep_of(games: Arc<Vec<runs::GameRow>>, rechecks: &[(f64, bool)]) -> Deep {
+    let mut d = Deep::default();
+    let rows: Vec<&runs::GameRow> = games.iter().filter(|g| g.id >= 0).collect();
+    let n = rows.len();
+    let thin = n.div_ceil(1200).max(1);
+    // A moving average over the last 300 games that have the figure.
+    struct Avg {
+        vals: std::collections::VecDeque<f64>,
+        sum: f64,
+    }
+    impl Avg {
+        fn add(&mut self, v: f64) -> f64 {
+            self.vals.push_back(v);
+            self.sum += v;
+            if self.vals.len() > WINDOW {
+                self.sum -= self.vals.pop_front().unwrap_or(0.0);
+            }
+            self.sum / self.vals.len() as f64
+        }
+    }
+    let mut avgs: Vec<Avg> = (0..3).map(|_| Avg { vals: Default::default(), sum: 0.0 }).collect();
+    for (i, g) in rows.iter().enumerate() {
+        let show = i % thin == 0 || i + 1 == n;
+        let x = g.id as f64;
+        if g.act[0] >= 0 && g.act[1] >= 0 {
+            let (h, t) = (avgs[0].add(g.act[0] as f64), avgs[1].add(g.act[1] as f64));
+            if show {
+                d.act_half.push([x, h]);
+                d.act_90.push([x, t]);
+            }
+        }
+        if g.steps > 0 && g.failed >= 0 {
+            let v = avgs[2].add(100.0 * g.failed as f64 / g.steps as f64);
+            if show {
+                d.refused.push([x, v]);
+            }
+        }
+    }
+    // The best game (the first of the highest score) with its checkpoints.
+    let has = |g: &&&runs::GameRow| g.checks.iter().any(|c| c[1] >= 0);
+    if let Some(b) = rows.iter().filter(has).fold(None::<&&runs::GameRow>, |a, g| if a.is_none_or(|a| g.score > a.score) { Some(g) } else { a }) {
+        d.best_game = Some(b.id);
+        for (k, c) in b.checks.iter().enumerate() {
+            let t = ((k + 1) as i64 * runs::CHECK_TICKS) as f64;
+            if c[1] >= 0 {
+                d.in_best_people.push([t, c[1] as f64]);
+                d.in_best_gold.push([t, c[0] as f64]);
+            }
+        }
+    }
+    let last: Vec<&&runs::GameRow> = rows.iter().rev().filter(has).take(WINDOW).collect();
+    for k in 0..runs::CHECKS {
+        let t = ((k + 1) as i64 * runs::CHECK_TICKS) as f64;
+        let at: Vec<[i32; 2]> = last.iter().map(|g| g.checks[k]).filter(|c| c[1] >= 0).collect();
+        if !at.is_empty() {
+            let m = at.len() as f64;
+            d.in_avg_people.push([t, at.iter().map(|c| c[1] as f64).sum::<f64>() / m]);
+            d.in_avg_gold.push([t, at.iter().map(|c| c[0] as f64).sum::<f64>() / m]);
+        }
+    }
+    let mut diff = 0usize;
+    for (k, &(after, differs)) in rechecks.iter().enumerate() {
+        diff += differs as usize;
+        let share = 100.0 * diff as f64 / (k + 1) as f64;
+        d.recheck.push([after, share]);
+        if differs {
+            d.recheck_diff.push([after, share]);
+        }
+    }
+    d.rechecks = (rechecks.len(), diff);
+    d.games = games;
+    d
+}
+
+/// rechecks.jsonl: (the game it came after, whether it came out different from what was logged),
+/// in the order of the games.
+pub fn read_rechecks(text: &str) -> Vec<(f64, bool)> {
+    let mut out: Vec<(f64, bool)> = text
+        .lines()
+        .filter_map(|l| {
+            let v: serde_json::Value = serde_json::from_str(l).ok()?;
+            let (was, now) = (v["was"].as_array()?, v["score"].as_array()?);
+            // Gold and people (the score follows from them).
+            let tail = |a: &Vec<serde_json::Value>| a.iter().rev().take(2).map(|x| x.as_f64()).collect::<Option<Vec<f64>>>();
+            Some((v["after"].as_f64()?, tail(was)? != tail(now)?))
+        })
+        .collect();
+    out.sort_by(|a, b| a.0.total_cmp(&b.0));
+    out
+}
+
+/// The human's game: the ticks by which half and 90% of its commands had run.
+pub fn human_act(replay: &serde_json::Value) -> Option<[f64; 2]> {
+    let mut t: Vec<i64> = replay["results"].as_array()?.iter().filter_map(|r| r["tick"].as_i64()).collect();
+    t.sort_unstable();
+    if t.is_empty() {
+        return None;
+    }
+    Some([runs::tick_share(&t, 50) as f64, runs::tick_share(&t, 90) as f64])
+}
+
+/// What tools/insights.py found in a run's detail (insights.json beside its log). Every part is
+/// optional: a run without frames has only `first_change`.
+#[derive(Default, Debug)]
+pub struct Insights {
+    pub games: usize,
+    pub top_cut: f64,
+    pub top_n: usize,
+    pub rest_n: usize,
+    /// (labels, top 5%, the rest): average gold per game by where it came from (+) and went (-).
+    pub gold: Option<(Vec<String>, Vec<f64>, Vec<f64>)>,
+    /// (series, top, rest), each a value per checkpoint (NaN: not known): x = INSIGHT_TICKS.
+    pub caps: Option<(Vec<String>, Vec<Vec<f64>>, Vec<Vec<f64>>)>,
+    pub popularity: Option<(Vec<String>, Vec<Vec<f64>>, Vec<Vec<f64>>)>,
+    /// (building kinds, per game in the top 5%, per game in the rest).
+    pub buildings: Option<(Vec<String>, Vec<f64>, Vec<f64>)>,
+    /// (reason, share of steps refused for it over games, %).
+    pub refusals: Vec<(String, Series)>,
+    /// (band of ticks, children, % kept, % a new kind, new bests).
+    pub first_change: Vec<(String, usize, f64, f64, usize)>,
+}
+
+/// The checkpoints of the insights' series.
+pub fn insight_ticks() -> Vec<f64> {
+    (1..=runs::CHECKS).map(|k| (k as i64 * runs::CHECK_TICKS) as f64).collect()
+}
+
+/// insights.json, as tools/insights.py writes it. Whatever does not read is left out.
+pub fn read_insights(v: &serde_json::Value) -> Insights {
+    use serde_json::Value;
+    let nums = |v: &Value| -> Vec<f64> { v.as_array().map(|a| a.iter().map(|x| x.as_f64().unwrap_or(f64::NAN)).collect()).unwrap_or_default() };
+    let strs = |v: &Value| -> Vec<String> { v.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default() };
+    let table = |v: &Value, names: &str| -> Option<(Vec<String>, Vec<Vec<f64>>, Vec<Vec<f64>>)> {
+        let s = strs(&v[names]);
+        let t: Vec<Vec<f64>> = v["top"].as_array()?.iter().map(nums).collect();
+        let r: Vec<Vec<f64>> = v["rest"].as_array()?.iter().map(nums).collect();
+        (!s.is_empty() && t.len() == s.len() && r.len() == s.len()).then_some((s, t, r))
+    };
+    let pair = |v: &Value, names: &str| -> Option<(Vec<String>, Vec<f64>, Vec<f64>)> {
+        let (s, t, r) = (strs(&v[names]), nums(&v["top"]), nums(&v["rest"]));
+        (!s.is_empty() && t.len() == s.len() && r.len() == s.len()).then_some((s, t, r))
+    };
+    let mut refusals = Vec::new();
+    let r = &v["refusals"];
+    let xs = nums(&r["games"]);
+    for (name, ys) in strs(&r["reasons"]).into_iter().zip(r["shares"].as_array().map(|a| a.iter().map(nums).collect::<Vec<_>>()).unwrap_or_default()) {
+        if ys.len() == xs.len() {
+            refusals.push((name, xs.iter().zip(ys).map(|(x, y)| [*x, y]).collect()));
+        }
+    }
+    let first_change = v["first_change"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|b| {
+                    Some((b["band"].as_str()?.to_string(), b["children"].as_u64()? as usize, b["kept"].as_f64().unwrap_or(f64::NAN), b["new_kind"].as_f64().unwrap_or(f64::NAN), b["new_bests"].as_u64().unwrap_or(0) as usize))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Insights {
+        games: v["games"].as_u64().unwrap_or(0) as usize,
+        top_cut: v["top_cut"].as_f64().unwrap_or(f64::NAN),
+        top_n: v["top_n"].as_u64().unwrap_or(0) as usize,
+        rest_n: v["rest_n"].as_u64().unwrap_or(0) as usize,
+        gold: pair(&v["gold"], "labels"),
+        caps: table(&v["caps"], "series"),
+        popularity: table(&v["popularity"], "series"),
+        buildings: pair(&v["buildings"], "kinds"),
+        refusals,
+        first_change,
+    }
+}
+
 /// Every run there is a chart of, the one written to last first.
 #[derive(Default)]
 pub struct Board {
     pub runs: Vec<Arc<Charts>>,
+    /// Each run's log charts (by name), for the runs the index has read.
+    pub deep: HashMap<String, Arc<Deep>>,
+    /// The human's game: the ticks by which half and 90% of its commands had run.
+    pub human_act: Option<[f64; 2]>,
+    /// Each run's insights.json (by name), when there is one.
+    pub insights: HashMap<String, Arc<Insights>>,
 }
 
 pub type Handle = Arc<Mutex<Arc<Board>>>;
@@ -146,7 +434,30 @@ fn charts_of(name: String, rows: &[Row], full: bool) -> Charts {
     let thin_dots = n.div_ceil(4000).max(1);
     let (mut best, mut sum, mut sum_g, mut sum_p, mut wins) = (-1.0f64, 0.0, 0.0, 0.0, 0usize);
     let mut last_best = 0usize;
+    let mut best_at: Vec<f64> = Vec::with_capacity(n);
+    let mut top = -1.0f64;
+    // Each game's kept new kind: 1 at the frontier (a record in people or score), 2 behind it.
+    let mut new_kind: Vec<u8> = Vec::with_capacity(n);
+    let (mut front, mut behind) = (0usize, 0usize);
     for (i, r) in rows.iter().enumerate() {
+        let peak = if r.peak >= 0.0 { r.peak } else { r.people };
+        let record = r.score > best || peak > top;
+        let nk = if full && r.got_code == 2 { if record { 1 } else { 2 } } else { 0 };
+        new_kind.push(nk);
+        front += (nk == 1) as usize;
+        behind += (nk == 2) as usize;
+        if i >= WINDOW {
+            front -= (new_kind[i - WINDOW] == 1) as usize;
+            behind -= (new_kind[i - WINDOW] == 2) as usize;
+        }
+        if peak > top {
+            if let Some(&[_, was]) = c.frontier.last() {
+                c.frontier.push([r.id, was]);
+            }
+            c.frontier.push([r.id, peak]);
+            c.frontier_marks.push([r.id, peak]);
+            top = peak;
+        }
         c.recs.push(Rec {
             id: r.id,
             time: r.time,
@@ -184,6 +495,28 @@ fn charts_of(name: String, rows: &[Row], full: bool) -> Charts {
                 }
                 line.push([r.id, v]);
             }
+            if let Some(&[_, was]) = c.log_best.last() {
+                c.log_best.push([log_x(r.id), was]);
+            }
+            c.log_best.push([log_x(r.id), r.score]);
+            c.log_marks.push([log_x(r.id), r.score]);
+        }
+        best_at.push(best);
+        if full && r.cells > 0.0 {
+            match c.best_by_cells.last().copied() {
+                None => c.best_by_cells.push([r.cells, best]),
+                Some([x, y]) if x == r.cells => {
+                    if y != best {
+                        c.best_by_cells.push([r.cells, best]);
+                    }
+                }
+                Some([_, y]) => {
+                    c.best_by_cells.push([r.cells, y]); // a step, not a slope
+                    if y != best {
+                        c.best_by_cells.push([r.cells, best]);
+                    }
+                }
+            }
         }
         sum += r.score;
         sum_g += r.gold;
@@ -197,6 +530,13 @@ fn charts_of(name: String, rows: &[Row], full: bool) -> Charts {
             wins -= o.got as usize;
         }
         let w = (i + 1).min(WINDOW) as f64;
+        // On the log axis the first games are spread wide: all of the first 1,000 there.
+        if i % thin_dots == 0 || i < 1000 {
+            c.log_dots.push([log_x(r.id), r.score]);
+        }
+        if i + SCATTER >= n {
+            c.end_dots.push([r.people, r.gold]);
+        }
         if i % thin_dots == 0 {
             c.dots.push([r.id, r.score]);
             c.gold_dots.push([r.id, r.gold]);
@@ -204,6 +544,14 @@ fn charts_of(name: String, rows: &[Row], full: bool) -> Charts {
         }
         if i + 1 >= WINDOW.min(n) && (i % thin == 0 || i + 1 == n) {
             c.avg_score.push([r.id, sum / w]);
+            c.log_avg.push([log_x(r.id), sum / w]);
+            if full {
+                c.new_front.push([r.id, 100.0 * front as f64 / w]);
+                c.new_behind.push([r.id, 100.0 * behind as f64 / w]);
+            }
+            if i >= SLOPE {
+                c.per_1000.push([r.id, best - best_at[i - SLOPE]]);
+            }
             c.avg_gold.push([r.id, 100.0 * sum_g / w / HUMAN_GOLD]);
             c.avg_people.push([r.id, 100.0 * sum_p / w / HUMAN_PEOPLE]);
             c.success.push([r.id, 100.0 * wins as f64 / w]);
@@ -219,9 +567,37 @@ fn charts_of(name: String, rows: &[Row], full: bool) -> Charts {
         }
     }
     let end = rows[n - 1].id;
-    for line in [&mut c.best_line, &mut c.best_gold, &mut c.best_people] {
+    for line in [&mut c.best_line, &mut c.best_gold, &mut c.best_people, &mut c.frontier] {
         if let Some(&[_, v]) = line.last() {
             line.push([end, v]);
+        }
+    }
+    if let Some(&[_, v]) = c.log_best.last() {
+        c.log_best.push([log_x(end), v]);
+    }
+    // The doublings, back from the newest game: best at n games against best at n/2.
+    let mut m = n;
+    while m >= 200 {
+        c.doublings.push((rows[m - 1].id, best_at[m - 1] - best_at[m / 2 - 1]));
+        m /= 2;
+    }
+    c.doublings.reverse();
+    if full {
+        let kept: Vec<bool> = rows.iter().map(|r| r.got).collect();
+        let b = bursts_of(&kept);
+        let covered: usize = b.iter().map(|r| r.1 - r.0 + 1).sum();
+        let inside = c.bests.iter().filter(|x| b.iter().any(|r| x.0 >= rows[r.0].id && x.0 <= rows[r.1].id)).count();
+        c.burst_bests = (inside, 100.0 * covered as f64 / n as f64);
+        c.bursts = b.into_iter().map(|r| (rows[r.0].id, rows[r.1].id)).collect();
+        let mut slow = 0usize;
+        for (i, r) in rows.iter().enumerate() {
+            slow += r.got as usize;
+            if i >= SLOW {
+                slow -= rows[i - SLOW].got as usize;
+            }
+            if i + 1 >= WINDOW.min(n) && (i % thin == 0 || i + 1 == n) {
+                c.success_slow.push([r.id, 100.0 * slow as f64 / (i + 1).min(SLOW) as f64]);
+            }
         }
     }
     c.since_best = n - 1 - last_best;
@@ -254,12 +630,30 @@ fn from_index(games: &[runs::GameRow]) -> Vec<Row> {
         .collect()
 }
 
+/// One run's charts as the Training tab makes them: from its progress file when there is one,
+/// else from its log's index.
+pub fn charts_for(name: &str, csv: Option<&str>, games: &[runs::GameRow]) -> Charts {
+    match csv {
+        Some(text) => charts_of(name.to_string(), &read(text), true),
+        None => charts_of(name.to_string(), &from_index(games), false),
+    }
+}
+
 /// Keep the charts up to date until the program ends: every progress file, and the runs of the
 /// catalog that have none.
 pub fn poll(handle: Handle, catalog: runs::Handle, wake: impl Fn() + Send + 'static) {
     std::thread::spawn(move || {
         let mut seen: HashMap<String, (u64, Option<SystemTime>, bool)> = HashMap::new();
         let mut charts: HashMap<String, Arc<Charts>> = HashMap::new();
+        // The log charts: (rows, rechecks file (len, time)) they were made of, and when.
+        let mut deep_seen: HashMap<String, ((usize, u64, Option<SystemTime>), std::time::Instant)> = HashMap::new();
+        let mut deep: HashMap<String, Arc<Deep>> = HashMap::new();
+        let mut insights: HashMap<String, (Option<SystemTime>, Arc<Insights>)> = HashMap::new();
+        let human = runs::runs_dir()
+            .and_then(|r| r.parent().map(|p| p.join("bot").join("human-play-2-13017g.json")))
+            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+            .and_then(|v| human_act(&v));
         loop {
             let mut changed = false;
             let mut csv: Vec<String> = Vec::new();
@@ -296,10 +690,37 @@ pub fn poll(handle: Handle, catalog: runs::Handle, wake: impl Fn() + Send + 'sta
                     changed = true;
                 }
             }
+            // insights.json (tools/insights.py), read again when it changes.
+            for r in &cat.runs {
+                let p = r.dir.join("insights.json");
+                let m = std::fs::metadata(&p).and_then(|m| m.modified()).ok();
+                if m.is_some() && insights.get(&r.name).map(|x| x.0) != Some(m) {
+                    if let Some(v) = std::fs::read(&p).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()) {
+                        insights.insert(r.name.clone(), (m, Arc::new(read_insights(&v))));
+                        changed = true;
+                    }
+                }
+            }
+            // The log charts: at most every few seconds a run (a live run adds a game a second),
+            // and at once when a run is first seen or its index is done reading.
+            for r in &cat.runs {
+                let rf = std::fs::metadata(r.dir.join("rechecks.jsonl")).ok();
+                let key = (r.games.len(), rf.as_ref().map(|m| m.len()).unwrap_or(0), rf.and_then(|m| m.modified().ok()));
+                let due = match deep_seen.get(&r.name) {
+                    None => true,
+                    Some((k, at)) => *k != key && (at.elapsed() >= DEEP_EVERY || (!r.reading && r.games.len() != k.0 && !r.live())),
+                };
+                if due && !r.games.is_empty() {
+                    let rechecks = std::fs::read_to_string(r.dir.join("rechecks.jsonl")).map(|t| read_rechecks(&t)).unwrap_or_default();
+                    deep.insert(r.name.clone(), Arc::new(deep_of(r.games.clone(), &rechecks)));
+                    deep_seen.insert(r.name.clone(), (key, std::time::Instant::now()));
+                    changed = true;
+                }
+            }
             if changed {
                 let mut all: Vec<Arc<Charts>> = charts.values().filter(|c| c.games > 0).cloned().collect();
                 all.sort_by(|a, b| b.modified.cmp(&a.modified).then(a.name.cmp(&b.name)));
-                *handle.lock().unwrap() = Arc::new(Board { runs: all });
+                *handle.lock().unwrap() = Arc::new(Board { runs: all, deep: deep.clone(), human_act: human, insights: insights.iter().map(|(k, v)| (k.clone(), v.1.clone())).collect() });
                 wake();
             }
             std::thread::sleep(Duration::from_millis(3000));
@@ -328,5 +749,123 @@ mod tests {
         assert!(c.best_ops.iter().any(|b| b.0 == "resite" && b.1 == 1));
         // Without the needed columns: nothing, rather than wrong numbers.
         assert!(read("a,b\n1,2\n").is_empty());
+    }
+
+    fn game(id: i64, score: f32, act: [i32; 2], failed: i32, steps: i32, people: [i32; 10]) -> runs::GameRow {
+        let mut checks = [[-1; 2]; runs::CHECKS];
+        for (k, p) in people.iter().enumerate() {
+            if *p >= 0 {
+                checks[k] = [100 * p, *p];
+            }
+        }
+        runs::GameRow { id, off: 0, len: 0, score, gold: 0, people: 0, peak: 0, failed, parent: -1, ops: "".into(), steps, act, checks }
+    }
+
+    #[test]
+    fn the_log_charts() {
+        let none = [-1; 10];
+        let games = Arc::new(vec![
+            game(0, 5.0, [-1, -1], -1, -1, none), // an old line: no figures
+            game(1, 9.0, [100, 400], 1, 4, [10, 20, 30, 30, 30, 30, 30, 30, 30, 30]),
+            game(2, 7.0, [300, 800], 3, 4, [2, 4, 6, 6, 6, 6, 6, 6, 6, 8]),
+            runs::GameRow { id: -1, ..game(-1, 0.0, [-1, -1], 0, 0, none) }, // a line that did not read
+        ]);
+        let d = deep_of(games, &[(1.0, false), (2.0, true)]);
+        assert_eq!(d.act_half, vec![[1.0, 100.0], [2.0, 200.0]]);
+        assert_eq!(d.act_90, vec![[1.0, 400.0], [2.0, 600.0]]);
+        assert_eq!(d.refused, vec![[1.0, 25.0], [2.0, 50.0]]);
+        assert_eq!(d.best_game, Some(1));
+        assert_eq!(d.in_best_people.len(), 10);
+        assert_eq!(d.in_best_people[0], [2400.0, 10.0]);
+        assert_eq!(d.in_best_gold[9], [24000.0, 3000.0]);
+        assert_eq!(d.in_avg_people[0], [2400.0, 6.0]);
+        assert_eq!(d.in_avg_people[9], [24000.0, 19.0]);
+        assert_eq!(d.recheck, vec![[1.0, 0.0], [2.0, 50.0]]);
+        assert_eq!(d.recheck_diff, vec![[2.0, 50.0]]);
+        assert_eq!(d.rechecks, (2, 1));
+        assert_eq!(d.game(2).map(|g| g.act), Some([300, 800]));
+        assert!(d.game(5).is_none());
+    }
+
+    #[test]
+    fn rechecks_compare_gold_and_people() {
+        let text = "{\"after\": 9, \"was\": [7.7, 1285, 18], \"score\": [7.7, 1285, 18]}\n{\"after\": 3, \"was\": [5.5, 3005, 4], \"score\": [5.4, 2990, 4]}\nnot json\n{\"after\": 5}\n";
+        assert_eq!(read_rechecks(text), vec![(3.0, true), (9.0, false)]);
+    }
+
+    #[test]
+    fn frontier_kinds_and_doublings() {
+        // id,score,gold,people,peak,got,cells
+        let mut text = String::from("id,score,gold,people,peak,got,cells\n");
+        let rows = [
+            (10.0, 100, 20, 20, 2, 1), // new kind, a record
+            (12.0, 100, 20, 25, 2, 2), // new kind, a record (score and peak)
+            (11.0, 100, 20, 22, 2, 3), // new kind, behind
+            (11.0, 100, 20, 30, 0, 3), // not kept, a peak record
+            (13.0, 100, 20, 30, 1, 3), // better of its kind: not a new kind
+        ];
+        for (i, (s, g, p, k, got, c)) in rows.iter().enumerate() {
+            text.push_str(&format!("{i},{s},{g},{p},{k},{got},{c}\n"));
+        }
+        let c = charts_of("r".into(), &read(&text), true);
+        assert_eq!(c.frontier_marks, vec![[0.0, 20.0], [1.0, 25.0], [3.0, 30.0]]);
+        assert_eq!(c.frontier.last(), Some(&[4.0, 30.0]));
+        let last = |s: &Series| s.last().map(|p| p[1]).unwrap();
+        assert!((last(&c.new_front) - 40.0).abs() < 1e-9, "{:?}", c.new_front);
+        assert!((last(&c.new_behind) - 20.0).abs() < 1e-9);
+        assert_eq!(c.best_by_cells, vec![[1.0, 10.0], [2.0, 10.0], [2.0, 12.0], [3.0, 12.0], [3.0, 13.0]]);
+        assert_eq!(c.log_marks.len(), 3);
+        assert!(c.doublings.is_empty()); // under 200 games
+        // 800 games, the best rising by 1 every 100: each doubling to 800 adds what it should.
+        let mut text = String::from("id,score,gold,people\n");
+        for i in 0..800 {
+            text.push_str(&format!("{i},{},1,1\n", (i / 100) as f64));
+        }
+        let c = charts_of("r".into(), &read(&text), false);
+        assert_eq!(c.doublings, vec![(199.0, 1.0), (399.0, 2.0), (799.0, 4.0)]);
+        assert!(c.per_1000.is_empty()); // under 1,000 games
+        assert!(c.new_front.is_empty() && c.best_by_cells.is_empty()); // no progress file
+        assert_eq!(c.end_dots.len(), 800);
+    }
+
+    #[test]
+    fn bursts_are_stretches_well_above_the_slow_average() {
+        // 1 game in 50 kept, then 300 games keeping 1 in 5, then 1 in 50 again.
+        let kept: Vec<bool> = (0..4000).map(|i| if (2000..2300).contains(&i) { i % 5 == 0 } else { i % 50 == 0 }).collect();
+        let b = bursts_of(&kept);
+        assert_eq!(b.len(), 1, "{b:?}");
+        let (a, z) = b[0];
+        assert!((2000..2100).contains(&a) && (2250..2600).contains(&z), "{b:?}");
+        // Steady finding has no bursts; nor do the first 600 games.
+        assert!(bursts_of(&(0..5000).map(|i| i % 10 == 0).collect::<Vec<_>>()).is_empty());
+        assert!(bursts_of(&(0..600).map(|_| true).collect::<Vec<_>>()).is_empty());
+        assert!(bursts_of(&[]).is_empty());
+    }
+
+    #[test]
+    fn insights_read_what_is_there() {
+        let v: serde_json::Value = serde_json::from_str(
+            r#"{"games": 10, "top_cut": 25.5, "top_n": 1, "rest_n": 9,
+                "gold": {"labels": ["start", "taxes"], "top": [3000, 1400], "rest": [3000, 900]},
+                "caps": {"ticks": [2400], "series": ["people", "housing"], "top": [[40, null], [60, 61]], "rest": [[30, 31], [60, 62]]},
+                "popularity": {"series": ["food"], "top": [[1, 2]]},
+                "refusals": {"reasons": ["placement", "cannot_afford"], "games": [5, 9], "shares": [[10.0, 12.5], [1.0]]},
+                "first_change": [{"band": "tick 0", "children": 7, "kept": 28.5, "new_kind": 7.8, "new_bests": 2}, {"band": "never", "children": 0, "kept": null, "new_kind": null, "new_bests": 0}, {"oops": 1}]}"#,
+        )
+        .unwrap();
+        let i = read_insights(&v);
+        assert_eq!((i.games, i.top_n, i.rest_n), (10, 1, 9));
+        assert_eq!(i.gold.as_ref().unwrap().2, vec![3000.0, 900.0]);
+        let caps = i.caps.as_ref().unwrap();
+        assert!(caps.1[0][1].is_nan());
+        assert!(i.popularity.is_none()); // no "rest": left out
+        assert!(i.buildings.is_none());
+        assert_eq!(i.refusals.len(), 1); // the reason whose shares do not match the games is left out
+        assert_eq!(i.refusals[0].1, vec![[5.0, 10.0], [9.0, 12.5]]);
+        assert_eq!(i.first_change.len(), 2);
+        assert!(i.first_change[1].2.is_nan());
+        // Nothing at all: an empty record, not a failure.
+        let e = read_insights(&serde_json::json!(null));
+        assert!(e.gold.is_none() && e.refusals.is_empty() && e.first_change.is_empty());
     }
 }
