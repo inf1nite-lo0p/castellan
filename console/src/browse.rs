@@ -225,6 +225,8 @@ impl Browser {
                 let title = match (m, best) {
                     (Some(m), _) => m.why.clone(),
                     (None, true) => "the run's best".to_string(),
+                    _ if g.ops.starts_with("round ") => g.ops.to_string(),
+                    _ if &*g.ops == "policy" => "a game he played (an early record: no description kept)".to_string(),
                     _ => format!("changes: {}", if g.ops.is_empty() { "-" } else { &g.ops }),
                 };
                 list.push(Item {

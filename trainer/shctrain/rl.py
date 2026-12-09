@@ -74,6 +74,18 @@ def what_it_did(spec, g):
     return out
 
 
+def in_words(space, timed, round_no):
+    """A game in a line, for lists: the round, how many moves, and the buildings he placed most."""
+    import collections
+    builds = collections.Counter(space.types[st[1]]["name"] for _, st in timed if st[0] == "build" and st[1] in space.types)
+    other = collections.Counter(st[0] for _, st in timed if st[0] != "build")
+    parts = [f"{n} {name}" for name, n in builds.most_common(5)]
+    if len(builds) > 5:
+        parts.append(f"{len(builds) - 5} other kinds")
+    parts += [f"{n} {'market orders' if k == 'market' else k + ' changes'}" for k, n in other.most_common()]
+    return f"round {round_no} · {len(timed)} moves" + (": " + ", ".join(parts) if parts else "")
+
+
 class Run:
     def __init__(self, name, pids, settings=None, resume=False):
         self.dir = os.path.join(RUNS, name)
@@ -207,10 +219,12 @@ class Run:
                     extra = {"summary": S.Search.summary(res), "diag": D.diagnose(res, self.space)}
                 except Exception as err:
                     extra = {"summary": res.summary()}
+                did = what_it_did(self.spec, g)
                 rows.append({"id": self.games, "round": self.round, "seed": seed, "score": [score, res.gold, res.people],
+                             "what": in_words(self.space, did, self.round),
                              "peak": int(max(g["people"].max(), res.people)),
                              "decisions": int(g["n"]), "did": int((g["action"] > 0).sum()), "refused": int(((g["action"] > 0) & (g["accepted"] == 0)).sum()),
-                             "genome": {"lanes": [], "timed": what_it_did(self.spec, g)}, "ops": ["policy"], "parent": None, **extra})
+                             "genome": {"lanes": [], "timed": did}, "ops": ["policy"], "parent": None, **extra})
                 self.games += 1
             else:
                 rows.append({"round": self.round, "greedy": True, "score": [score, res.gold, res.people],

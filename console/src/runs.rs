@@ -310,7 +310,8 @@ fn row_of(line: &[u8], off: u64) -> Option<GameRow> {
         peak: sum["peak"].as_i64().unwrap_or(people) as i32,
         failed: sum["failed"].as_i64().unwrap_or(-1) as i32,
         parent: e["parent"].as_i64().unwrap_or(-1) as i32,
-        ops: e["ops"].as_array().map(|a| a.iter().filter_map(|o| o.as_str()).collect::<Vec<_>>().join(" ")).unwrap_or_default().into(),
+        // (A game of a run that learns by playing says what it did in words: "round 12 · 34 moves: ...".)
+        ops: e["what"].as_str().map(str::to_string).unwrap_or_else(|| e["ops"].as_array().map(|a| a.iter().filter_map(|o| o.as_str()).collect::<Vec<_>>().join(" ")).unwrap_or_default()).into(),
         steps: sum["steps"].as_i64().unwrap_or(-1) as i32,
         act: act_of(&e["diag"]),
         checks: checks_of(sum),
