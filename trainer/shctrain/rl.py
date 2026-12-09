@@ -143,7 +143,8 @@ class Run:
         tmp = self.net + ".tmp"
         torch.save({"policy": self.policy.state_dict(), "critic": self.critic.state_dict(), "curious": self.curious.state_dict(),
                     "opt": self.opt.state_dict(), "vopt": self.vopt.state_dict(), "copt": self.curious.opt.state_dict(),
-                    "round": self.round, "games": self.games, "best": self.best, "hash": self.spec["hash"]}, tmp)
+                    "round": self.round, "games": self.games, "best": self.best, "hash": self.spec["hash"],
+                    "settings": self.st, "rng": torch.get_rng_state()}, tmp)
         os.replace(tmp, self.net)
 
     # The safety net: his best stretch (the average of KEEP rounds in a row) is kept as
@@ -214,6 +215,9 @@ class Run:
         self.write_weights()
         jobs = [("greedy", self.round, os.path.join(self.dir, "rec", f"r{self.round:05d}-greedy.rec"))][:greedy]
         jobs += [("play", self.st["seed"] * 1_000_000 + self.games + i, os.path.join(self.dir, "rec", f"g{self.games + i:07d}.rec")) for i in range(n)]
+        return self.play_jobs(jobs)
+
+    def play_jobs(self, jobs):
         todo, out = list(jobs), []
 
         def work(w):
@@ -244,6 +248,55 @@ class Run:
             for got in ex.map(work, self.windows):
                 out += got
         return sorted(out, key=lambda j: j[2])
+
+    # --- the exam: the same EXAM games (the same dice) for every version of him, never learned from ---
+    EXAM, EXAM_EVERY, EXAM_SEED = 64, 4, 77_000_000
+
+    def exam(self):
+        self.write_weights()
+        d = os.path.join(self.dir, "exam")
+        os.makedirs(d, exist_ok=True)
+        got = self.play_jobs([("exam", self.EXAM_SEED + i, os.path.join(d, f"r{self.round:05d}-{i:03d}.rec")) for i in range(self.EXAM)])
+        sc = sorted((S.value(r.gold, r.people), r.gold, r.people) for _, _, _, r in got if r is not None)
+        if not sc:
+            return None
+        a = np.array(sc)
+        line = {"round": self.round, "games": self.games, "time": time.time(), "n": len(sc), "mean": round(float(a[:, 0].mean()), 2),
+                "median": float(a[len(a) // 2, 0]), "low": float(a[len(a) // 10, 0]), "worst": float(a[0, 0]), "top": float(a[-1, 0]),
+                "gold": round(float(a[:, 1].mean())), "people": round(float(a[:, 2].mean()), 1)}
+        with open(os.path.join(self.dir, "exams.jsonl"), "a") as f:
+            f.write(json.dumps(line) + "\n")
+        print(f"exam before round {self.round}: {line['n']} set games, mean {line['mean']}, median {line['median']}, the low tenth {line['low']}, worst {line['worst']}, top {line['top']}", flush=True)
+        return line
+
+    # --- drift: his chance of each kind of move in the same set of situations, after every round ---
+    def kinds(self):
+        """For each action the kind it counts under: a build by its building, the rest by their word."""
+        names = {str(t): v["name"] for t, v in self.space.types.items()}
+        out = []
+        for a in self.spec["actions"]:
+            p = a.split()
+            out.append(names.get(p[1], p[1]) if p[0] == "build" else (" ".join(p[:2]) if p[0] == "market" else p[0]))
+        return out
+
+    def gold_kinds(self):
+        return {v["name"] for v in self.space.types.values() if (v.get("cost") or [0])[-1] >= 100}
+
+    def drift(self):
+        f = os.path.join(self.dir, "probe.npz")
+        if not os.path.exists(f):                       # the situations: every decision of 40 games just played
+            recs = sorted(x for x in os.listdir(os.path.join(self.dir, "rec")) if x.startswith("g"))[-40:]
+            gs = [game(os.path.join(self.dir, "rec", x))[1] for x in recs]
+            np.savez_compressed(f, obs=np.concatenate([g["obs"] for g in gs]), mask=np.concatenate([g["mask"] for g in gs]), round=self.round)
+        z = np.load(f)
+        with torch.no_grad():
+            pr = self.policy.dist(torch.as_tensor(z["obs"], dtype=torch.float32, device=self.device), torch.as_tensor(z["mask"], dtype=torch.float32, device=self.device)).probs.mean(0).cpu().numpy()
+        out = {}
+        for k, v in zip(self.kinds(), pr):
+            out[k] = out.get(k, 0.0) + float(v)
+        with open(os.path.join(self.dir, "drift.jsonl"), "a") as fh:
+            fh.write(json.dumps({"round": self.round, "chance": {k: round(v, 6) for k, v in out.items()}}) + "\n")
+        return out
 
     def replay(self, row, res, name):
         """A game as a replay file the console can play in a game window (replays/NAME.json):
@@ -311,7 +364,15 @@ class Run:
                 "refused": round(float(np.mean([r["refused"] for r in rows if "id" in r])), 2),
                 # how much of what he learned from was the curiosity bonus (0: none of it)
                 "bonus_share": round(float((b["ret"] - plain["ret"]).abs().mean() / (b["ret"].abs().mean() + 1e-8)), 3),
+                # gold a game spent on buildings that cost gold; the spread of what he learned from
+                "gold_builds": round(float(np.mean([sum((self.space.types[st[1]].get("cost") or [0])[-1] for _, st in r["genome"]["timed"] if st[0] == "build") for r in rows if "id" in r])), 1),
+                "adv_mean": round(float(b["adv"].mean()), 4), "adv_std": round(float(b["adv"].std()), 4),
                 **{k: round(v, 4) for k, v in info.items()}}
+        try:
+            now = self.drift()
+            line["chance_gold_builds"] = round(sum(v for k, v in now.items() if k in self.gold_kinds()), 5)
+        except Exception as err:
+            print(f"  drift: {err}", flush=True)
         with open(os.path.join(self.dir, "games.jsonl"), "a") as f:
             for r in rows:
                 if "id" in r:
@@ -336,6 +397,9 @@ class Run:
             self.progress.flush()
         self.round += 1
         self.save()
+        if self.round % 5 == 0:                         # every fifth round his whole state is kept
+            os.makedirs(os.path.join(self.dir, "checkpoints"), exist_ok=True)
+            shutil.copyfile(self.net, os.path.join(self.dir, "checkpoints", f"r{self.round:04d}.pt"))
         return line
 
 
@@ -343,6 +407,8 @@ def play(a):
     run = Run(a.name, a.pids, {k: getattr(a, k) for k in DEFAULTS if getattr(a, k, None) is not None})
     t0, g0 = time.time(), run.games
     while a.rounds is None or run.round < a.rounds:
+        if run.round % run.EXAM_EVERY == 0:
+            run.exam()
         played = run.play_round(run.st["games"])
         line = run.learn_round(played)
         went, safe = run.safety(line["mean"])

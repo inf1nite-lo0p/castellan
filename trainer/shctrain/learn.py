@@ -257,6 +257,10 @@ def improve(policy, critic, opt, b, epochs=10, size=512, clip=0.2, entropy=0.01,
             passes = epoch + 1
         if over and not vopt:
             break
+    with torch.no_grad():       # how many decisions ended outside the clip, and the last step's gradient size
+        r = torch.exp(policy.dist(b["obs"], b["mask"]).log_prob(b["action"]) - b["logp"])
+        info["clipped"] = ((r - 1).abs() > clip).float().mean().item()
+    info["grad"] = float(sum((p.grad ** 2).sum() for p in policy.parameters() if p.grad is not None) ** 0.5)
     info.update(kl=moved, epochs=passes or epoch + 1, steps=steps)
     return info
 
