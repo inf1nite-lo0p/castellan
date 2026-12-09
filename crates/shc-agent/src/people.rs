@@ -587,3 +587,10 @@ pub fn inns_json() -> String {
 }
 
 pub const TIMELINE_COLUMNS: &str = "type kind x y ordered placed stands assigned arrived delivered gone";
+
+/// Forget this game's record (a saved game was loaded: what is booked belongs to another game).
+pub fn reset() {
+    if let Ok(mut book) = BOOK.lock() {
+        *book = None;
+    }
+}

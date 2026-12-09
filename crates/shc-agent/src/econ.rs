@@ -310,3 +310,10 @@ pub fn taxes_json() -> String {
         .int("broke", w32(TAX_POP_BROKE) / 25)
         .finish()
 }
+
+/// Forget this game's record (a saved game was loaded: what is booked belongs to another game).
+pub fn reset() {
+    if let Ok(mut book) = BOOK.lock() {
+        *book = None;
+    }
+}

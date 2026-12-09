@@ -101,3 +101,10 @@ pub fn json() -> String {
         .unwrap_or_else(|| "[]".into());
     Obj::new().int("scripted", n).int("pending", pending).raw("log", &log).raw("list", &list).finish()
 }
+
+/// Forget this game's record (a saved game was loaded: what is booked belongs to another game).
+pub fn reset() {
+    if let Ok(mut book) = BOOK.lock() {
+        *book = None;
+    }
+}

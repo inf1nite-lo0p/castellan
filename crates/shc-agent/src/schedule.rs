@@ -666,6 +666,10 @@ fn load_pending(before: bool) -> bool {
     crate::ledger::reset();
     crate::works::reset();
     crate::building::reset();
+    crate::econ::reset();
+    crate::prints::reset();
+    crate::people::reset();
+    crate::events::reset();
     LOADS.fetch_add(1, Ordering::AcqRel);
     true
 }
