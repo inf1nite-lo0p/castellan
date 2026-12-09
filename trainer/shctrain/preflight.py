@@ -82,7 +82,9 @@ def main():
             town[fr["id"]] = {int(t): (c["gold"], c["people"]) for t, c in fr["checks"].items()}
             for t in fr["trace"]:
                 if t[1].startswith("wait"):
-                    waits += 1
+                    # (A rule's condition is recorded as a wait with no lane; "wait tick 0" stands
+                    # in a lane for a market order that is not given: neither holds a lane up.)
+                    waits += t[3] is not None and t[1] != "wait tick 0"
                     continue
                 steps += 1
                 if not t[2]:
