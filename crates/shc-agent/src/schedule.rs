@@ -70,7 +70,20 @@ pub enum What {
     Beds,
     /// The player's buildings with fewer workers than they take.
     Unstaffed,
+    /// Stockpile piles with nothing on them (a stockpile is four piles; a pile takes one good).
+    Piles,
+    /// Peasants with no job (the crowd at the campfire). Looked at every 8th tick only.
+    Idle,
+    /// Ale coverage and religion coverage in percent, as the popularity report has them.
+    Ale,
+    Blessed,
 }
+
+/// A stockpile pile's record: its kind, and where it keeps how much is on it (0 = empty; found
+/// 2026-12-09: three wood piles of 27 + 48 + 17 with 92 wood in the stores, capacity at +0x19C).
+const PILE_KIND: i64 = 10;
+const PILE_AMOUNT: u32 = 0x198;
+const PEASANT: i64 = 1;
 
 /// How a `wait` step compares what it looks at with its number.
 #[derive(Clone, Copy)]
@@ -83,6 +96,8 @@ pub enum Mode {
     Up,
     /// Fallen by the number since then.
     Down,
+    /// Not changed for this many ticks.
+    Still,
 }
 
 fn look(l: &Layout, player: u32, what: What) -> Option<i64> {
@@ -102,6 +117,16 @@ fn look(l: &Layout, player: u32, what: What) -> Option<i64> {
         What::Mood => crate::server::mood(l, player),
         What::Beds => Some(field("housing")? - field("people")?),
         What::Unstaffed => Some(crate::server::records(l, Some(player)).iter().filter(|r| r.have < r.need).count() as i64),
+        What::Piles => Some(
+            crate::server::records(l, Some(player))
+                .iter()
+                .filter(|r| r.kind == PILE_KIND)
+                .filter(|r| Ty::I16.read(l.buildings + r.id * l.building_stride + PILE_AMOUNT) == Some(0))
+                .count() as i64,
+        ),
+        What::Idle => Some(crate::server::units(l, Some(player)).iter().filter(|u| u.kind == PEASANT).count() as i64),
+        What::Ale => crate::server::report(l, player, "ale_coverage"),
+        What::Blessed => l.addr(player, l.popularity.religion).and_then(|a| Ty::I32.read(a)),
     }
 }
 
@@ -112,6 +137,8 @@ struct Queued {
     since: Option<u32>,
     /// What a `wait ... up|down` step saw on that tick.
     base: Option<i64>,
+    /// What a `wait ... still` step last saw, and the tick it became that.
+    same: Option<(i64, u32)>,
 }
 
 #[derive(Default)]
@@ -460,13 +487,21 @@ fn run_queue(l: &'static Layout) {
                         if wait { None } else { Some(Ok("{\"ok\":true}".to_string())) }
                     }
                     Step::When { what, mode, n } => {
-                        let now = player.and_then(|pl| look(l, pl, *what));
-                        let base = *q.base.get_or_insert(now.unwrap_or(0));
+                        // (Counting the units costs too much for every tick of a long wait.)
+                        let skip = matches!(what, What::Idle) && tick % 8 != 0;
+                        let now = if skip { None } else { player.and_then(|pl| look(l, pl, *what)) };
+                        let base = if skip { 0 } else { *q.base.get_or_insert(now.unwrap_or(0)) };
+                        if let (Mode::Still, Some(v)) = (mode, now) {
+                            if q.same.map(|(old, _)| old) != Some(v) {
+                                q.same = Some((v, tick));
+                            }
+                        }
                         wait = !now.is_some_and(|v| match mode {
                             Mode::AtLeast => v >= *n,
                             Mode::Below => v < *n,
                             Mode::Up => v - base >= *n,
                             Mode::Down => base - v >= *n,
+                            Mode::Still => q.same.is_some_and(|(_, t)| (tick.saturating_sub(t) as i64) >= *n),
                         });
                         if !wait {
                             Some(Ok(format!("{{\"ok\":true,\"saw\":{}}}", now.unwrap_or(0))))
@@ -535,7 +570,7 @@ pub fn enqueue(lane: usize, text: String, step: Step) -> Result<usize, String> {
         if p.lanes.len() < LANES {
             p.lanes.resize_with(LANES, VecDeque::new);
         }
-        p.lanes[lane].push_back(Queued { text, step, since: None, base: None });
+        p.lanes[lane].push_back(Queued { text, step, since: None, base: None, same: None });
         Ok(p.lanes[lane].len())
     })
 }

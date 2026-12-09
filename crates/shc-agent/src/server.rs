@@ -953,11 +953,12 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
             let sub = Request::parse(&rest).ok_or("missing the step (an action, or wait WHAT [below|up|down] N)")?;
             let step = if sub.cmd == "wait" {
                 use schedule::{Mode, What};
-                let what = sub.str(0, "tick, people, popularity, food, mood, beds, unstaffed or a good")?;
+                let what = sub.str(0, "tick, people, popularity, food, mood, beds, unstaffed, piles, idle, ale_coverage, blessed or a good")?;
                 let (mode, at) = match sub.args.get(1).copied() {
                     Some("below") => (Mode::Below, 2),
                     Some("up") => (Mode::Up, 2),
                     Some("down") => (Mode::Down, 2),
+                    Some("still") => (Mode::Still, 2),
                     _ => (Mode::AtLeast, 1),
                 };
                 let n = sub.int(at, "amount")?;
@@ -977,6 +978,10 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
                     "mood" => Ok(What::Mood),
                     "beds" => Ok(What::Beds),
                     "unstaffed" => Ok(What::Unstaffed),
+                    "piles" => Ok(What::Piles),
+                    "idle" => Ok(What::Idle),
+                    "ale_coverage" => Ok(What::Ale),
+                    "blessed" => Ok(What::Blessed),
                     good => Ok(What::Good(good_arg(l, good)?.id)),
                 };
                 match what {
@@ -1117,7 +1122,7 @@ const HELP: &[&str] = &[
     "watch on|off                  note every command the game runs (its id and parameters)",
     "watch                         the commands noted since the last `watch`",
     "seed [N]                      the random seed games start from (restart uses it); set it to replay a recorded game (offline only)",
-    "queue [#LANE] ACTION...       plan an action with no tick: it runs when the steps before it in its lane (0..=7) are done and the game allows it (a building: the first tick its cost is in your stores). Also: queue wait tick N; queue wait WHAT [below|up|down] N, WHAT = people, popularity, food (granary), mood (popularity's points a month), beds (free housing), unstaffed (buildings short of workers) or a good: at least N, under N, or risen / fallen by N since the step's turn came; queue patience TICKS (how long a step may wait before it is dropped; default 4000)",
+    "queue [#LANE] ACTION...       plan an action with no tick: it runs when the steps before it in its lane (0..=7) are done and the game allows it (a building: the first tick its cost is in your stores). Also: queue wait tick N; queue wait WHAT [below|up|down] N, WHAT = people, popularity, food (granary), mood (popularity's points a month), beds (free housing), unstaffed (buildings short of workers), piles (empty stockpile piles), idle (peasants with no job), ale_coverage, blessed (percent) or a good: at least N, under N, risen / fallen by N since the step's turn came, or (still) unchanged for N ticks; queue patience TICKS (how long a step may wait before it is dropped; default 4000)",
     "save SLOT | at TICK save SLOT keep the game as it stands at the end of that tick, in memory (slots 0..=3; offline only)",
     "load SLOT                     put the game back as saved, at once, and arm the plan written since: plan clear, at ..., queue ..., load SLOT (same match only)",
     "saved [drop [SLOT]]           what is saved: [[slot, tick, bytes]...]; drop frees it",
@@ -1463,8 +1468,14 @@ fn return_tick(t: u32) -> Result<schedule::What, schedule::Step> {
 
 /// The popularity report's total for `player`: the points popularity moves by each month.
 pub(crate) fn mood(l: &Layout, player: u32) -> Option<i64> {
+    report(l, player, "total")
+}
+
+/// One number of the popularity report for `player`, by its name in the `popularity` reply.
+pub(crate) fn report(l: &Layout, player: u32, name: &str) -> Option<i64> {
     let s = popularity_json(l, player).ok()?;
-    let at = s.find("\"total\":")? + 8;
+    let key = format!("\"{name}\":");
+    let at = s.find(&key)? + key.len();
     s[at..].split(|c| c == ',' || c == '}').next()?.trim().parse().ok()
 }
 
