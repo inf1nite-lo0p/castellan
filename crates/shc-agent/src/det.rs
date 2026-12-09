@@ -65,6 +65,7 @@ fn row(tick: i64) -> Row {
 
 /// Tick hook, before the game's tick step.
 pub fn before(tick: i64) {
+    note_before(tick);
     let x = row(tick);
     let Ok(mut b) = BOOK.lock() else { return };
     if tick <= 0 {
@@ -81,7 +82,92 @@ pub fn before(tick: i64) {
     }
 }
 
-pub fn after() {}
+/// The stamp counter and both random cursors at one moment.
+fn counters() -> [i32; 3] {
+    let r = |a: u32| Ty::I32.read(a).unwrap_or(-1) as i32;
+    [r(STAMP), r(RNG + 0x9C48), r(RNG + 0x9C4C)]
+}
+
+/// Round two: every tick of a game, the counters before the tick's step, and every change to them
+/// between the end of one tick and the start of the next (made outside the simulation's step:
+/// a frame, a message, the agent's own work after the step).
+struct Ticks {
+    /// [stamp, cursor A, cursor B] before each tick's step, by tick.
+    rows: Vec<[i32; 3]>,
+    /// The counters after the last tick's step (and that tick), or None.
+    last: Option<(i64, [i32; 3])>,
+    /// [tick, which (0 stamp, 1 A, 2 B), value after the last step, value now].
+    between: Vec<[i64; 4]>,
+}
+
+static TICKS: Mutex<Ticks> = Mutex::new(Ticks { rows: Vec::new(), last: None, between: Vec::new() });
+const MAX_TICKS: usize = 40_000;
+
+fn note_before(tick: i64) {
+    let c = counters();
+    let Ok(mut t) = TICKS.lock() else { return };
+    if tick <= 0 {
+        t.rows.clear();
+        t.between.clear();
+    }
+    if let Some((lt, lc)) = t.last {
+        if lt + 1 == tick {
+            for i in 0..3 {
+                if lc[i] != c[i] && t.between.len() < 10_000 {
+                    t.between.push([tick, i as i64, lc[i] as i64, c[i] as i64]);
+                }
+            }
+        }
+    }
+    if tick >= 0 && (tick as usize) < MAX_TICKS {
+        let n = tick as usize;
+        if t.rows.len() <= n {
+            t.rows.resize(n + 1, [-1; 3]);
+        }
+        t.rows[n] = c;
+    }
+}
+
+/// Tick hook, after the game's tick step (and before the agent's own work).
+pub fn after(tick: i64) {
+    let c = counters();
+    if let Ok(mut t) = TICKS.lock() {
+        t.last = Some((tick, c));
+    }
+}
+
+/// Tick hook, at its very end (after the agent's own work): the agent's own changes show as
+/// `between` events too, so they are told apart by this second mark (which 3 = agent).
+pub fn end(tick: i64) {
+    let c = counters();
+    if let Ok(mut t) = TICKS.lock() {
+        if let Some((lt, lc)) = t.last {
+            if lt == tick {
+                for i in 0..3 {
+                    if lc[i] != c[i] && t.between.len() < 10_000 {
+                        t.between.push([tick, 3 + i as i64, lc[i] as i64, c[i] as i64]);
+                    }
+                }
+            }
+        }
+        t.last = Some((tick, c));
+    }
+}
+
+/// {"between": [[tick, which, was, now]...] (which 0..2: stamp, A, B changed between ticks;
+/// 3..5: the same changed by the agent's work after the step), "rows": [[tick, stamp, A, B]] for
+/// ticks t0..t1 (before each step)}.
+pub fn ticks_json(t0: i64, t1: i64) -> String {
+    let Ok(t) = TICKS.lock() else { return "{}".into() };
+    let between = shc_core::json::array(t.between.iter().map(|b| format!("[{},{},{},{}]", b[0], b[1], b[2], b[3])));
+    let rows = shc_core::json::array(
+        (t0.max(0)..=t1.min(t.rows.len() as i64 - 1)).map(|i| {
+            let r = t.rows[i as usize];
+            format!("[{i},{},{},{}]", r[0], r[1], r[2])
+        }),
+    );
+    format!("{{\"ok\":true,\"between\":{between},\"rows\":{rows},\"ticks\":{}}}", t.rows.len())
+}
 
 fn fmt(r: &Row) -> String {
     format!("[{},{},{},{},{},{},{},\"{:x}\"]", r.tick, r.stamp, r.rng_a, r.rng_b, r.mm34, r.mm38, r.list, r.hash)

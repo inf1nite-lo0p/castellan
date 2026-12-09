@@ -78,6 +78,14 @@ struct Book {
 
 static BOOK: Mutex<Option<Book>> = Mutex::new(None);
 
+/// Forget the last game (its months, last tax day, counts). Called when a new game starts (`schedule::disarm`), so nothing
+/// the plan looks at before the new game's first tick is left over from the game before.
+pub fn reset() {
+    if let Ok(mut g) = BOOK.lock() {
+        *g = None;
+    }
+}
+
 const PARTS: [&str; 7] = ["food", "tax", "crowding", "fear", "religion", "ale", "total"];
 
 fn report(l: &Layout, player: u32) -> (String, [i64; 7]) {
@@ -196,7 +204,9 @@ pub fn look(l: &Layout, player: u32, name: &str) -> Option<i64> {
         _ => {}
     }
     let g = BOOK.lock().ok()?;
-    let b = g.as_ref()?;
+    // Before the game's first tick (a rule or wait looking when the plan is armed): nothing has
+    // been eaten, drunk or paid yet in this game.
+    let Some(b) = g.as_ref() else { return WAITS.contains(&name).then_some(0) };
     let last = b.months.last()?;
     Some(match name {
         "eaten_month" => counts().eaten - b.start.eaten,

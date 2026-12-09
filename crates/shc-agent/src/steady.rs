@@ -24,6 +24,19 @@ static WANTED: AtomicBool = AtomicBool::new(true);
 /// rebuilds on purpose. 0 normally.
 static FIRST: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 
+/// Whether the agent's own books (economy, people, events, works, building clocks) are emptied
+/// when a new game starts, before the plan is armed (`steady books on|off`; on by default). Off
+/// gives the old behaviour, where a rule looking at tick 0 saw the last game's numbers.
+static FRESH_BOOKS: AtomicBool = AtomicBool::new(true);
+
+pub fn fresh_books() -> bool {
+    FRESH_BOOKS.load(Ordering::Acquire)
+}
+
+pub fn set_fresh_books(on: bool) {
+    FRESH_BOOKS.store(on, Ordering::Release);
+}
+
 pub fn set_first(t: i64) {
     FIRST.store(t, Ordering::Release);
 }

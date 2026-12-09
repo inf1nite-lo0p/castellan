@@ -1101,6 +1101,21 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
             done(ok().int("ticks", ticks as i64).int("tick_us", (ns / 1000) as i64).raw("gaps", &schedule::gaps())
                 .int("effect_list_rebuilds", rebuilds as i64).int("effect_list_us", (rns / 1000) as i64).finish())
         }
+        "det" if req.args.first() == Some(&"rng") => {
+            // det rng [on|off]: note every draw from the random generator (research)
+            match req.args.get(1).copied() {
+                Some("on") => gamethread::run(|| crate::detrng::set(true))??,
+                Some("off") => gamethread::run(|| crate::detrng::set(false))??,
+                _ => {}
+            }
+            done(crate::detrng::json())
+        }
+        "det" if req.args.first() == Some(&"ticks") => {
+            // det ticks T0 T1: the counters before every tick's step, and changes between ticks
+            let t0 = req.int(1, "first tick").unwrap_or(0);
+            let t1 = req.int(2, "last tick").unwrap_or(-1);
+            done(crate::det::ticks_json(t0, t1))
+        }
         "det" => {
             let (trace, events) = crate::det::json();
             done(ok().raw("trace", &trace).raw("events", &events).finish())
@@ -1108,8 +1123,15 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
         "steady" => {
             // steady [on|off]: whether the effect-tile list is rebuilt on ticks (default on;
             // off leaves it to the minimap, as the game does). See steady.rs.
+            // steady books on|off: whether the agent's own books are emptied when a game starts
+            // (default on; off: a rule looking at tick 0 sees the last game's numbers).
             let l = layout()?;
             match req.args.first().copied() {
+                Some("books") => match req.args.get(1).copied() {
+                    Some("on") => crate::steady::set_fresh_books(true),
+                    Some("off") => crate::steady::set_fresh_books(false),
+                    o => return Err(format!("steady books takes on or off, not {o:?}")),
+                },
                 Some("on") => {
                     crate::steady::set_first(req.args.get(1).and_then(|v| v.parse().ok()).unwrap_or(0));
                     gamethread::run(move || crate::steady::set(l, true))??
@@ -1118,7 +1140,7 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
                 None => {}
                 Some(o) => return Err(format!("steady takes on or off, not {o:?}")),
             }
-            done(ok().bool("steady", crate::steady::is_on()).finish())
+            done(ok().bool("steady", crate::steady::is_on()).bool("books", crate::steady::fresh_books()).finish())
         }
         "dump" => {
             let tag = req.str(0, "tag")?.to_string();

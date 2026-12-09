@@ -46,6 +46,14 @@ struct Book {
 
 static BOOK: Mutex<Option<Book>> = Mutex::new(None);
 
+/// Forget the last game (the events seen). Called when a new game starts (`schedule::disarm`), so nothing
+/// the plan looks at before the new game's first tick is left over from the game before.
+pub fn reset() {
+    if let Ok(mut g) = BOOK.lock() {
+        *g = None;
+    }
+}
+
 fn count() -> i64 {
     w32(SCRIPT + COUNT).clamp(0, MAX)
 }
