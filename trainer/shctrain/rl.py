@@ -107,6 +107,16 @@ class Run:
         if os.path.exists(self.net):
             self.load()
         self.weights = os.path.join(self.dir, "weights.bin")
+        # (The console's Training tab follows this file while a run plays; its windows get the run's name.)
+        from shcbot import man
+        self.progress = None
+        if pids:
+            path = os.path.join(str(man.QUEUE), f"train-{name}.csv")
+            new = not os.path.exists(path) or self.games == 0
+            self.progress = open(path, "w" if new else "a")
+            if new:
+                self.progress.write("id,time,score,gold,people,peak,got,cells,ops\n")
+            man.set_role(pids, f"training {name}")
 
     # --- the networks' file ---
     def save(self):
@@ -172,7 +182,10 @@ class Run:
             score = S.value(res.gold, res.people)
             if kind == "play":
                 games.append({**g, "end": (res.gold, res.people)})
+                if self.progress:
+                    self.progress.write(f"{self.games},{int(time.time())},{score},{res.gold},{res.people},{int(max(g['people'].max(), res.people))},0,0,policy\n")
                 rows.append({"id": self.games, "round": self.round, "seed": seed, "score": [score, res.gold, res.people],
+                             "peak": int(max(g["people"].max(), res.people)),
                              "decisions": int(g["n"]), "did": int((g["action"] > 0).sum()), "refused": int(((g["action"] > 0) & (g["accepted"] == 0)).sum()),
                              "genome": {"lanes": [], "timed": what_it_did(self.spec, g)}, "ops": ["policy"], "parent": None})
                 self.games += 1
@@ -192,6 +205,8 @@ class Run:
         line = {"round": self.round, "games": self.games, "time": time.time(),
                 "mean": round(float(np.mean(scores)), 2), "median": scores[len(scores) // 2], "top": top["score"], "greedy": greedy[0] if greedy else None,
                 "best": self.best, "value_fit": round(fit, 3),
+                # of all decisions, how many were "nothing"; and what a game that does nothing at all scores
+                "nothing": round(float((b["action"] == 0).float().mean()), 3), "idle_score": S.value(2999, 4),
                 # how much of what he learned from was the curiosity bonus (0: none of it)
                 "bonus_share": round(float((b["ret"] - plain["ret"]).abs().mean() / (b["ret"].abs().mean() + 1e-8)), 3),
                 **{k: round(v, 4) for k, v in info.items()}}
@@ -205,6 +220,8 @@ class Run:
                     f.write(json.dumps(r) + "\n")
         with open(os.path.join(self.dir, "rounds.jsonl"), "a") as f:
             f.write(json.dumps(line) + "\n")
+        if self.progress:
+            self.progress.flush()
         self.round += 1
         self.save()
         return line
@@ -218,7 +235,7 @@ def play(a):
         line = run.learn_round(played)
         rate = (run.games - g0) / (time.time() - t0) * 60
         print(f"round {line['round']}: {line['games']} games, {rate:.0f}/min, mean {line['mean']}, top {line['top'][0]}, "
-              f"his best play {line['greedy'][0] if line['greedy'] else '-'}, best ever {line['best'][0]}, "
+              f"his best play {line['greedy'][0] if line['greedy'] else '-'}, best ever {line['best'][0]}, nothing {line['nothing']:.0%}, "
               f"value fit {line['value_fit']}, bonus share {line['bonus_share']}, kl {line.get('kl')}, entropy {line.get('entropy')}", flush=True)
 
 
