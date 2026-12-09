@@ -173,8 +173,18 @@ class Run:
                 out += got
         return sorted(out, key=lambda j: j[2])
 
+    def replay(self, row, res, name):
+        """A game as a replay file the console can play in a game window (replays/NAME.json):
+        the game's settings and seed, and what he did as steps on ticks (played again they give
+        the same game: checked on econ5's game 935)."""
+        from . import genome as G
+        f = res.replay_file(f"{self.name} game {row['id']}: score {row['score'][0]} ({row['score'][1]:,} gold, {row['score'][2]} people), round {row['round']}")
+        f["steps"] = [{"tick": 1, "cmd": r} for r in E.RULES] + [{"tick": t, "cmd": G.command(st)} for t, st in row["genome"]["timed"]]
+        os.makedirs(S.REPLAYS, exist_ok=True)
+        json.dump(f, open(os.path.join(S.REPLAYS, name + ".json"), "w"))
+
     def learn_round(self, played):
-        games, rows = [], []
+        games, rows, results = [], [], {}
         for kind, seed, rec, res in played:
             if res is None:
                 continue
@@ -184,10 +194,17 @@ class Run:
                 games.append({**g, "end": (res.gold, res.people)})
                 if self.progress:
                     self.progress.write(f"{self.games},{int(time.time())},{score},{res.gold},{res.people},{int(max(g['people'].max(), res.people))},0,0,policy\n")
+                results[self.games] = res
+                extra = {}
+                try:        # (what the console's replay view reads: the town at its checkpoints, the works)
+                    from . import diagnose as D
+                    extra = {"summary": S.Search.summary(res), "diag": D.diagnose(res, self.space)}
+                except Exception as err:
+                    extra = {"summary": res.summary()}
                 rows.append({"id": self.games, "round": self.round, "seed": seed, "score": [score, res.gold, res.people],
                              "peak": int(max(g["people"].max(), res.people)),
                              "decisions": int(g["n"]), "did": int((g["action"] > 0).sum()), "refused": int(((g["action"] > 0) & (g["accepted"] == 0)).sum()),
-                             "genome": {"lanes": [], "timed": what_it_did(self.spec, g)}, "ops": ["policy"], "parent": None})
+                             "genome": {"lanes": [], "timed": what_it_did(self.spec, g)}, "ops": ["policy"], "parent": None, **extra})
                 self.games += 1
             else:
                 rows.append({"round": self.round, "greedy": True, "score": [score, res.gold, res.people],
@@ -199,6 +216,11 @@ class Run:
         self.curious.learn(b["obs"])
         scores = sorted(r["score"][0] for r in rows if "id" in r)
         top = max((r for r in rows if "id" in r), key=lambda r: r["score"][0])
+        # The round's best game is kept as a replay; the best ever also as bot-NAME (what gives
+        # the console the settings to play any game of the run).
+        self.replay(top, results[top["id"]], f"{self.name}-r{self.round:04d}")
+        if self.best is None or top["score"][0] > self.best[0] or not os.path.exists(os.path.join(S.REPLAYS, f"bot-{self.name}.json")):
+            self.replay(top, results[top["id"]], f"bot-{self.name}")
         if self.best is None or top["score"][0] > self.best[0]:
             self.best = top["score"] + [top["id"]]
         greedy = [r["score"] for r in rows if r.get("greedy")]
@@ -214,6 +236,16 @@ class Run:
             for r in rows:
                 if "id" in r:
                     f.write(json.dumps(r) + "\n")
+        # Each game's full record (the town, stores and popularity at every checkpoint, what each
+        # step did), one gzip member a game, as the plan searches keep it.
+        import gzip
+        with open(os.path.join(self.dir, "frames.jsonl.gz"), "ab") as f:
+            for r in rows:
+                if "id" in r:
+                    res = results[r["id"]]
+                    rec = {"id": r["id"], "checks": res.checks, "frames": getattr(res, "frames", {}), "trace": res.trace,
+                           "once": getattr(res, "once", {}), "whys": getattr(res, "whys", []), "saws": getattr(res, "saws", []), "prints": getattr(res, "prints", [])}
+                    f.write(gzip.compress((json.dumps(rec, separators=(",", ":")) + "\n").encode(), 6))
         with open(os.path.join(self.dir, "greedy.jsonl"), "a") as f:
             for r in rows:
                 if r.get("greedy"):
