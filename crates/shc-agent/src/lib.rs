@@ -22,6 +22,7 @@ mod econ;
 mod events;
 mod people;
 mod why;
+mod det;
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};

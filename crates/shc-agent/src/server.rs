@@ -1083,6 +1083,15 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
             let (ticks, ns) = schedule::perf();
             done(ok().int("ticks", ticks as i64).int("tick_us", (ns / 1000) as i64).raw("gaps", &schedule::gaps()).finish())
         }
+        "det" => {
+            let (trace, events) = crate::det::json();
+            done(ok().raw("trace", &trace).raw("events", &events).finish())
+        }
+        "dump" => {
+            let tag = req.str(0, "tag")?.to_string();
+            let path = gamethread::run(move || crate::det::dump(&tag))??;
+            done(ok().str("path", &path).finish())
+        }
         "saved" => {
             // saved: [[slot, tick, bytes]...]; saved drop [SLOT]: free one slot, or all.
             if req.args.first() == Some(&"drop") {
