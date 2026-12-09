@@ -91,6 +91,10 @@ pub struct Work {
     pub walking: i64,
     pub waiting: i64,
     pub tiles: i64,
+    /// Looks that found a worker walking with goods in hand (walking - loaded: walking empty).
+    pub loaded: i64,
+    /// Looks that found a worker at a store.
+    pub at_store: i64,
 }
 
 struct Book {
@@ -184,6 +188,12 @@ pub fn tick(l: &Layout, tick: i64) {
         w.looks += 1;
         if w16(u + MOVING) == 2 {
             w.walking += 1;
+            if s.hand > 0 {
+                w.loaded += 1;
+            }
+        }
+        if s.store != 0 {
+            w.at_store += 1;
         }
         if unsafe { *((u + WAITING) as *const u8) } == 1 {
             w.waiting += 1;
@@ -230,6 +240,85 @@ pub fn tick(l: &Layout, tick: i64) {
         now.insert(id, s);
     }
     b.seen = now;
+}
+
+/// Rows `[kind, x, y, looks, walking, loaded, waiting, at_store, tiles]`: how each building's
+/// workers spent the looks at them: walking in all, walking with goods in hand (the way back, or
+/// the way to the workshop with its input), standing with nothing to do, at a store. With the
+/// trips and the ticks between looks this gives the legs of a trip.
+pub fn legs_json() -> String {
+    let Ok(book) = BOOK.lock() else { return "[]".into() };
+    let Some(b) = book.as_ref() else { return "[]".into() };
+    let mut rows: Vec<&Work> = b.works.values().collect();
+    rows.sort_by_key(|w| (w.kind, w.x, w.y));
+    shc_core::json::array(
+        rows.iter()
+            .map(|w| {
+                format!(
+                    "[{},{},{},{},{},{},{},{},{}]",
+                    w.kind, w.x, w.y, w.looks, w.walking, w.loaded, w.waiting, w.at_store, w.tiles
+                )
+            })
+            .collect::<Vec<String>>(),
+    )
+}
+
+// Where a unit is walking to (the tile).
+const TO_X: u32 = 0x388;
+const TO_Y: u32 = 0x38A;
+
+/// Every unit of the player right now, rows `[id, kind, x, y, to_x, to_y, target kind, target x,
+/// target y, hand, step, moving, work kind, work x, work y, before_x, before_y]`: where it is,
+/// the tile it walks to, the building it is going to (0s when none), goods in hand, the step of
+/// its task, 2 while walking, its workplace (0s for a peasant without one), and where it was at
+/// the last look (`EVERY` ticks ago at most; its own place when it was not seen then).
+pub fn workers_json(l: &Layout) -> String {
+    let Ok(player) = crate::server::local_player(l) else { return "[]".into() };
+    let book = BOOK.lock().ok();
+    let seen = book.as_ref().and_then(|b| b.as_ref()).map(|b| &b.seen);
+    let last = w32(l.buildings).clamp(0, 10_000) as i64;
+    let place = |id: i64| {
+        if id <= 0 || id > last {
+            return (0, 0, 0);
+        }
+        let r = l.buildings + id as u32 * l.building_stride;
+        (w16(r + l.building.kind), w16(r + l.building.x), w16(r + l.building.y))
+    };
+    let mut rows = Vec::new();
+    for id in 1..l.unit_count {
+        let u = l.units + id * l.unit_stride;
+        if w16(u + l.unit.state) != 2 || w16(u + l.unit.owner) != player as i64 {
+            continue;
+        }
+        let (x, y) = (w16(u + l.unit.x), w16(u + l.unit.y));
+        let (tk, tx, ty) = place(w16(u + TARGET));
+        let (wk, wx, wy) = place(w16(u + WORKPLACE));
+        let (bx, by) = seen
+            .and_then(|s| s.get(&id))
+            .filter(|a| a.stamp == w32(u + l.unit.stamp))
+            .map_or((x, y), |a| (a.x, a.y));
+        let v = [
+            id as i64,
+            w16(u + l.unit.kind),
+            x,
+            y,
+            w16(u + TO_X),
+            w16(u + TO_Y),
+            tk,
+            tx,
+            ty,
+            w16(u + HAND),
+            w16(u + STEP),
+            w16(u + MOVING),
+            wk,
+            wx,
+            wy,
+            bx,
+            by,
+        ];
+        rows.push(format!("[{}]", v.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(",")));
+    }
+    shc_core::json::array(rows)
 }
 
 /// What the building with this stamp has delivered so far (0 if nothing is known of it).
