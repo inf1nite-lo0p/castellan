@@ -143,5 +143,28 @@ class Curious(unittest.TestCase):
         self.assertAlmostEqual(L.rewards(game["gold"], game["people"], *game["end"]).sum().item() * L.SCALE, S.value(3300, 50) - S.value(2999, 4), delta=0.011)
 
 
+@unittest.skipIf(torch is None, "torch is not installed here")
+class Apart(unittest.TestCase):
+    def test_value_network_learns_apart(self):
+        """With its own optimiser the value network goes on for all the passes although the
+        policy stops at once (a step limit of nothing), and the policy is left as it was."""
+        torch.manual_seed(0)
+        p, c = L.Policy(6, 5, 16), L.Critic(6, 16)
+        opt, vopt = torch.optim.Adam(p.parameters(), 1e-2), torch.optim.Adam(c.parameters(), 1e-2)
+        T = 40
+        games = [{"obs": torch.rand(T, 6), "mask": torch.ones(T, 5), "action": torch.randint(0, 5, (T,)),
+                  "logp": torch.full((T,), -1.6), "gold": torch.linspace(100, 900, T), "people": torch.linspace(4, 40, T), "end": (1000, 44)} for _ in range(8)]
+        with torch.no_grad():
+            for g in games:
+                g["logp"] = p.dist(g["obs"], g["mask"]).log_prob(g["action"])
+        b = L.batch(games, c)
+        was = [x.clone() for x in p.parameters()]
+        fit0 = L.explained(b, c)
+        info = L.improve(p, c, opt, b, epochs=30, size=64, target_kl=0.0, vopt=vopt)
+        self.assertEqual(info["steps"], 0)
+        self.assertTrue(all(torch.equal(x, y) for x, y in zip(was, p.parameters())))
+        self.assertGreater(L.explained(b, c), fit0 + 0.2)
+
+
 if __name__ == "__main__":
     unittest.main()

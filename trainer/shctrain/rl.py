@@ -35,7 +35,7 @@ from . import space as SPACE
 from .paths import RUNS
 
 DEFAULTS = {"every": 100, "home": 100, "hidden": 256, "games": 128, "lr": 3e-4, "entropy": 0.01,
-            "curiosity": 0.003, "epochs": 10, "batch": 512, "quiet": 0.9, "seed": 5}
+            "curiosity": 0.003, "epochs": 10, "batch": 512, "quiet": 0.9, "seed": 5, "kl": 0.01}
 BUILD_ANCHORS = 8
 
 
@@ -118,12 +118,13 @@ class Run:
         torch.manual_seed(self.st["seed"])
         d, a, h = self.spec["n_obs"], self.spec["n_act"], self.st["hidden"]
         self.policy, self.critic, self.curious = L.Policy(d, a, h, quiet=self.st.get("quiet")).to(self.device), L.Critic(d, h).to(self.device), L.Curiosity(d).to(self.device)
-        self.opt = torch.optim.Adam(list(self.policy.parameters()) + list(self.critic.parameters()), self.st["lr"])
+        self.opt = torch.optim.Adam(self.policy.parameters(), self.st["lr"])
+        self.vopt = torch.optim.Adam(self.critic.parameters(), self.st["lr"])
         self.round, self.games, self.best = 0, 0, None
         self.net = os.path.join(self.dir, "net.pt")
         if os.path.exists(self.net):
             self.load()
-            for g in self.opt.param_groups:          # the settings file decides the pace, not the saved optimiser
+            for g in self.opt.param_groups + self.vopt.param_groups:          # the settings file decides the pace, not the saved optimiser
                 g["lr"] = self.st["lr"]
         self.weights = os.path.join(self.dir, "weights.bin")
         # (The console's Training tab follows this file while a run plays; its windows get the run's name.)
@@ -141,7 +142,7 @@ class Run:
     def save(self):
         tmp = self.net + ".tmp"
         torch.save({"policy": self.policy.state_dict(), "critic": self.critic.state_dict(), "curious": self.curious.state_dict(),
-                    "opt": self.opt.state_dict(), "copt": self.curious.opt.state_dict(),
+                    "opt": self.opt.state_dict(), "vopt": self.vopt.state_dict(), "copt": self.curious.opt.state_dict(),
                     "round": self.round, "games": self.games, "best": self.best, "hash": self.spec["hash"]}, tmp)
         os.replace(tmp, self.net)
 
@@ -166,7 +167,8 @@ class Run:
             b = torch.load(best, map_location=self.device, weights_only=False)
             self.policy.load_state_dict(b["policy"])
             self.critic.load_state_dict(b["critic"])
-            self.opt = torch.optim.Adam(list(self.policy.parameters()) + list(self.critic.parameters()), self.st["lr"])
+            self.opt = torch.optim.Adam(self.policy.parameters(), self.st["lr"])
+            self.vopt = torch.optim.Adam(self.critic.parameters(), self.st["lr"])
             self.save()
             went, s["means"] = s["round"], []
         json.dump(s, open(f, "w"))
@@ -195,7 +197,9 @@ class Run:
             self.policy.load_state_dict(s["policy"])
             self.critic.load_state_dict(s["critic"])
             self.curious.load_state_dict(s["curious"])
-            self.opt.load_state_dict(s["opt"])
+            if "vopt" in s:                           # (an older save: one optimiser for both, begun again)
+                self.opt.load_state_dict(s["opt"])
+                self.vopt.load_state_dict(s["vopt"])
             self.curious.opt.load_state_dict(s["copt"])
         self.round, self.games, self.best = s["round"], s["games"], s["best"]
         print(f"went on from round {self.round}, {self.games} games, best {self.best}", flush=True)
@@ -284,7 +288,7 @@ class Run:
         b = L.batch(games, self.critic, self.device, curiosity=self.curious, weight=self.st["curiosity"])
         plain = L.batch(games, self.critic, self.device)
         fit = L.explained(plain, self.critic)
-        info = L.improve(self.policy, self.critic, self.opt, b, epochs=self.st["epochs"], size=self.st.get("batch", 4096), entropy=self.st["entropy"])
+        info = L.improve(self.policy, self.critic, self.opt, b, epochs=self.st["epochs"], size=self.st.get("batch", 4096), entropy=self.st["entropy"], target_kl=self.st.get("kl", 0.03), vopt=self.vopt)
         self.curious.learn(b["obs"])
         scores = sorted(r["score"][0] for r in rows if "id" in r)
         top = max((r for r in rows if "id" in r), key=lambda r: r["score"][0])
