@@ -194,12 +194,15 @@ def clone_any(policy, opt, obs, mask, ok, size=2048):
 
 def improve(policy, critic, opt, b, epochs=10, size=512, clip=0.2, entropy=0.01, target_kl=0.03):
     """PPO on one batch of fresh games: many small steps over it (epochs passes in pieces of
-    `size` decisions). Stops, in the middle of a pass if need be, when the policy has moved
-    further from the one that played than target_kl (measured over the whole batch). Returns
-    what happened, for the log."""
+    `size` decisions). The distance from the policy that played (measured over the whole
+    batch) is checked after every step: the step that takes it past target_kl is undone and
+    learning stops there, so a round never ends further away than target_kl. Returns what
+    happened, for the log."""
+    import copy
     n = len(b["obs"])
     adv = (b["adv"] - b["adv"].mean()) / (b["adv"].std() + 1e-8)
-    info, steps, moved = {}, 0, 0.0
+    info, steps, moved, over = {}, 0, 0.0, False
+    nets = (policy, critic, opt)
 
     def kl():
         with torch.no_grad():
@@ -214,18 +217,21 @@ def improve(policy, critic, opt, b, epochs=10, size=512, clip=0.2, entropy=0.01,
             ent = d.entropy().mean()
             vloss = ((critic(b["obs"][idx]) - b["ret"][idx]) ** 2).mean()
             loss = -gain - entropy * ent + 0.5 * vloss
+            before = [copy.deepcopy(x.state_dict()) for x in nets]
             opt.zero_grad()
             loss.backward()
             nn.utils.clip_grad_norm_(list(policy.parameters()) + list(critic.parameters()), 0.5)
             opt.step()
+            now = kl()
+            if now > target_kl:
+                for x, st in zip(nets, before):
+                    x.load_state_dict(st)
+                over = True
+                break
+            moved = now
             steps += 1
             info = {"gain": gain.item(), "entropy": ent.item(), "value_loss": vloss.item()}
-            if i % 8 == 7:
-                moved = kl()
-                if moved > target_kl:
-                    break
-        moved = kl()
-        if moved > target_kl:
+        if over:
             break
     info.update(kl=moved, epochs=epoch + 1, steps=steps)
     return info

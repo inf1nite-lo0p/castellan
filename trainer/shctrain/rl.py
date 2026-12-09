@@ -19,6 +19,7 @@ import argparse
 import concurrent.futures as cf
 import json
 import os
+import shutil
 import sys
 import time
 
@@ -142,6 +143,33 @@ class Run:
                     "round": self.round, "games": self.games, "best": self.best, "hash": self.spec["hash"]}, tmp)
         os.replace(tmp, self.net)
 
+    # The safety net: his best stretch (the average of KEEP rounds in a row) is kept as
+    # net-best.pt. If FALL rounds in a row each average under SHARE of it, he goes back to
+    # that copy (the fallen one is kept as net-fell-rNNNN.pt) and carries on from there.
+    KEEP, FALL, SHARE = 3, 5, 0.6
+
+    def safety(self, mean):
+        f = os.path.join(self.dir, "safety.json")
+        s = json.load(open(f)) if os.path.exists(f) else {"best": None, "round": None, "means": []}
+        s["means"] = (s["means"] + [mean])[-max(self.KEEP, self.FALL):]
+        best = os.path.join(self.dir, "net-best.pt")
+        went = None
+        if len(s["means"]) >= self.KEEP:
+            m = sum(s["means"][-self.KEEP:]) / self.KEEP
+            if s["best"] is None or m > s["best"]:
+                s["best"], s["round"] = round(m, 2), self.round
+                shutil.copyfile(self.net, best)
+        if s["best"] and len(s["means"]) >= self.FALL and all(x < self.SHARE * s["best"] for x in s["means"][-self.FALL:]) and os.path.exists(best):
+            shutil.copyfile(self.net, os.path.join(self.dir, f"net-fell-r{self.round:04d}.pt"))
+            b = torch.load(best, map_location=self.device, weights_only=False)
+            self.policy.load_state_dict(b["policy"])
+            self.critic.load_state_dict(b["critic"])
+            self.opt = torch.optim.Adam(list(self.policy.parameters()) + list(self.critic.parameters()), self.st["lr"])
+            self.save()
+            went, s["means"] = s["round"], []
+        json.dump(s, open(f, "w"))
+        return went, s
+
     def load(self):
         s = torch.load(self.net, map_location=self.device, weights_only=False)
         if s["hash"] != self.spec["hash"]:
@@ -149,6 +177,9 @@ class Run:
             # Each new input starts with no say (weights 0), so he plays as he did and learns to
             # use them from there. The curiosity networks and the optimisers start again.
             was = self.was if self.was and self.was["hash"] == s["hash"] else None
+            old = os.path.join(self.dir, f"spec-{s['hash']}.json")
+            if not was and os.path.exists(old):
+                was = json.load(open(old))
             n = len(was["obs"]) if was else 0
             if not (was and was["actions"] == self.spec["actions"] and self.spec["obs"][:n] == was["obs"] and len(self.spec["obs"]) > n):
                 sys.exit(f"{self.net} was made for another list of inputs and actions (hash {s['hash']}, now {self.spec['hash']})")
@@ -308,10 +339,13 @@ def play(a):
     while a.rounds is None or run.round < a.rounds:
         played = run.play_round(run.st["games"])
         line = run.learn_round(played)
+        went, safe = run.safety(line["mean"])
         rate = (run.games - g0) / (time.time() - t0) * 60
         print(f"round {line['round']}: {line['games']} games, {rate:.0f}/min, mean {line['mean']}, top {line['top'][0]}, "
               f"his best play {line['greedy'][0] if line['greedy'] else '-'}, best ever {line['best'][0]}, nothing {line['nothing']:.0%}, moves {line['moves']} (+{line['dropped']} impossible, {line['refused']} refused), "
               f"value fit {line['value_fit']}, bonus share {line['bonus_share']}, kl {line.get('kl')}, steps {line.get('steps')}, entropy {line.get('entropy')}", flush=True)
+        if went is not None:
+            print(f"he fell: {run.FALL} rounds in a row under {run.SHARE:.0%} of his best stretch ({safe['best']}). Went back to the copy of round {went}; the fallen one is kept.", flush=True)
 
 
 def teach(a):
