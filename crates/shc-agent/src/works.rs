@@ -199,7 +199,16 @@ pub fn tick(l: &Layout, tick: i64) {
                         got = room(l, at, good, 1);
                     }
                 } else if d > 0 {
-                    got = if kind == OX { d * each } else { room(l, at, good, d * each) };
+                    // A worker whose pile fills goes on to the next one between two looks: the
+                    // room is that of the store it was at and of the one it is at now.
+                    let fits = |n: i64| {
+                        let mut r = room(l, at, good, n);
+                        if s.store != 0 && s.store != at {
+                            r = (r + room(l, s.store, good, n)).min(n);
+                        }
+                        r
+                    };
+                    got = if kind == OX { d * each } else { fits(d * each) };
                 }
                 if got > 0 {
                     w.good = good;
