@@ -17,6 +17,7 @@ mod schedule;
 mod server;
 mod watch;
 mod works;
+mod prints;
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};

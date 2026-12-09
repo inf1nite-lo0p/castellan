@@ -42,7 +42,7 @@ pub enum Action {
     /// Record the town (`state` and `popularity`) at this point; plan only.
     /// `snapshot units`: also every unit, as [id, owner, kind, x, y].
     /// `snapshot detail`: also what each of the player's buildings is doing (building.rs).
-    Snapshot { units: bool, buildings: bool, works: bool, detail: bool },
+    Snapshot { units: bool, buildings: bool, works: bool, detail: bool, prints: bool },
     /// Save the game into a slot at the end of this tick (`schedule::Saved`); plan only.
     Save(usize),
 }
@@ -238,17 +238,18 @@ impl Action {
                 Action::AiOff(p as u32)
             }
             "snapshot" => {
-                let (mut units, mut buildings, mut works, mut detail) = (false, false, false, false);
+                let (mut units, mut buildings, mut works, mut detail, mut prints) = (false, false, false, false, false);
                 for a in &req.args {
                     match *a {
                         "units" => units = true,
                         "buildings" => buildings = true,
                         "works" => works = true,
                         "detail" => detail = true,
-                        other => return Err(format!("snapshot takes units, buildings, works and/or detail, not {other:?}")),
+                        "prints" => prints = true,
+                        other => return Err(format!("snapshot takes units, buildings, works, detail and/or prints, not {other:?}")),
                     }
                 }
-                Action::Snapshot { units, buildings, works, detail }
+                Action::Snapshot { units, buildings, works, detail, prints }
             }
             "save" => {
                 let slot = req.int(0, "slot (0..=3)")?;
@@ -467,7 +468,7 @@ impl Action {
                 unsafe { ((l.game_lords + 4 * p) as usize as *mut i32).write_volatile(0) };
                 Ok(Outcome::Command)
             }
-            Action::Snapshot { units, buildings, works, detail } => {
+            Action::Snapshot { units, buildings, works, detail, prints } => {
                 let player = local_player(l)?;
                 let state = crate::server::state_json(l, player);
                 let pop = crate::server::popularity_json(l, player)?;
@@ -503,6 +504,9 @@ impl Action {
                 }
                 if detail {
                     o = o.raw("detail", &crate::building::json(l, player));
+                }
+                if prints {
+                    o = o.raw("prints", &crate::prints::json());
                 }
                 Ok(Outcome::Snapshot(o.finish()))
             }

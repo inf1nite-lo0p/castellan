@@ -523,6 +523,7 @@ unsafe extern "thiscall" fn tick_hook(this: u32) {
                 crate::ledger::tick(&*l, tick);
                 crate::works::tick(&*l, tick);
                 crate::building::tick(&*l, tick);
+                crate::prints::tick(&*l, tick);
             }
             run_due(&*l);
             save_pending(&*l);
