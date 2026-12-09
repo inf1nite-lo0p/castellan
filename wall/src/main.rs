@@ -124,11 +124,12 @@ impl Wall {
         let ctx = cc.egui_ctx.clone();
         train::poll(board.clone(), catalog.clone(), move || ctx.request_repaint());
         let tab = match arg("--tab").as_deref() {
+            // The figures first: the live pictures of the games only when asked for.
             Some("replays") => Tab::Replays,
-            Some("training") => Tab::Training,
-            Some(_) => Tab::Cameras,
-            None if flag("--training") => Tab::Training,
-            None => Tab::Cameras,
+            Some("cameras") => Tab::Cameras,
+            Some(_) => Tab::Training,
+            None if flag("--cameras") => Tab::Cameras,
+            None => Tab::Training,
         };
         Wall {
             shared,
@@ -151,9 +152,9 @@ impl Wall {
         ui.horizontal(|ui| {
             ui.add_space(4.0);
             for (text, t, tip) in [
-                ("Cameras", Tab::Cameras, "Every game window, live (Ctrl+1)"),
+                ("Training", Tab::Training, "How the search is going, run against run (Ctrl+1)"),
                 ("Replays", Tab::Replays, "Every game the trainer played, in words, and Play (Ctrl+2)"),
-                ("Training", Tab::Training, "How the search is going, run against run (Ctrl+3)"),
+                ("Cameras", Tab::Cameras, "Every game window, live: shown only while this tab is open (Ctrl+3)"),
             ] {
                 let label = RichText::new(text).size(16.0).strong();
                 if ui.selectable_label(self.tab == t, label).on_hover_text(tip).clicked() {
@@ -293,11 +294,11 @@ impl eframe::App for Wall {
                 if !i.modifiers.command {
                     None
                 } else if i.key_pressed(egui::Key::Num1) {
-                    Some(Tab::Cameras)
+                    Some(Tab::Training)
                 } else if i.key_pressed(egui::Key::Num2) {
                     Some(Tab::Replays)
                 } else if i.key_pressed(egui::Key::Num3) {
-                    Some(Tab::Training)
+                    Some(Tab::Cameras)
                 } else {
                     None
                 }
