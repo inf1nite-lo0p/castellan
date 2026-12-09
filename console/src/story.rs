@@ -840,6 +840,18 @@ pub fn add_reasons(st: &mut Story, frames: &Value) {
             st.taxes = Some(rows);
         }
     }
+    // Every checkpoint's stores and popularity are in the frames record (the log has the end only).
+    for c in st.checks.iter_mut() {
+        let f = &frames["checks"][c.tick.to_string()];
+        if let Some(m) = f["stock"].as_object() {
+            let mut v: Vec<(String, i64)> = m.iter().filter(|(g, _)| g.as_str() != "gold").filter_map(|(g, n)| Some((g.clone(), n.as_i64()?))).filter(|(_, n)| *n != 0).collect();
+            v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+            c.stock = v;
+        }
+        if let (true, Some(m)) = (c.popularity.is_empty(), f["popularity"].as_object()) {
+            c.popularity = ["food", "tax", "crowding", "fear", "religion", "ale"].iter().filter_map(|k| Some((k.to_string(), m.get(*k)?.as_i64()?))).collect();
+        }
+    }
     let Some(trace) = frames["trace"].as_array() else { return };
     let whys: Vec<(i64, String, &Value)> = frames["whys"].as_array().map(|a| a.iter().filter_map(|w| Some((i(&w[0])?, s(&w[1]), &w[2]))).collect()).unwrap_or_default();
     // [tick, cmd, ok, lane, error]
@@ -925,7 +937,9 @@ mod tests {
         st.events.push(event(Some(5000), None, "tax 2", Status::Unknown));
         st.events.push(event(Some(9000), None, "tax 4", Status::Unknown));
         st.events.push(event(Some(200), Some(0), "rations 2", Status::Ran));
+        st.checks.push(Check { tick: 2400, gold: Some(2319), people: Some(34), housing: None, work_speed: None, popularity: vec![], stock: vec![] });
         let frames = json!({
+            "checks": {"2400": {"stock": {"wood": 52, "hops": 0, "bread": 191, "gold": 2319}, "popularity": {"food": 0, "tax": -12, "crowding": 0, "fear": 0, "religion": 1, "ale": 0}}},
             "trace": [[100, "build 97 152 219", false, 1, "the game refuses 97 at 152,219: the ground is taken or unsuitable here (reason 0)"],
                       [150, "build 97 152 219", false, 1, "cannot afford building type 97"],
                       [200, "rations 2", true, 0, null],
@@ -940,6 +954,8 @@ mod tests {
         assert_eq!(got[1], &Status::Failed(Some("refused: not enough stone (needs 50, had 0)".into())));
         assert_eq!(got[2], &Status::Failed(Some("refused: not enough wood (needs 15, had 0)".into())));
         assert_eq!(got[3], &Status::Ran);
+        assert_eq!(st.checks[0].stock, vec![("bread".to_string(), 191), ("wood".to_string(), 52)]);
+        assert_eq!(st.checks[0].popularity[1], ("tax".to_string(), -12));
         assert_eq!(got[4], &Status::Unknown); // not in the trace: still not known
         assert_eq!(got[5], &Status::Ran);
         assert!(event_line(&st.events[1]).ends_with("[REFUSED: not enough stone (needs 50, had 0)]"));

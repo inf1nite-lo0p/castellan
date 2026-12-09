@@ -903,7 +903,7 @@ fn town(ui: &mut egui::Ui, st: &Story) {
                     ui.label(opt(c.work_speed));
                 }
                 if pop {
-                    ui.label(c.popularity.iter().map(|(k, v)| format!("{k} {v}")).collect::<Vec<_>>().join(", "));
+                    ui.label(c.popularity.iter().filter(|(_, v)| *v != 0).map(|(k, v)| format!("{k} {v:+}")).collect::<Vec<_>>().join(", "));
                 }
                 let stores = c.stock.iter().map(|(g, n)| format!("{} {}", names::good(g), commas(*n))).collect::<Vec<_>>().join(", ");
                 ui.label(RichText::new(if stores.is_empty() { "-".into() } else { stores }).color(DIM));
