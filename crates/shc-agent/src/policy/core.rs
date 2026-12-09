@@ -181,6 +181,9 @@ pub struct Town {
     /// Per `Space::types`: a building of which a player has one only, and has it (the
     /// marketplace: a second one is ordered and never stands).
     pub one_only: Vec<bool>,
+    /// Per `Space::types`: the game refuses every new building of the type now whatever the tile
+    /// (a stockpile while too many of the player's stockpile piles are empty).
+    pub wall: Vec<bool>,
 
     // ---- the detail (appended to the observation after the totals above) ----
     /// Per `Space::types`, over all of the player's buildings of its kind: workers needed and
@@ -248,7 +251,9 @@ pub fn store_of(good: u32) -> Store {
 /// gold and room for a batch (5) where the good is kept: the stockpile, a granary (food) or an
 /// armoury (weapons) (with no room the order moves nothing); selling N batches needs 5N of the
 /// good (one batch: at least one; the game sells what there is under 5). A build of a type a
-/// player has one of at most (`one_only`) is not allowed once it stands. Sleep on / off: a building of that kind stands and is in the other state.
+/// player has one of at most (`one_only`) is not allowed once it stands, nor one the game refuses
+/// everywhere now (`wall`). (Builds whose search is known to find no tile are taken out after
+/// this: `Failures`.) Sleep on / off: a building of that kind stands and is in the other state.
 pub fn mask(acts: &[Act], t: &Town) -> Vec<bool> {
     acts.iter()
         .map(|&a| match a {
@@ -256,6 +261,7 @@ pub fn mask(acts: &[Act], t: &Town) -> Vec<bool> {
             Act::Build { t: ty, anchor } => {
                 t.afford.get(ty).copied().unwrap_or(false)
                     && !t.one_only.get(ty).copied().unwrap_or(false)
+                    && !t.wall.get(ty).copied().unwrap_or(false)
                     && if anchor == A_SAME { t.built.get(ty).is_some_and(|&n| n > 0) } else { t.anchors[anchor] }
             }
             Act::Tax(l) => l as i64 != t.tax,
@@ -404,6 +410,58 @@ pub fn spec_hash(names: &[String], acts: &[String]) -> u32 {
         }
     }
     h
+}
+
+// ---- builds known to find no tile ----
+
+/// Ticks after which a remembered failed search is forgotten (and the build offered again): the
+/// ground can open without any building of the player's changing (trees felled, a tile reserved
+/// by an order that never stood freed, a walker stepping off).
+pub const FORGET_AFTER: i64 = 1200;
+
+/// What a failed search's answer depended on, as far as the agent tracks it: where it started
+/// (the anchor's tile moved into home; None for a type placed only beside its own kind, whose
+/// search does not depend on the anchor), how many of the player's buildings had gone (a removal
+/// frees ground; a placement only takes it), and for a type placed beside its own kind how many of
+/// that kind stood (a new one opens new places beside it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FailKey {
+    pub from: Option<(i32, i32)>,
+    pub gone: u64,
+    pub kin: i64,
+}
+
+/// Failed searches by (type index, anchor; None: every anchor), with their key and tick.
+#[derive(Clone, Debug, Default)]
+pub struct Failures {
+    map: std::collections::BTreeMap<(usize, Option<usize>), (FailKey, i64)>,
+}
+
+impl Failures {
+    pub fn remember(&mut self, t: usize, anchor: Option<usize>, key: FailKey, tick: i64) {
+        self.map.insert((t, anchor), (key, tick));
+    }
+
+    /// Whether build (t, anchor) is known to find no tile now: a failure of the type for every
+    /// anchor or of this anchor whose key is the current one and that is under `FORGET_AFTER`
+    /// ticks old. `from` is the anchor's start tile now. Stale entries are dropped.
+    pub fn known(&mut self, t: usize, anchor: usize, from: Option<(i32, i32)>, gone: u64, kin: i64, tick: i64) -> bool {
+        let mut hit = false;
+        for (k, want) in [((t, None), FailKey { from: None, gone, kin }), ((t, Some(anchor)), FailKey { from, gone, kin })] {
+            if let Some(&(key, at)) = self.map.get(&k) {
+                if key == want && tick - at < FORGET_AFTER && tick >= at {
+                    hit = true;
+                } else {
+                    self.map.remove(&k);
+                }
+            }
+        }
+        hit
+    }
+
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
 }
 
 // ---- the network ----
@@ -858,6 +916,10 @@ mod tests {
         t.one_only = vec![true, false];
         let m = mask(&acts, &t);
         assert!((0..8).all(|anchor| !m[index(&acts, Act::Build { t: 0, anchor })]));
+        (t.one_only, t.afford, t.wall) = (vec![false, false], vec![true, true], vec![false, true]);
+        let m = mask(&acts, &t);
+        assert!(m[index(&acts, Act::Build { t: 0, anchor: A_KEEP })]);
+        assert!((0..8).all(|anchor| !m[index(&acts, Act::Build { t: 1, anchor })]));
         assert!(m[index(&acts, Act::Sleep { k: 0, on: false })] && !m[index(&acts, Act::Sleep { k: 0, on: true })]);
     }
 
@@ -920,6 +982,44 @@ mod tests {
         assert_eq!(at("walking_now"), 0.25);
         assert_eq!(at("on_break"), 0.1);
         assert!(!n.iter().any(|x| x.ends_with(":same") && !x.starts_with("build")));
+    }
+
+    #[test]
+    fn a_failed_search_is_known_until_what_it_depended_on_changes() {
+        let mut f = Failures::default();
+        let key = FailKey { from: Some((10, 20)), gone: 3, kin: 0 };
+        f.remember(5, Some(A_TREES), key, 1000);
+        // The same start, nothing gone, younger than FORGET_AFTER: known.
+        assert!(f.known(5, A_TREES, Some((10, 20)), 3, 0, 1000));
+        assert!(f.known(5, A_TREES, Some((10, 20)), 3, 0, 1000 + FORGET_AFTER - 1));
+        // Another anchor or type: not known.
+        assert!(!f.known(5, A_KEEP, Some((10, 20)), 3, 0, 1100));
+        assert!(!f.known(6, A_TREES, Some((10, 20)), 3, 0, 1100));
+        // Old enough: forgotten (and stays forgotten).
+        assert!(!f.known(5, A_TREES, Some((10, 20)), 3, 0, 1000 + FORGET_AFTER));
+        assert!(!f.known(5, A_TREES, Some((10, 20)), 3, 0, 1100));
+        // A building gone, or the anchor moved: forgotten.
+        f.remember(5, Some(A_TREES), key, 1000);
+        assert!(!f.known(5, A_TREES, Some((10, 20)), 4, 0, 1100));
+        assert_eq!(f.len(), 0);
+        f.remember(5, Some(A_TREES), key, 1000);
+        assert!(!f.known(5, A_TREES, Some((11, 20)), 3, 0, 1100));
+        // A new game's earlier tick (a load): not known.
+        f.remember(5, Some(A_TREES), key, 1000);
+        assert!(!f.known(5, A_TREES, Some((10, 20)), 3, 0, 900));
+    }
+
+    #[test]
+    fn a_type_beside_its_own_kind_fails_for_every_anchor_until_one_more_stands() {
+        let mut f = Failures::default();
+        f.remember(2, None, FailKey { from: None, gone: 0, kin: 7 }, 500);
+        for a in 0..ANCHORS.len() {
+            assert!(f.known(2, a, Some((a as i32, 0)), 0, 7, 600), "anchor {a}");
+        }
+        assert!(!f.known(1, A_KEEP, Some((0, 0)), 0, 7, 600));
+        // One more of its kind: offered again.
+        assert!(!f.known(2, A_KEEP, Some((0, 0)), 0, 8, 600));
+        assert!(!f.known(2, A_KEEP, Some((0, 0)), 0, 7, 600));
     }
 
     /// A 2-input, 2-2 hidden, 3-action network worked out by hand.
