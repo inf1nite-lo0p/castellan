@@ -496,6 +496,11 @@ pub fn sound_off(l: &Layout) {
     unsafe { bink_silent(l) };
 }
 
+/// Whether videos play without sound (`bink_silent` was done in this game process).
+pub fn videos_silent(l: &Layout) -> bool {
+    Ty::I32.read(l.bink_sound_open.1).is_some_and(|v| !(0x3000_0000..0x3010_0000).contains(&(v as u32)))
+}
+
 unsafe fn bink_silent(l: &Layout) {
     let (call, slot) = l.bink_sound_open;
     let call_bytes = [0xFF, 0x15, slot as u8, (slot >> 8) as u8, (slot >> 16) as u8, (slot >> 24) as u8];

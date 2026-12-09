@@ -1134,7 +1134,7 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
                 Some("off") => gamethread::run(move || schedule::sound_off(l))?,
                 Some(other) => return Err(format!("sound takes off, not {other:?}")),
             }
-            done(ok().bool("sound", schedule::sound_on(l)).finish())
+            done(ok().bool("sound", schedule::sound_on(l)).bool("videos", !schedule::videos_silent(l)).finish())
         }
         "savediff" => {
             // savediff SLOT [MAX]: what differs between a saved game and now (pointer words).
