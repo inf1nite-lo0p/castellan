@@ -45,6 +45,8 @@ pub enum Action {
     Snapshot { units: bool, buildings: bool, works: bool, detail: bool, prints: bool, workers: bool, econ: u32, nature: u8 },
     /// Save the game into a slot at the end of this tick (`schedule::Saved`); plan only.
     Save(usize),
+    /// Research: write the data section to a file (det.rs).
+    Dump(String),
 }
 
 /// `snapshot` options for the economy tables.
@@ -271,6 +273,7 @@ impl Action {
                 }
                 Action::Save(slot as usize)
             }
+            "dumpat" => Action::Dump(req.str(0, "tag")?.to_string()),
             _ => return Ok(None),
         }))
     }
@@ -551,6 +554,10 @@ impl Action {
                     o = o.raw(name, &v);
                 }
                 Ok(Outcome::Snapshot(o.finish()))
+            }
+            Action::Dump(ref tag) => {
+                let path = crate::det::dump(tag)?;
+                Ok(Outcome::Snapshot(Obj::new().bool("ok", true).str("path", &path).finish()))
             }
             Action::Save(slot) => {
                 offline(l)?;

@@ -324,7 +324,7 @@ static SAVES: AtomicU32 = AtomicU32::new(0);
 static LOADS: AtomicU32 = AtomicU32::new(0);
 
 /// The game's writable data section: (address, size), from the headers of its image.
-fn data_section() -> Option<(u32, u32)> {
+pub fn data_section() -> Option<(u32, u32)> {
     const BASE: u32 = 0x40_0000;
     let u32_at = |a: u32| Ty::I32.read(a).map(|v| v as u32);
     let pe = BASE + u32_at(BASE + 0x3C)?;
@@ -524,7 +524,13 @@ unsafe extern "thiscall" fn tick_hook(this: u32) {
         }
         g.0 = Some(now);
     }
+    let t0 = if l.is_null() { -1 } else { Ty::I32.read((*l).tick).unwrap_or(-1) };
+    if !l.is_null() {
+        let _ = catch_unwind(AssertUnwindSafe(|| crate::steady::tick(&*l, t0)));
+    }
+    crate::det::before(t0);
     orig(this);
+    crate::det::after();
     TICK_NS.fetch_add(now.elapsed().as_nanos() as u64, Ordering::Relaxed);
     TICKS.fetch_add(1, Ordering::Relaxed);
     if !l.is_null() {
@@ -783,6 +789,7 @@ pub fn install(l: &'static Layout) -> Result<(), String> {
             l.fn_tick
         ));
     }
+    crate::steady::install(l)?;
     ORIG.store(target, Ordering::Release);
     write_call(site, tick_hook as unsafe extern "thiscall" fn(u32) as usize as u32)
 }
@@ -797,6 +804,7 @@ pub fn uninstall(l: &Layout) -> Result<(), String> {
     }
     write_call(l.tick_call, l.fn_tick)?;
     ORIG.store(0, Ordering::Release);
+    crate::steady::uninstall(l)?;
     Ok(())
 }
 

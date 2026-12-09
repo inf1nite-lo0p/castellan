@@ -24,6 +24,8 @@ mod econ;
 mod events;
 mod people;
 mod why;
+mod det;
+mod steady;
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};

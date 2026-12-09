@@ -1097,7 +1097,33 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
             // perf: ticks run and the time spent inside the game's tick step (the rest of the
             // wall time goes to drawing, input and waiting).
             let (ticks, ns) = schedule::perf();
-            done(ok().int("ticks", ticks as i64).int("tick_us", (ns / 1000) as i64).raw("gaps", &schedule::gaps()).finish())
+            let (rebuilds, rns) = crate::steady::cost();
+            done(ok().int("ticks", ticks as i64).int("tick_us", (ns / 1000) as i64).raw("gaps", &schedule::gaps())
+                .int("effect_list_rebuilds", rebuilds as i64).int("effect_list_us", (rns / 1000) as i64).finish())
+        }
+        "det" => {
+            let (trace, events) = crate::det::json();
+            done(ok().raw("trace", &trace).raw("events", &events).finish())
+        }
+        "steady" => {
+            // steady [on|off]: whether the effect-tile list is rebuilt on ticks (default on;
+            // off leaves it to the minimap, as the game does). See steady.rs.
+            let l = layout()?;
+            match req.args.first().copied() {
+                Some("on") => {
+                    crate::steady::set_first(req.args.get(1).and_then(|v| v.parse().ok()).unwrap_or(0));
+                    gamethread::run(move || crate::steady::set(l, true))??
+                }
+                Some("off") => gamethread::run(move || crate::steady::set(l, false))??,
+                None => {}
+                Some(o) => return Err(format!("steady takes on or off, not {o:?}")),
+            }
+            done(ok().bool("steady", crate::steady::is_on()).finish())
+        }
+        "dump" => {
+            let tag = req.str(0, "tag")?.to_string();
+            let path = gamethread::run(move || crate::det::dump(&tag))??;
+            done(ok().str("path", &path).finish())
         }
         "saved" => {
             // saved: [[slot, tick, bytes]...]; saved drop [SLOT]: free one slot, or all.
