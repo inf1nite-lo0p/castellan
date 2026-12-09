@@ -16,7 +16,9 @@
 //! --demo N (offline, with N made-up cameras), --tab cameras|replays|training, --open FILE|RUN:ID,
 //! --no-hide, --runs DIR, --replays DIR, --play (play the opened game once the manager is up),
 //! --shot FILE.bmp (save a picture of the window after a few seconds, then close: implies --offline),
-//! --story FILE|RUN:ID [--out FILE] (print one game in words and exit).
+//! --story FILE|RUN:ID [--out FILE] (print one game in words and exit),
+//! --series RUN [--index DIR] [--out FILE] (index the run's log as the Training tab does, into its
+//! own index folder, and print the last points of each chart's series, the time and the memory).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod browse;
@@ -407,6 +409,73 @@ fn story_cli(what: &str) -> Result<String, String> {
     Ok(out)
 }
 
+/// `--series`: what the Training tab would draw for one run, without a window (to check the
+/// figures against the log). The index goes to --index DIR (a temporary folder by default), never
+/// to the running console's own.
+fn series_cli(run: &str) -> Result<String, String> {
+    use std::fmt::Write as _;
+    let t0 = Instant::now();
+    let dir = runs::runs_dir().ok_or("no runs folder (--runs DIR)")?.join(run);
+    let cache = arg("--index").map(PathBuf::from).unwrap_or_else(|| std::env::temp_dir().join("shc-console-series")).join(format!("{run}.tsv"));
+    let mut ix = runs::Index::open(dir.join("games.jsonl"), cache);
+    let had = ix.rows.len();
+    ix.update(|_| {})?;
+    let read = t0.elapsed();
+    let games = Arc::new(std::mem::take(&mut ix.rows));
+    let rechecks = std::fs::read_to_string(dir.join("rechecks.jsonl")).map(|t| train::read_rechecks(&t)).unwrap_or_default();
+    let t1 = Instant::now();
+    let d = train::deep_of(games.clone(), &rechecks);
+    let csv = std::fs::read_to_string(man::dir().join(format!("train-{run}.csv"))).ok();
+    let c = train::charts_for(run, csv.as_deref(), &games);
+    let built = t1.elapsed();
+    let (ws, peak, private) = win::memory();
+    let mut out = String::new();
+    let mb = |b: usize| b as f64 / 1048576.0;
+    let _ = writeln!(out, "{run}: {} games indexed ({had} from the cache) in {:.1} s; charts built in {:.0} ms; progress file: {}", games.len(), read.as_secs_f32(), built.as_secs_f64() * 1000.0, if csv.is_some() { "yes" } else { "no" });
+    let _ = writeln!(out, "memory: working set {:.0} MB, peak {:.0} MB, private {:.0} MB", mb(ws), mb(peak), mb(private));
+    let tail = |name: &str, s: &[[f64; 2]], out: &mut String| {
+        let pts: Vec<String> = s.iter().rev().take(4).rev().map(|p| format!("({:.2}, {:.3})", p[0], p[1])).collect();
+        let _ = writeln!(out, "{name:<16} {:>5} pts  {}", s.len(), pts.join(" "));
+    };
+    tail("act_half", &d.act_half, &mut out);
+    tail("act_90", &d.act_90, &mut out);
+    tail("refused%", &d.refused, &mut out);
+    let _ = writeln!(out, "best game        {:?}", d.best_game);
+    tail("in_best_people", &d.in_best_people, &mut out);
+    tail("in_best_gold", &d.in_best_gold, &mut out);
+    tail("in_avg_people", &d.in_avg_people, &mut out);
+    tail("in_avg_gold", &d.in_avg_gold, &mut out);
+    tail("recheck%", &d.recheck, &mut out);
+    let _ = writeln!(out, "rechecks         {} of {} different", d.rechecks.1, d.rechecks.0);
+    tail("log_best", &c.log_best, &mut out);
+    let _ = writeln!(out, "doublings        {:?}", c.doublings.iter().map(|(g, d)| format!("{g}:{d:+.2}")).collect::<Vec<_>>());
+    tail("best_gold%", &c.best_gold, &mut out);
+    tail("best_people%", &c.best_people, &mut out);
+    tail("avg_gold%", &c.avg_gold, &mut out);
+    tail("avg_people%", &c.avg_people, &mut out);
+    tail("frontier", &c.frontier, &mut out);
+    let _ = writeln!(out, "frontier records {}", c.frontier_marks.len());
+    tail("per_1000", &c.per_1000, &mut out);
+    tail("best_by_cells", &c.best_by_cells, &mut out);
+    tail("new_front%", &c.new_front, &mut out);
+    tail("new_behind%", &c.new_behind, &mut out);
+    let _ = writeln!(out, "end_dots         {} pts", c.end_dots.len());
+    tail("kept%", &c.success, &mut out);
+    tail("kept% slow", &c.success_slow, &mut out);
+    let _ = writeln!(out, "bursts           {} covering {:.1}% of games, {} of {} new bests inside: {:?}", c.bursts.len(), c.burst_bests.1, c.burst_bests.0, c.bests.len(), c.bursts.iter().take(12).collect::<Vec<_>>());
+    if let Some(v) = std::fs::read(dir.join("insights.json")).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()) {
+        let i = train::read_insights(&v);
+        let _ = writeln!(out, "insights         {} games, top cut {:.2} ({} / {})", i.games, i.top_cut, i.top_n, i.rest_n);
+        let _ = writeln!(out, "  gold           {:?}", i.gold);
+        let _ = writeln!(out, "  caps           {:?}", i.caps.as_ref().map(|c| (&c.0, c.1.iter().map(|v| v.last().copied()).collect::<Vec<_>>(), c.2.iter().map(|v| v.last().copied()).collect::<Vec<_>>())));
+        for (r, pts) in &i.refusals {
+            tail(&format!("  refused {r}"), pts, &mut out);
+        }
+        let _ = writeln!(out, "  first_change   {:?}", i.first_change);
+    }
+    Ok(out)
+}
+
 impl browse::Browser {
     /// The opened game's way to play, once it is read.
     fn loaded_play(&self) -> Option<story::Play> {
@@ -415,6 +484,16 @@ impl browse::Browser {
 }
 
 fn main() -> eframe::Result<()> {
+    if let Some(run) = arg("--series") {
+        let text = series_cli(&run).unwrap_or_else(|e| format!("error: {e}\n"));
+        match arg("--out") {
+            Some(p) => {
+                let _ = std::fs::write(p, text);
+            }
+            None => print!("{text}"),
+        }
+        return Ok(());
+    }
     if let Some(what) = arg("--story") {
         let text = story_cli(&what).unwrap_or_else(|e| format!("error: {e}\n"));
         match arg("--out") {
