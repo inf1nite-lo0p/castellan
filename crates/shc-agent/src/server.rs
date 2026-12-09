@@ -149,7 +149,7 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
             let action = Action::parse(l, req)?.ok_or("not an action")?;
             offline(l)?;
             let out = gamethread::run(move || action.apply(l))??;
-            let Outcome::Build { player, size, before } = out else { unreachable!() };
+            let Outcome::Build { player, size, before, .. } = out else { unreachable!() };
             let (ty, x, y) = (req.int(0, "type")?, req.int(1, "x")?, req.int(2, "y")?);
             // The game runs the command on its next update; wait for the new record to appear.
             let reply = ok().int("type", ty).int("x", x).int("y", y).int("size", size as i64);

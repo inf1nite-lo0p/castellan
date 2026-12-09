@@ -14,7 +14,10 @@ use crate::server::{game_text, good_arg, local_player, offline, placement, queue
 
 /// One player action, checked and ready to run.
 pub enum Action {
-    Build { ty: i32, x: i32, y: i32 },
+    /// `near` > 0: if the game refuses the building at x, y, the nearest tile within that many
+    /// tiles where it allows it (rings outwards, each in a fixed order), as a player who finds
+    /// the spot taken puts it beside.
+    Build { ty: i32, x: i32, y: i32, near: i32 },
     Delete { id: u32 },
     Tax(i32),
     Rations(i32),
@@ -54,7 +57,7 @@ pub const ECON_OPTIONS: [&str; 7] = ["economy", "prices", "taxes", "campfire", "
 
 /// What an action did, for callers that then wait for the game to apply it.
 pub enum Outcome {
-    Build { player: u32, size: i32, before: Vec<Record> },
+    Build { player: u32, size: i32, before: Vec<Record>, x: i32, y: i32 },
     Delete { stamp: i64 },
     Tax(i64),
     Rations(i64),
@@ -70,7 +73,7 @@ impl Outcome {
     /// A short JSON reply, for the plan's results.
     pub fn json(&self) -> String {
         match self {
-            Outcome::Build { size, .. } => ok().int("size", *size as i64).finish(),
+            Outcome::Build { size, x, y, .. } => ok().int("size", *size as i64).int("x", *x as i64).int("y", *y as i64).finish(),
             Outcome::Delete { .. } | Outcome::Sleep | Outcome::Command => ok().finish(),
             Outcome::Tax(v) => ok().int("tax", *v).finish(),
             Outcome::Rations(v) => ok().int("rations", *v).finish(),
@@ -97,7 +100,19 @@ impl Action {
                 if l.unsupported_build_types.iter().any(|&(a, b)| (a as i64..=b as i64).contains(&ty)) {
                     return Err(format!("building type {ty} needs extra parameters that are not mapped yet"));
                 }
-                Action::Build { ty: ty as i32, x: x as i32, y: y as i32 }
+                // build TYPE X Y [near R]
+                let near = match req.args.get(3) {
+                    Some(&"near") => {
+                        let r = req.int(4, "tiles (1..=40)")?;
+                        if !(1..=40).contains(&r) {
+                            return Err("near takes 1..=40 tiles".into());
+                        }
+                        r as i32
+                    }
+                    Some(o) => return Err(format!("build TYPE X Y [near R], not {o:?}")),
+                    None => 0,
+                };
+                Action::Build { ty: ty as i32, x: x as i32, y: y as i32, near }
             }
             "delete" => {
                 let id = req.int(0, "building id (from `buildings`)")?;
@@ -282,17 +297,50 @@ impl Action {
     pub fn apply(&self, l: &'static Layout) -> Result<Outcome, String> {
         offline(l)?;
         match *self {
-            Action::Build { ty, x, y } => {
+            Action::Build { ty, x, y, near } => {
                 let player = local_player(l)?;
                 unsafe {
+                    let afford: unsafe extern "thiscall" fn(u32, i32, i32, i32) -> i32 =
+                        std::mem::transmute(l.fn_can_afford as usize);
+                    let (mut x, mut y) = (x, y);
                     let size = match placement(l, player as i32, ty, x, y)? {
                         Placement::Allowed(size) => size,
                         Placement::Refused { reason, text } => {
-                            return Err(format!("the game refuses {ty} at {x},{y}: {text} (reason {reason})"))
+                            // (Its cost first: looking around is for a building that can be paid for.)
+                            if near > 0 && afford(l.costs, ty, player as i32, 0) == 0 {
+                                return Err(format!("cannot afford building type {ty} (goods must be in your stores)"));
+                            }
+                            let mut found = None;
+                            'rings: for r in 1..=near {
+                                for dy in -r..=r {
+                                    for dx in -r..=r {
+                                        if dx.abs().max(dy.abs()) != r {
+                                            continue;
+                                        }
+                                        let (nx, ny) = (x + dx, y + dy);
+                                        if !(0..=400).contains(&nx) || !(0..=400).contains(&ny) {
+                                            continue;
+                                        }
+                                        if let Placement::Allowed(size) = placement(l, player as i32, ty, nx, ny)? {
+                                            found = Some((nx, ny, size));
+                                            break 'rings;
+                                        }
+                                    }
+                                }
+                            }
+                            match found {
+                                Some((nx, ny, size)) => {
+                                    x = nx;
+                                    y = ny;
+                                    size
+                                }
+                                None if near > 0 => {
+                                    return Err(format!("the game refuses {ty} at {x},{y} and within {near} tiles of it: {text} (reason {reason})"))
+                                }
+                                None => return Err(format!("the game refuses {ty} at {x},{y}: {text} (reason {reason})")),
+                            }
                         }
                     };
-                    let afford: unsafe extern "thiscall" fn(u32, i32, i32, i32) -> i32 =
-                        std::mem::transmute(l.fn_can_afford as usize);
                     if afford(l.costs, ty, player as i32, 0) == 0 {
                         return Err(format!("cannot afford building type {ty} (goods must be in your stores)"));
                     }
@@ -304,7 +352,7 @@ impl Action {
                         &[x, y, ty, size, read(l.ui_build_param5), read(l.ui_build_param6)],
                     );
                     crate::ledger::built(l);
-                    Ok(Outcome::Build { player, size, before })
+                    Ok(Outcome::Build { player, size, before, x, y })
                 }
             }
             Action::Delete { id } => {

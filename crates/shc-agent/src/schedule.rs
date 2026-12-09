@@ -590,8 +590,8 @@ fn run_due(l: &'static Layout) {
             } else {
                 match e.action.apply(l) {
                     Ok(out) => {
-                        if let Action::Build { ty, x, y } = e.action {
-                            crate::people::placed(l, ty, x, y, at, tick);
+                        if let (Action::Build { ty, .. }, crate::actions::Outcome::Build { x, y, .. }) = (&e.action, &out) {
+                            crate::people::placed(l, *ty, *x, *y, at, tick);
                         }
                         o.bool("ok", true).raw("reply", &out.json()).finish()
                     }
@@ -705,7 +705,7 @@ fn run_queue(l: &'static Layout) {
                                     if build {
                                         built = true;
                                         p.last_build = Some(tick);
-                                        if let Action::Build { ty, x, y } = a {
+                                        if let (Action::Build { ty, .. }, crate::actions::Outcome::Build { x, y, .. }) = (a, &out) {
                                             crate::people::placed(l, *ty, *x, *y, since, tick);
                                         }
                                     }
@@ -1180,7 +1180,7 @@ fn run_rules(l: &'static Layout) {
                         if build {
                             built = true;
                             *last_build = Some(tick);
-                            if let Action::Build { ty, x, y } = a {
+                            if let (Action::Build { ty, .. }, crate::actions::Outcome::Build { x, y, .. }) = (a, &out) {
                                 crate::people::placed(l, *ty, *x, *y, since, tick);
                             }
                         }
