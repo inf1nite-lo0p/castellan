@@ -55,6 +55,28 @@ pub enum Action {
 /// `snapshot` options for the economy tables.
 pub const ECON_OPTIONS: [&str; 7] = ["economy", "prices", "taxes", "campfire", "things", "events", "timeline"];
 
+/// Buildings ordered in the last few ticks: (tick, x, y, size). The game puts an ordered building
+/// on the map a tick or two later; until then `placement` does not see it.
+static ORDERED: std::sync::Mutex<Vec<(i64, i32, i32, i32)>> = std::sync::Mutex::new(Vec::new());
+
+fn ordered(now: i64, x: i32, y: i32, size: i32) {
+    let mut o = ORDERED.lock().unwrap_or_else(|e| e.into_inner());
+    o.retain(|b| (0..4).contains(&(now - b.0)));
+    o.push((now, x, y, size));
+}
+
+fn just_ordered(now: i64) -> bool {
+    let o = ORDERED.lock().unwrap_or_else(|e| e.into_inner());
+    o.iter().any(|b| (0..2).contains(&(now - b.0)))
+}
+
+/// Whether a building of `size` at x, y could overlap one ordered within the last 4 ticks
+/// (judged widely: closer than the larger of the two sizes on both axes).
+fn taken(now: i64, x: i32, y: i32, size: i32) -> bool {
+    let o = ORDERED.lock().unwrap_or_else(|e| e.into_inner());
+    o.iter().any(|b| (0..4).contains(&(now - b.0)) && (b.1 - x).abs() < size.max(b.3) && (b.2 - y).abs() < size.max(b.3))
+}
+
 /// What an action did, for callers that then wait for the game to apply it.
 pub enum Outcome {
     Build { player: u32, size: i32, before: Vec<Record>, x: i32, y: i32 },
@@ -303,7 +325,22 @@ impl Action {
                     let afford: unsafe extern "thiscall" fn(u32, i32, i32, i32) -> i32 =
                         std::mem::transmute(l.fn_can_afford as usize);
                     let (mut x, mut y) = (x, y);
-                    let size = match placement(l, player as i32, ty, x, y)? {
+                    let now = Ty::I32.read(l.tick).unwrap_or(0);
+                    // One at a time: a building ordered this tick or the one before has not been paid
+                    // for yet, so the stores still show its cost. A `near` build waits its turn (the
+                    // plan's lanes already place one building every two ticks).
+                    if near > 0 && just_ordered(now) {
+                        return Err(format!("cannot afford building type {ty} yet (another building was ordered this moment)"));
+                    }
+                    // A building ordered a moment ago is not on the map yet: a `near` build must
+                    // not take its ground (the game would drop the second one without a word).
+                    let first = match placement(l, player as i32, ty, x, y)? {
+                        Placement::Allowed(size) if near > 0 && taken(now, x, y, size) => {
+                            Placement::Refused { reason: 0, text: "another building was just ordered here".into() }
+                        }
+                        v => v,
+                    };
+                    let size = match first {
                         Placement::Allowed(size) => size,
                         Placement::Refused { reason, text } => {
                             // (Its cost first: looking around is for a building that can be paid for.)
@@ -322,6 +359,9 @@ impl Action {
                                             continue;
                                         }
                                         if let Placement::Allowed(size) = placement(l, player as i32, ty, nx, ny)? {
+                                            if taken(now, nx, ny, size) {
+                                                continue;
+                                            }
                                             found = Some((nx, ny, size));
                                             break 'rings;
                                         }
@@ -352,6 +392,7 @@ impl Action {
                         &[x, y, ty, size, read(l.ui_build_param5), read(l.ui_build_param6)],
                     );
                     crate::ledger::built(l);
+                    ordered(now, x, y, size);
                     Ok(Outcome::Build { player, size, before, x, y })
                 }
             }
