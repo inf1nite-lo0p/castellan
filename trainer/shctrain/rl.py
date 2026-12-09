@@ -34,7 +34,7 @@ from . import space as SPACE
 from .paths import RUNS
 
 DEFAULTS = {"every": 100, "home": 100, "hidden": 256, "games": 128, "lr": 3e-4, "entropy": 0.01,
-            "curiosity": 0.003, "epochs": 10, "batch": 512, "seed": 5}
+            "curiosity": 0.003, "epochs": 10, "batch": 512, "quiet": 0.9, "seed": 5}
 BUILD_ANCHORS = 8
 
 
@@ -100,7 +100,7 @@ class Run:
             self.spec = json.load(open(os.path.join(self.dir, "spec.json")))
         torch.manual_seed(self.st["seed"])
         d, a, h = self.spec["n_obs"], self.spec["n_act"], self.st["hidden"]
-        self.policy, self.critic, self.curious = L.Policy(d, a, h).to(self.device), L.Critic(d, h).to(self.device), L.Curiosity(d).to(self.device)
+        self.policy, self.critic, self.curious = L.Policy(d, a, h, quiet=self.st.get("quiet")).to(self.device), L.Critic(d, h).to(self.device), L.Curiosity(d).to(self.device)
         self.opt = torch.optim.Adam(list(self.policy.parameters()) + list(self.critic.parameters()), self.st["lr"])
         self.round, self.games, self.best = 0, 0, None
         self.net = os.path.join(self.dir, "net.pt")

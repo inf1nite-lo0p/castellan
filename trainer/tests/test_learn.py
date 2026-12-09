@@ -51,6 +51,16 @@ class Choosing(unittest.TestCase):
         probs = p.dist(torch.randn(50, 6), torch.ones(50, 9)).probs
         self.assertLess((probs - 1 / 9).abs().max().item(), 0.02)
 
+    def test_a_quiet_network_mostly_does_nothing_at_first_and_favours_no_action(self):
+        torch.manual_seed(0)
+        p = L.Policy(6, 400, hidden=16, quiet=0.9)
+        mask = torch.zeros(200, 400)
+        mask[:, :190] = 1
+        probs = p.dist(torch.randn(200, 6), mask).probs
+        self.assertAlmostEqual(probs[:, 0].mean().item(), 0.9, delta=0.02)
+        rest = probs[:, 1:190]
+        self.assertLess((rest.max() / rest.min()).item(), 1.2)      # the rest: as likely as each other
+
     def test_the_layers_are_what_the_agent_needs(self):
         p = L.Policy(6, 9, hidden=16)
         self.assertEqual([(tuple(w.shape), tuple(b.shape)) for w, b in p.layers()], [((16, 6), (16,)), ((16, 16), (16,)), ((9, 16), (9,))])

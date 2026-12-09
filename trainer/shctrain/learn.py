@@ -50,12 +50,18 @@ def advantages(rew, val, gamma=1.0, lam=0.95):
 
 
 class Policy(nn.Module):
-    def __init__(self, obs, actions, hidden=256):
+    def __init__(self, obs, actions, hidden=256, quiet=None, usual=190):
+        """quiet: the chance a new network gives "nothing" (action 0) at a decision with `usual`
+        possible actions; None: the same as any other action. It says how OFTEN he acts at
+        first, not what he does: with 239 decisions a game and every one an action, no single
+        action's effect can be told from the other 238's, and nothing is learned."""
         super().__init__()
         self.body = nn.Sequential(nn.Linear(obs, hidden), nn.Tanh(), nn.Linear(hidden, hidden), nn.Tanh(), nn.Linear(hidden, actions))
         nn.init.zeros_(self.body[-1].bias)
         with torch.no_grad():
             self.body[-1].weight.mul_(0.01)      # (start close to "every possible action is as likely")
+            if quiet:
+                self.body[-1].bias[0] = math.log(quiet / (1 - quiet) * (usual - 1))
 
     def dist(self, obs, mask):
         """The choice among the possible actions (mask: 1 possible)."""
