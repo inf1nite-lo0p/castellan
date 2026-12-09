@@ -598,9 +598,11 @@ fn run_due(l: &'static Layout) {
                     }
                     // A building on a tick is placed on the first tick from then that its cost
                     // is in the stores, as a player who decides to build and has to wait would.
+                    // (And an order at the market, while no marketplace stands: a player has
+                    // nothing to click until it does.)
                     Err(err)
-                        if err.starts_with("cannot afford")
-                            && matches!(e.action, Action::Build { .. })
+                        if ((err.starts_with("cannot afford") && matches!(e.action, Action::Build { .. }))
+                            || err.starts_with("you have no marketplace"))
                             && tick.saturating_sub(*e.since.get_or_insert(tick)) < patience =>
                     {
                         let order = p.next;
@@ -1200,6 +1202,9 @@ fn run_rules(l: &'static Layout) {
                         Some(Ok(out.json()))
                     }
                     Err(e) if e.starts_with("cannot afford") && !late => None,
+                    // A rule's order at the market while no marketplace stands is not given (the
+                    // rule looks again at its next turn), as a player has nothing to click.
+                    Err(e) if e.starts_with("you have no marketplace") => None,
                     Err(e) => Some(Err(e)),
                 }
             };
