@@ -21,11 +21,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
-use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Pos2, Rect, RichText, Sense, Stroke, Vec2};
+use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Pos2, Rect, RichText, Sense, Stroke};
 use serde_json::Value;
 
 use crate::data::commas;
-use crate::{ACCENT, BG, DIM, FG, PANEL, RESEARCH};
+use crate::{ACCENT, DIM, FG, RESEARCH};
 
 // ---- what a why file says ---------------------------------------------------------------------
 
@@ -1607,10 +1607,6 @@ fn flag(name: &str) -> bool {
     std::env::args().any(|a| a == name)
 }
 
-#[allow(dead_code)]
-fn _unused(_: Vec2, _: Pos2) -> Color32 {
-    BG.lerp_to_gamma(PANEL, 0.5)
-}
 
 #[cfg(test)]
 mod tests {

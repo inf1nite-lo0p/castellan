@@ -120,6 +120,8 @@ pub struct Play {
 
 #[derive(Clone, Debug, Default)]
 pub struct Story {
+    /// The game's tax table from the record ([level, popularity, gold per 10 people]), when it has one.
+    pub taxes: Option<Vec<[i64; 3]>>,
     pub title: String,
     pub source: String,
     pub run: Option<String>,
@@ -831,6 +833,13 @@ pub fn reason(why: Option<&Value>, err: &str) -> String {
 /// refused step gets the game's reason, and a step on an exact tick whose result the log does not
 /// say gets it from the trace. A step with no record keeps "refused by the game".
 pub fn add_reasons(st: &mut Story, frames: &Value) {
+    let t = &frames["once"]["taxes"];
+    if t["columns"].as_str() == Some("level popularity gold_per_10_people") {
+        let rows: Vec<[i64; 3]> = t["levels"].as_array().map(|a| a.iter().filter_map(|r| Some([i(&r[0])?, i(&r[1])?, i(&r[2])?])).collect()).unwrap_or_default();
+        if !rows.is_empty() {
+            st.taxes = Some(rows);
+        }
+    }
     let Some(trace) = frames["trace"].as_array() else { return };
     let whys: Vec<(i64, String, &Value)> = frames["whys"].as_array().map(|a| a.iter().filter_map(|w| Some((i(&w[0])?, s(&w[1]), &w[2]))).collect()).unwrap_or_default();
     // [tick, cmd, ok, lane, error]

@@ -135,6 +135,49 @@ pub fn tax(level: i64) -> String {
     }
 }
 
+/// The game's names of the tax levels 0..11 (its keep panel: shcbot/labels.py, read off the screen).
+pub const TAX_NAMES: [&str; 12] =
+    ["generous bribe", "large bribe", "small bribe", "no taxes", "low", "average", "high", "mean", "extortionate", "downright cruel", "even crueler", "crueler than cruel"];
+/// The game's tax table as the agent records it once a game (frames.jsonl.gz once.taxes, columns
+/// "level popularity gold_per_10_people"): for a record without it. Checked against run econ3's
+/// record; the popularity column is also what atlas/mechanics/population.md measured in lab games
+/// (except level 0, which gave +1 there: the game pays the bribe only when there is gold).
+pub const TAX_TABLE: [[i64; 3]; 12] =
+    [[0, 7, -10], [1, 5, -8], [2, 3, -6], [3, 1, 0], [4, -2, 6], [5, -4, 8], [6, -6, 10], [7, -8, 12], [8, -12, 14], [9, -16, 16], [10, -20, 18], [11, -24, 20]];
+/// Rations 0..4: the popularity they give (measured: atlas/mechanics/population.md) and what each
+/// person eats (atlas/mechanics/food.md: 0, 0.5, 1, 1.5, 2 portions).
+pub const RATION_POPULARITY: [i64; 5] = [-8, -4, 0, 4, 8];
+pub const RATION_EATS: [&str; 5] = ["eats nothing", "eats half a portion", "eats one portion", "eats 1.5 portions", "eats two portions"];
+
+/// What a tax or rations step means: (title, popularity it gives, the rest in words, where the
+/// numbers are from). `taxes`: the game's own table from the record, when it has one.
+pub fn meaning(cmd: &str, taxes: Option<&[[i64; 3]]>) -> Option<(String, i64, String, &'static str)> {
+    let p: Vec<&str> = cmd.split_whitespace().collect();
+    let level = |k: usize| p.get(k).and_then(|v| v.parse::<i64>().ok());
+    let (kind, n) = match p.first().copied() {
+        Some("tax") => ("tax", level(1)?),
+        Some("rations") => ("rations", level(1)?),
+        Some("command") if p.get(1) == Some(&"34") => ("tax", level(2)?),
+        _ => return None,
+    };
+    if kind == "rations" {
+        let k = usize::try_from(n).ok().filter(|&k| k < 5)?;
+        return Some((format!("Rations: {}", RATIONS[k]), RATION_POPULARITY[k], format!("each person {}", RATION_EATS[k]), "measured in lab games (atlas/mechanics/population.md, food.md)"));
+    }
+    let k = usize::try_from(n).ok().filter(|&k| k < 12)?;
+    let (row, from) = match taxes.and_then(|t| t.iter().find(|r| r[0] == n)) {
+        Some(r) => (*r, "the game's tax table, recorded in this game"),
+        None => (TAX_TABLE[k], "the game's tax table (as recorded in run econ3)"),
+    };
+    let gold = match row[2].cmp(&0) {
+        std::cmp::Ordering::Greater => format!("+{} gold per 10 people", row[2]),
+        std::cmp::Ordering::Less => format!("pays {} gold per 10 people", -row[2]),
+        std::cmp::Ordering::Equal => "no gold".to_string(),
+    };
+    let title = if k < 3 { format!("Tax: {}", TAX_NAMES[k]) } else if k == 3 { "Tax: none".to_string() } else { format!("Tax: {}", TAX_NAMES[k]) };
+    Some((title, row[1], gold, from))
+}
+
 pub fn rations(level: i64) -> String {
     RATIONS.get(level as usize).map(|r| format!("{r} rations")).unwrap_or_else(|| format!("rations level {level}"))
 }
@@ -280,6 +323,17 @@ mod tests {
         assert_eq!(describe("at 23111 market sell iron 10").1, "Sell 50 iron (10 batches of 5)");
         assert_eq!(describe("market buy meat 1").1, "Buy 5 meat (1 batch of 5)");
         assert_eq!(describe("tax 11").1, "Set tax 8");
+        let m = meaning("tax 6", None).unwrap();
+        assert_eq!((m.0.as_str(), m.1, m.2.as_str()), ("Tax: high", -6, "+10 gold per 10 people"));
+        let m = meaning("command 34 1 0 0 0 0 0", None).unwrap();
+        assert_eq!((m.0.as_str(), m.1, m.2.as_str()), ("Tax: large bribe", 5, "pays 8 gold per 10 people"));
+        assert_eq!(meaning("tax 3", None).unwrap().0, "Tax: none");
+        // the record's own table first
+        let own = [[6, -7, 11]];
+        assert_eq!(meaning("tax 6", Some(&own)).unwrap().1, -7);
+        let m = meaning("rations 3", None).unwrap();
+        assert_eq!((m.0.as_str(), m.1), ("Rations: extra", 4));
+        assert!(meaning("rations 9", None).is_none() && meaning("tax 12", None).is_none() && meaning("build 1 2 3", None).is_none());
         assert_eq!(describe("tax 3").1, "Set no tax");
         assert_eq!(describe("tax 0").1, "Set bribe 3");
         assert_eq!(describe("rations 4").1, "Set double rations");
