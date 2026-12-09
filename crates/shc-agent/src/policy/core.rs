@@ -462,6 +462,13 @@ pub fn spec_hash(names: &[String], acts: &[String]) -> u32 {
 /// by an order that never stood freed, a walker stepping off).
 pub const FORGET_AFTER: i64 = 1200;
 
+/// A failed search from one start is taken to hold for a start up to this many tiles away (on
+/// either axis): the search covered the box `NEAR` tiles round the old start, and a box round a
+/// start this close lies over 80% inside it (what it adds is the outer strips of its box, 33..40
+/// tiles from the start). Without it the `last`
+/// anchor, which moves with almost every decision, forgot each failure at once.
+pub const MOVED_WITHIN: i32 = 8;
+
 /// What a failed search's answer depended on, as far as the agent tracks it: where it started
 /// (the anchor's tile moved into home; None for a type placed only beside its own kind, whose
 /// search does not depend on the anchor), how many of the player's buildings had gone (a removal
@@ -486,13 +493,18 @@ impl Failures {
     }
 
     /// Whether build (t, anchor) is known to find no tile now: a failure of the type for every
-    /// anchor or of this anchor whose key is the current one and that is under `FORGET_AFTER`
-    /// ticks old. `from` is the anchor's start tile now. Stale entries are dropped.
+    /// anchor or of this anchor whose key is the current one (its start within `MOVED_WITHIN`
+    /// tiles) and that is under `FORGET_AFTER` ticks old. `from` is the anchor's start tile now. Stale entries are dropped.
     pub fn known(&mut self, t: usize, anchor: usize, from: Option<(i32, i32)>, gone: u64, kin: i64, tick: i64) -> bool {
         let mut hit = false;
         for (k, want) in [((t, None), FailKey { from: None, gone, kin }), ((t, Some(anchor)), FailKey { from, gone, kin })] {
             if let Some(&(key, at)) = self.map.get(&k) {
-                if key == want && tick - at < FORGET_AFTER && tick >= at {
+                let near = match (key.from, want.from) {
+                    (None, None) => true,
+                    (Some(a), Some(b)) => (a.0 - b.0).abs().max((a.1 - b.1).abs()) <= MOVED_WITHIN,
+                    _ => false,
+                };
+                if near && key.gone == want.gone && key.kin == want.kin && tick - at < FORGET_AFTER && tick >= at {
                     hit = true;
                 } else {
                     self.map.remove(&k);
@@ -1108,8 +1120,11 @@ mod tests {
         f.remember(5, Some(A_TREES), key, 1000);
         assert!(!f.known(5, A_TREES, Some((10, 20)), 4, 0, 1100));
         assert_eq!(f.len(), 0);
+        // The anchor moved a little: still known; further than MOVED_WITHIN: forgotten.
         f.remember(5, Some(A_TREES), key, 1000);
-        assert!(!f.known(5, A_TREES, Some((11, 20)), 3, 0, 1100));
+        assert!(f.known(5, A_TREES, Some((10 + MOVED_WITHIN, 20 - MOVED_WITHIN)), 3, 0, 1100));
+        assert!(!f.known(5, A_TREES, Some((11 + MOVED_WITHIN, 20)), 3, 0, 1100));
+        assert!(!f.known(5, A_TREES, Some((10, 20)), 3, 0, 1100));
         // A new game's earlier tick (a load): not known.
         f.remember(5, Some(A_TREES), key, 1000);
         assert!(!f.known(5, A_TREES, Some((10, 20)), 3, 0, 900));

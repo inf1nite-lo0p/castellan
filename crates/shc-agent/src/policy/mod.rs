@@ -10,7 +10,8 @@
 //! the game's record file (`policy record PATH`; layout in `core`).
 //!
 //! A build is an anchor and a type: it goes on the nearest tile the game allows to the anchor,
-//! searched in rings out to `NEAR` tiles, and only on tiles within `policy home R` (default 100)
+//! searched in rings out to `NEAR` tiles (a type on special ground: over all its ground in home;
+//! one placed beside its own kind: beside those), and only on tiles within `policy home R` (default 100)
 //! tiles of the player's first stockpile on both axes ("home"). An anchor outside home is first
 //! moved to the nearest tile of home. The mask allows a build when its cost is in the stores and
 //! its anchor exists; the tile is looked for only for the action drawn. When none is found that
@@ -66,6 +67,7 @@ const PILE_GOOD: u32 = 0x1A0;
 const KEEP: i64 = 41;
 const PILE: i64 = 10;
 const GRANARY: i64 = 19;
+const ARMOURY: i64 = 11;
 
 /// The detail's groups, as `policy stats` "obs_us" times them: per type (buildings, the window,
 /// walks), the home scan (free spots, stone, iron, farm ground), per anchor, trees, people, and
@@ -165,6 +167,11 @@ struct Stats {
     dropped: u64,
     /// Builds left out of the mask because their search is known to fail (`core::Failures`).
     known_failed: u64,
+    /// Of those, left out by `drop_nowhere`; its checks (one per type it covers and decision,
+    /// unless remembered) and their time.
+    nowhere: u64,
+    nowhere_checks: u64,
+    nowhere_ns: u64,
     /// Chosen actions by kind of action, and refusals by kind and code.
     chosen: BTreeMap<&'static str, u64>,
     refused: BTreeMap<String, u64>,
@@ -410,18 +417,31 @@ fn anchor_at(sp: &Space, anchors: &Anchors, b: &[(i64, i32, i32)], home: (i32, i
 
 /// Tiles of special ground, for the types that need it: a quarry's footprint holds stone
 /// (`land::F_STONE`), an iron mine's iron (`F_IRON`), a farm's (wheat, hops, apples, dairy) oasis
-/// or grass (ground 16 or 128). Whichever way a footprint lies from its tile, it is within the
-/// building's size of it, so a tile with none of that ground within its size on either axis is
-/// refused by the game: it is not asked. Summed-area tables over the map, made once a game.
+/// or grass (ground 16 or 128); which tiles that leaves: `fits`. Summed-area tables over the map,
+/// made once a game.
 pub struct Grounds {
     sat: [Vec<i32>; 3],
+    /// Per (type, home box): the tiles of home where the type's ground lets it stand (`fits`), by
+    /// y then x; made the first time the type is looked for. Whether a building stands there is
+    /// looked up each time (the map's building tiles), so the lists stay right as buildings come
+    /// and go.
+    sites: std::cell::RefCell<Sites>,
 }
+
+type Sites = BTreeMap<(i32, (i32, i32, i32, i32)), std::sync::Arc<Vec<(i32, i32)>>>;
+
+/// Above this many tiles of its ground in home a type is looked for in rings, as an ordinary one
+/// (out to all of home): sorting a long list each time costs more than the rings, which stop at
+/// the first allowed tile, and ground that plentiful is seldom all taken.
+const SITES_MAX: usize = 2000;
 
 const SAT_N: usize = crate::land::SIZE as usize + 1;
 
 /// Types placed only touching one of their own kind: (type, kind, whether the first may go
-/// anywhere). A stockpile always touches one (the start's); a granary once there is one.
-const BESIDE: [(i32, i64, bool); 2] = [(52, PILE, false), (80, GRANARY, true)];
+/// anywhere). A stockpile always touches one (the start's); a granary and an armoury once there is
+/// one ("Needs to be placed adjacent to the armory."; measured 2026-12-09 round an armoury: the
+/// same edge rule as a stockpile's, 28 of 28 tiles).
+const BESIDE: [(i32, i64, bool); 3] = [(52, PILE, false), (80, GRANARY, true), (81, ARMOURY, true)];
 
 fn need(ty: i32) -> Option<usize> {
     match ty {
@@ -449,19 +469,66 @@ impl Grounds {
                 }
             }
         }
-        Grounds { sat }
+        Grounds { sat, sites: Default::default() }
+    }
+
+    /// Tiles of ground `k` in [x0, x1] x [y0, y1] (clipped to the map).
+    fn count(&self, k: usize, x0: i32, y0: i32, x1: i32, y1: i32) -> i32 {
+        let m = crate::land::SIZE - 1;
+        let (x0, y0, x1, y1) = (x0.clamp(0, m) as usize, y0.clamp(0, m) as usize, x1.clamp(0, m) as usize, y1.clamp(0, m) as usize);
+        if x0 > x1 || y0 > y1 {
+            return 0;
+        }
+        let s = &self.sat[k];
+        s[(y1 + 1) * SAT_N + x1 + 1] - s[y0 * SAT_N + x1 + 1] - s[(y1 + 1) * SAT_N + x0] + s[y0 * SAT_N + x0]
     }
 
     /// Any tile of ground `k` in [x0, x1] x [y0, y1] (clipped to the map).
     fn any(&self, k: usize, x0: i32, y0: i32, x1: i32, y1: i32) -> bool {
-        let m = crate::land::SIZE - 1;
-        let (x0, y0, x1, y1) = (x0.clamp(0, m) as usize, y0.clamp(0, m) as usize, x1.clamp(0, m) as usize, y1.clamp(0, m) as usize);
-        if x0 > x1 || y0 > y1 {
-            return false;
-        }
-        let s = &self.sat[k];
-        s[(y1 + 1) * SAT_N + x1 + 1] - s[y0 * SAT_N + x1 + 1] - s[(y1 + 1) * SAT_N + x0] + s[y0 * SAT_N + x0] > 0
+        self.count(k, x0, y0, x1, y1) > 0
     }
+
+    /// Whether the ground lets type `ty` (of `size`) stand with its tile at (x, y). The tile is the
+    /// footprint's top-left corner. Measured 2026-12-09 against the game's own sites on the whole
+    /// map at the start (`sites_awlub.json`, made with `check`): a farm (wheat, hops, apples,
+    /// dairy) is allowed exactly where its whole footprint is oasis or grass (216, 24, 96 tiles:
+    /// the same sets); a quarry's or iron mine's footprint holds some stone or iron at every one of
+    /// its sites (60 of 238 such tiles, 36 of 100: the game wants a whole core, which this does not
+    /// try to say). Always true for a type with no special ground.
+    fn sites(&self, ty: i32, size: i32, area: (i32, i32, i32, i32)) -> std::sync::Arc<Vec<(i32, i32)>> {
+        let mut m = self.sites.borrow_mut();
+        m.entry((ty, area))
+            .or_insert_with(|| {
+                let (x0, y0, x1, y1) = area;
+                std::sync::Arc::new((y0..=y1).flat_map(|y| (x0..=x1).map(move |x| (x, y))).filter(|&(x, y)| crate::land::on_map(x, y) && self.fits(ty, size, x, y)).collect())
+            })
+            .clone()
+    }
+
+    fn fits(&self, ty: i32, size: i32, x: i32, y: i32) -> bool {
+        match need(ty) {
+            None => true,
+            Some(2) => self.count(2, x, y, x + size - 1, y + size - 1) == size * size,
+            Some(k) => self.any(k, x, y, x + size - 1, y + size - 1),
+        }
+    }
+}
+
+/// The tiles of ring `r` round (0, 0) (those `r` tiles off on either axis), by rows then columns:
+/// calls `f` with each (dx, dy); stops when it returns true.
+fn ring(r: i32, mut f: impl FnMut(i32, i32) -> bool) -> bool {
+    for dy in -r..=r {
+        if dy.abs() == r {
+            for dx in -r..=r {
+                if f(dx, dy) {
+                    return true;
+                }
+            }
+        } else if f(-r, dy) || (r > 0 && f(r, dy)) {
+            return true;
+        }
+    }
+    false
 }
 
 /// The nearest tile to `from` (moved into home first) where the game allows `ty` now, within
@@ -469,7 +536,8 @@ impl Grounds {
 ///
 /// With the prefilter (`grounds` given), tiles the game would refuse anyway are not asked about:
 /// a tile with a building on it (a footprint holds its own tile, whichever way it lies), a tile
-/// with none of the special ground its type needs within its size (`Grounds`). A type that must
+/// where its footprint is not on the special ground its type needs (`Grounds::fits`; such a type is
+/// looked for over all of home, not only within `NEAR`: its tiles are few). A type that must
 /// touch its own kind (`BESIDE`) is looked for only beside those (`search_beside`): anywhere in
 /// home, not only within `NEAR`. `policy prefilter off` asks about every tile within `NEAR`
 /// (for checking; a type placed beside its own kind may then find nothing where the search beside
@@ -505,34 +573,26 @@ fn search(l: &Layout, player: u32, ty: i32, from: (i32, i32), home: (i32, i32), 
         return None;
     }
     let (ax, ay) = (from.0.clamp(x0, x1), from.1.clamp(y0, y1));
-    if let Some((g, k)) = special {
-        let (sx0, sx1) = ((ax - NEAR).max(x0), (ax + NEAR).min(x1));
-        let (sy0, sy1) = ((ay - NEAR).max(y0), (ay + NEAR).min(y1));
-        if !g.any(k, sx0 - size, sy0 - size, sx1 + size, sy1 + size) {
-            stats.skipped += ((sx1 - sx0 + 1) * (sy1 - sy0 + 1)) as u64;
-            return None;
-        }
-    }
+    // A type that needs special ground is looked for on that ground anywhere in home (its tiles are
+    // few, and the game is asked only about those), so its search does not depend on the anchor
+    // beyond which tile is nearest; others within `NEAR`.
+    let reach = match special {
+        Some(_) => (ax - x0).max(x1 - ax).max(ay - y0).max(y1 - ay),
+        None => NEAR,
+    };
     let now = Ty::I32.read(l.tick).unwrap_or(0);
-    for r in 0..=NEAR {
-        for dy in -r..=r {
-            for dx in -r..=r {
-                if dx.abs().max(dy.abs()) != r {
-                    continue;
-                }
-                let (x, y) = (ax + dx, ay + dy);
-                if x < x0 || x > x1 || y < y0 || y > y1 {
-                    continue;
-                }
-                if filter && crate::land::on_map(x, y) && crate::land::building_at(x, y) != 0 {
+    let free = |x: i32, y: i32| (y..y + size).all(|v| (x..x + size).all(|u| crate::land::on_map(u, v) && crate::land::building_at(u, v) == 0));
+    if let Some((g, _)) = special {
+        // Its ground's tiles in home, in the rings' order (nearest on either axis, then by y, x).
+        let sites = g.sites(ty, size, (x0, y0, x1, y1));
+        if sites.len() <= SITES_MAX {
+            let mut order: Vec<(i32, i32, i32)> = sites.iter().map(|&(x, y)| ((x - ax).abs().max((y - ay).abs()), y, x)).collect();
+            order.sort_unstable();
+            stats.skipped += (((x1 - x0 + 1) * (y1 - y0 + 1)) as usize - sites.len()) as u64;
+            for (_, y, x) in order {
+                if !free(x, y) {
                     stats.skipped += 1;
                     continue;
-                }
-                if let Some((g, k)) = special {
-                    if !g.any(k, x - size, y - size, x + size, y + size) {
-                        stats.skipped += 1;
-                        continue;
-                    }
                 }
                 stats.placements += 1;
                 if let Ok(Placement::Allowed(size)) = unsafe { placement(l, player as i32, ty, x, y) } {
@@ -541,9 +601,39 @@ fn search(l: &Layout, player: u32, ty: i32, from: (i32, i32), home: (i32, i32), 
                     }
                 }
             }
+            return None;
         }
     }
-    None
+    let mut found = None;
+    for r in 0..=reach {
+        let hit = ring(r, |dx, dy| {
+            let (x, y) = (ax + dx, ay + dy);
+            if x < x0 || x > x1 || y < y0 || y > y1 {
+                return false;
+            }
+            if let Some((g, _)) = special {
+                if !g.fits(ty, size, x, y) || !free(x, y) {
+                    stats.skipped += 1;
+                    return false;
+                }
+            } else if filter && crate::land::on_map(x, y) && crate::land::building_at(x, y) != 0 {
+                stats.skipped += 1;
+                return false;
+            }
+            stats.placements += 1;
+            if let Ok(Placement::Allowed(size)) = unsafe { placement(l, player as i32, ty, x, y) } {
+                if !crate::actions::taken(now, x, y, size) {
+                    found = Some((x, y));
+                    return true;
+                }
+            }
+            false
+        });
+        if hit {
+            break;
+        }
+    }
+    found
 }
 
 /// The kind a type must be placed beside now, if it must (`BESIDE`; a granary only once there is
@@ -563,7 +653,7 @@ fn start(from: (i32, i32), home: (i32, i32), r_home: i32) -> (i32, i32) {
     (from.0.clamp(x0, x1.max(x0)), from.1.clamp(y0, y1.max(y0)))
 }
 
-/// The search for a type the game places only touching its own kind (stockpile, granary after the
+/// The search for a type the game places only touching its own kind (stockpile; granary, armoury after the
 /// first). Measured 2026-12-09 (`check 52` and `check 80` on every tile around a stockpile and a
 /// granary): the game's tile is the footprint's top-left corner (as for a woodcutter's hut), and a
 /// tile is allowed (where the ground is free) exactly when the new size x size footprint shares at
@@ -628,15 +718,19 @@ fn search_beside(l: &Layout, player: u32, ty: i32, kind: i64, size: i32, from: (
     None
 }
 
-/// For a remembered failure: its anchor (None for a type placed beside its own kind: its search
-/// does not depend on the anchor) and its key now (`core::FailKey`).
-fn fail_key(game: &Game, ty: i32, b: &[(i64, i32, i32)], anchor: usize, from: (i32, i32), home: (i32, i32), r_home: i32) -> (Option<usize>, core::FailKey) {
+/// For a remembered failure: its anchor (None when its search does not depend on the anchor: a type
+/// placed beside its own kind, or, with the prefilter, one on special ground, searched over all of
+/// home) and its key now (`core::FailKey`; its `gone` and `kin` do not depend on `prefilter`).
+#[allow(clippy::too_many_arguments)]
+fn fail_key(game: &Game, ty: i32, b: &[(i64, i32, i32)], anchor: usize, from: (i32, i32), home: (i32, i32), r_home: i32, prefilter: bool) -> (Option<usize>, core::FailKey) {
     match beside_kind(ty, b) {
         Some(kind) => {
             let pieces = b.iter().filter(|r| r.0 == kind).count() as i64;
             let kin = pieces * 1000 + if kind == PILE { game.empty_piles } else { 0 };
             (None, core::FailKey { from: None, gone: game.gone, kin })
         }
+        // On special ground the search covers all of home: no tile there is none for any anchor.
+        None if prefilter && need(ty).is_some() => (None, core::FailKey { from: None, gone: game.gone, kin: 0 }),
         None => (Some(anchor), core::FailKey { from: Some(start(from, home, r_home)), gone: game.gone, kin: 0 }),
     }
 }
@@ -652,7 +746,7 @@ fn drop_known(spec: &Spec, game: &mut Game, anchors: &Anchors, b: &[(i64, i32, i
             continue;
         }
         let Some(from) = anchor_at(&spec.space, anchors, b, home, t, anchor) else { continue };
-        let (_, key) = fail_key(game, spec.space.types[t].0, b, anchor, from, home, r_home);
+        let (_, key) = fail_key(game, spec.space.types[t].0, b, anchor, from, home, r_home, false);
         if game.fails.known(t, anchor, Some(start(from, home, r_home)), key.gone, key.kin, tick) {
             mask[i] = false;
             n += 1;
@@ -661,10 +755,45 @@ fn drop_known(spec: &Spec, game: &mut Game, anchors: &Anchors, b: &[(i64, i32, i
     n
 }
 
-/// Remember that build (t, anchor) from `from` found no tile.
-fn remember(spec: &Spec, game: &mut Game, b: &[(i64, i32, i32)], t: usize, anchor: usize, from: (i32, i32), r_home: i32, tick: i64) {
+/// With the prefilter: take out of the mask the builds of a type whose search does not depend on
+/// the anchor (on special ground, or placed beside its own kind) and that has no allowed tile left
+/// anywhere in home. Asked again at each decision unless remembered (`drop_known` has then taken
+/// them out already), so that once a remembered failure expires the next decision finds out again
+/// without a build being drawn and dropped; a type that has a tile costs one placement check or a
+/// few. Returns how many builds.
+#[allow(clippy::too_many_arguments)]
+fn drop_nowhere(l: &Layout, player: u32, spec: &Spec, game: &mut Game, b: &[(i64, i32, i32)], r_home: i32, tick: i64, mask: &mut [bool], stats: &mut Stats) -> u64 {
+    let t0 = Instant::now();
     let home = game.home.unwrap_or((200, 200));
-    let (a, key) = fail_key(game, spec.space.types[t].0, b, anchor, from, home, r_home);
+    let mut n = 0;
+    for (t, &(ty, _)) in spec.space.types.iter().enumerate() {
+        if need(ty).is_none() && beside_kind(ty, b).is_none() {
+            continue;
+        }
+        let at: Vec<usize> = spec.acts.iter().enumerate().filter(|&(i, a)| mask[i] && matches!(*a, Act::Build { t: x, .. } if x == t)).map(|(i, _)| i).collect();
+        if at.is_empty() {
+            continue;
+        }
+        let grounds = game.grounds.get_or_insert_with(Grounds::read);
+        stats.nowhere_checks += 1;
+        if search(l, player, ty, home, home, r_home, Some(grounds), b, stats).is_none() {
+            let (_, key) = fail_key(game, ty, b, 0, home, home, r_home, true);
+            game.fails.remember(t, None, key, tick);
+            for i in at {
+                mask[i] = false;
+                n += 1;
+            }
+        }
+    }
+    stats.nowhere_ns += t0.elapsed().as_nanos() as u64;
+    n
+}
+
+/// Remember that build (t, anchor) from `from` found no tile.
+#[allow(clippy::too_many_arguments)]
+fn remember(spec: &Spec, game: &mut Game, b: &[(i64, i32, i32)], t: usize, anchor: usize, from: (i32, i32), r_home: i32, tick: i64, prefilter: bool) {
+    let home = game.home.unwrap_or((200, 200));
+    let (a, key) = fail_key(game, spec.space.types[t].0, b, anchor, from, home, r_home, prefilter);
     game.fails.remember(t, a, key, tick);
 }
 
@@ -815,6 +944,11 @@ pub fn tick(l: &'static Layout, tick: i64) {
                 let obs = core::observe(&spec.space, &town);
                 let mut mask = core::mask(&spec.acts, &town);
                 s.stats.known_failed += drop_known(spec, &mut s.game, &anchors, &b, s.home, town.tick, &mut mask);
+                if s.prefilter {
+                    let n = drop_nowhere(l, player, spec, &mut s.game, &b, s.home, town.tick, &mut mask, &mut s.stats);
+                    s.stats.nowhere += n;
+                    s.stats.known_failed += n;
+                }
                 s.game.noop = Some(record(&town, obs, mask, 0, 0.0, 2));
             }
             return Vec::new();
@@ -890,6 +1024,11 @@ fn decide(l: &'static Layout, s: &mut State, player: u32) -> Option<String> {
     let obs = core::observe(&spec.space, &town);
     let mut mask = core::mask(&spec.acts, &town);
     s.stats.known_failed += drop_known(spec, &mut s.game, &anchors, &b, s.home, town.tick, &mut mask);
+    if s.prefilter {
+        let n = drop_nowhere(l, player, spec, &mut s.game, &b, s.home, town.tick, &mut mask, &mut s.stats);
+        s.stats.nowhere += n;
+        s.stats.known_failed += n;
+    }
     let logits = net.forward(&obs);
     let mut rng = s.game.rng.take().unwrap_or(Rng(s.seed));
     let home = s.game.home.unwrap_or((200, 200));
@@ -913,7 +1052,7 @@ fn decide(l: &'static Layout, s: &mut State, player: u32) -> Option<String> {
                     if let Some(from) = from {
                         // (Not offered again until what the answer depends on changes; a type
                         // placed beside its own kind: at no anchor.)
-                        remember(spec, &mut s.game, &b, t, anchor, from, s.home, town.tick);
+                        remember(spec, &mut s.game, &b, t, anchor, from, s.home, town.tick, s.prefilter);
                         s.stats.known_failed += drop_known(spec, &mut s.game, &anchors, &b, s.home, town.tick, &mut mask);
                     }
                     continue;
@@ -1026,6 +1165,11 @@ pub fn before(l: &'static Layout, a: &Action) -> Option<Box<Watched>> {
         let obs = core::observe(&spec.space, &town);
         let mut mask = core::mask(&spec.acts, &town);
         s.stats.known_failed += drop_known(spec, &mut s.game, &anchors, &b, s.home, town.tick, &mut mask);
+        if s.prefilter {
+            let n = drop_nowhere(l, player, spec, &mut s.game, &b, s.home, town.tick, &mut mask, &mut s.stats);
+            s.stats.nowhere += n;
+            s.stats.known_failed += n;
+        }
         let home = s.game.home.unwrap_or((200, 200));
         if s.prefilter && t_index.is_some() && s.game.grounds.is_none() {
             s.game.grounds = Some(Grounds::read());
@@ -1046,7 +1190,7 @@ pub fn before(l: &'static Layout, a: &Action) -> Option<Box<Watched>> {
                 tiles[anchor] = from.and_then(|from| resolve(l, player, spec.space.types[t].0, from, home, s.home, grounds, &b, &mut s.stats));
                 if let (None, Some(from)) = (tiles[anchor], from) {
                     mask[i] = false;
-                    remember(spec, &mut s.game, &b, t, anchor, from, s.home, town.tick);
+                    remember(spec, &mut s.game, &b, t, anchor, from, s.home, town.tick, s.prefilter);
                     s.stats.known_failed += drop_known(spec, &mut s.game, &anchors, &b, s.home, town.tick, &mut mask);
                 }
             }
@@ -1449,6 +1593,9 @@ fn stats_json() -> String {
             })
             .int("dropped_builds", st.dropped as i64)
             .int("known_failed", st.known_failed as i64)
+            .int("nowhere", st.nowhere as i64)
+            .int("nowhere_checks", st.nowhere_checks as i64)
+            .int("nowhere_us", (st.nowhere_ns / 1000) as i64)
             .int("remembered", s.game.fails.len() as i64)
             .raw("chosen", &map(&st.chosen))
             .raw("refused", &smap(&st.refused))
@@ -1475,4 +1622,35 @@ fn stats_json() -> String {
             None => o.finish(),
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ring;
+
+    #[test]
+    fn ring_gives_the_old_square_loop_s_tiles_in_its_order() {
+        for r in 0..6i32 {
+            let mut old = Vec::new();
+            for dy in -r..=r {
+                for dx in -r..=r {
+                    if dx.abs().max(dy.abs()) == r {
+                        old.push((dx, dy));
+                    }
+                }
+            }
+            let mut new = Vec::new();
+            ring(r, |dx, dy| {
+                new.push((dx, dy));
+                false
+            });
+            assert_eq!(new, old, "ring {r}");
+        }
+        let mut n = 0;
+        assert!(ring(3, |_, _| {
+            n += 1;
+            n == 5
+        }));
+        assert_eq!(n, 5);
+    }
 }
