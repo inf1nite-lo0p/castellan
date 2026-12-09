@@ -10,6 +10,7 @@ import math
 import os
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+TWINS = True        # (False, search --no-twins: types that differ only in looks are offered once)
 DEFAULT = os.path.join(HERE, "space_awlub.json")
 END = 24_000
 # What each building's worker walks to, besides the building itself (atlas/mechanics:
@@ -53,6 +54,13 @@ class Space:
         self.goods = d["goods"]                                          # tradable goods (names)
         self.choices = {int(k): v for k, v in d.get("choices", {}).items()}   # kind -> production choice values
         self.buildable = [t for t in self.types if self.sites.get(t) or t in self.lattice]
+        if not TWINS:
+            # Of types that differ only in looks (the same kind of thing, the same price, the same
+            # ground taken: five statues, twelve gardens of three sizes) one is kept: the lowest.
+            seen = {}
+            for t in sorted(self.buildable):
+                seen.setdefault((self.types[t]["kind"], tuple(self.types[t].get("cost") or ()), self.types[t]["size"]), t)
+            self.buildable = [t for t in self.buildable if t in seen.values()]
         ground = d.get("ground") or {}                                   # add_ground.py
         self.start_pile = ground.get("start_stockpile")
         self.ground = {"trees": [(x, y, 1) for x, y in ground.get("trees", [])],

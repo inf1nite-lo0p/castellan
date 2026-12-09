@@ -36,7 +36,7 @@ VARIANTS = {
     "plain": ("shctrain.search", ["--plain"]),        # the search as the run econ3 had it
     "base": ("shctrain.search", ["--no-late"]),
     "late": ("shctrain.search", []),
-    "nearall": ("shctrain.search", ["--near-all", "40", "--needs-market", "--no-waits"]),   # late, and no refused spots, no orders without a marketplace
+    "nearall": ("shctrain.search", ["--near-all", "40", "--needs-market", "--no-waits", "--no-twins"]),   # late, and no refused spots, no orders without a marketplace
     "staged": ("shctrain.staged", []),
 }
 MARKS = (100, 250, 500, 1000, 1500, 2000, 3000, 5000, 7500, 10000)

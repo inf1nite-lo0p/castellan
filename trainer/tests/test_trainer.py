@@ -170,13 +170,33 @@ class Waits(Settings):
         self.assertGreater(ticks, 50)
 
 
+class Twins(unittest.TestCase):
+    def test_types_that_differ_only_in_looks_are_offered_once(self):
+        from shctrain import space
+        full = Space()
+        space.TWINS = False
+        try:
+            sp = Space()
+        finally:
+            space.TWINS = True
+        key = lambda s, t: (s.types[t]["kind"], tuple(s.types[t].get("cost") or ()), s.types[t]["size"])
+        self.assertEqual(len({key(sp, t) for t in sp.buildable}), len(sp.buildable))
+        self.assertEqual({key(sp, t) for t in sp.buildable}, {key(full, t) for t in full.buildable})     # nothing lost but looks
+        self.assertLess(len(sp.buildable), len(full.buildable))
+        rng = random.Random(3)
+        for _ in range(300):
+            st = sp.build(rng)
+            if st:
+                self.assertIn(st[1], sp.buildable)
+
+
 class RunSettings(Settings):
     def test_a_resume_uses_the_settings_the_run_was_started_with(self):
         import argparse
         tmp, keep = tempfile.mkdtemp(), S.RUNS
         S.RUNS = tmp
         try:
-            new = lambda **kw: argparse.Namespace(**{"name": "r", "resume": False, "near_all": None, "needs_market": False, "no_waits": False, "plain": False, "no_late": False, **kw})
+            new = lambda **kw: argparse.Namespace(**{"name": "r", "resume": False, "near_all": None, "needs_market": False, "no_waits": False, "no_twins": False, "plain": False, "no_late": False, **kw})
             with contextlib.redirect_stdout(io.StringIO()):
                 S.settle(new(near_all=40, needs_market=True, no_waits=True))
             self.assertEqual((G.NEAR_ALL, G.MARKET, G.NO_WAITS), ((40, frozenset()), 77, True))
