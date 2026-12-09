@@ -521,6 +521,9 @@ unsafe extern "thiscall" fn tick_hook(this: u32) {
         g.0 = Some(now);
     }
     let t0 = if l.is_null() { -1 } else { Ty::I32.read((*l).tick).unwrap_or(-1) };
+    if !l.is_null() {
+        let _ = catch_unwind(AssertUnwindSafe(|| crate::steady::tick(&*l, t0)));
+    }
     crate::det::before(t0);
     orig(this);
     crate::det::after();
@@ -781,6 +784,7 @@ pub fn install(l: &'static Layout) -> Result<(), String> {
             l.fn_tick
         ));
     }
+    crate::steady::install(l)?;
     ORIG.store(target, Ordering::Release);
     write_call(site, tick_hook as unsafe extern "thiscall" fn(u32) as usize as u32)
 }
@@ -795,6 +799,7 @@ pub fn uninstall(l: &Layout) -> Result<(), String> {
     }
     write_call(l.tick_call, l.fn_tick)?;
     ORIG.store(0, Ordering::Release);
+    crate::steady::uninstall(l)?;
     Ok(())
 }
 

@@ -323,6 +323,14 @@ pub struct Layout {
     pub families_site: u32,
     pub families_orig: [u8; 9],
     pub families_skip: u32,
+    /// The map's list of tiles where ambient effects (kind 0x15) may appear, rebuilt by
+    /// `void __thiscall fn_effect_tiles(map)`. The tick's effect step (0x50B5F0) picks from it
+    /// and draws on the game's random numbers for each effect it makes. Besides at load, the
+    /// game rebuilds the list only when the minimap starts a redraw pass (`call` at
+    /// `minimap_effect_tiles_call`, inside the minimap drawing at 0x4ACF50): a frame, whose tick
+    /// depends on real time. The agent moves that rebuild onto ticks (determinism.md).
+    pub fn_effect_tiles: u32,
+    pub minimap_effect_tiles_call: u32,
     /// Build menu types that need menu state not mapped yet (walls, gates and the like);
     /// `build` refuses them.
     pub unsupported_build_types: &'static [(u32, u32)],
@@ -591,6 +599,8 @@ const CRUSADER_11: Layout = Layout {
     families_site: 0x0045_7B63,
     families_orig: [0x83, 0x3D, 0xF8, 0x7B, 0x68, 0x01, 0x63, 0x75, 0x29],
     families_skip: 0x0045_7E1D,
+    fn_effect_tiles: 0x0050_B490,
+    minimap_effect_tiles_call: 0x004A_D071,
     unsupported_build_types: &[(0x65, 0x65), (0x8C, 0x93)],
     text: 0x00CC_27E0,
     fn_text: 0x0046_BDC0,
