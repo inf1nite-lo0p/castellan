@@ -20,7 +20,7 @@ use egui_plot::{Bar, BarChart, GridMark, HLine, Line, LineStyle, MarkerShape, Pl
 
 use crate::data::commas;
 use crate::train::{insight_ticks, log_x, Board, Charts, Deep, Insights, Rec, HUMAN_GOLD, HUMAN_PEOPLE};
-use crate::{ACCENT, BAD, DIM, FG, PANEL, RESEARCH, TRAIN};
+use crate::{ACCENT, BAD, DIM, FG, RESEARCH, TRAIN};
 
 const PALETTE: [Color32; 12] = [
     Color32::from_rgb(0x7e, 0xe0, 0x8a),
@@ -263,6 +263,142 @@ fn clock(t: f64) -> String {
     crate::win::local_time(std::time::UNIX_EPOCH + std::time::Duration::from_secs_f64(t))
 }
 
+/// What chart `k`'s two axes measure: (x, y, x is a game). None: a bar chart (its bars say what
+/// they are themselves).
+fn axes(k: usize) -> Option<(&'static str, &'static str, bool)> {
+    Some(match k {
+        0 | 10 => ("game", "score", true),
+        1 => ("game", "gold", true),
+        2 | 17 => ("game", "people", true),
+        3 | 4 | 14 => ("game", "% of your game", true),
+        5 => ("game", "% of games kept", true),
+        6 => ("game", "kinds of town", true),
+        7 => ("game", "games a minute", true),
+        13 => ("game", "tick in the game", true),
+        15 | 25 => ("game", "% of steps refused", true),
+        16 => ("game", "% that came out different", true),
+        19 => ("game", "% of the last 300 games", true),
+        21 => ("game", "score gained in 1,000 games", true),
+        28 => ("game", "best score", true),
+        11 => ("tick in the game", "people", false),
+        12 => ("tick in the game", "gold", false),
+        23 => ("tick in the game", "people / places", false),
+        24 => ("tick in the game", "popularity points", false),
+        18 => ("kinds of town found", "best score so far", false),
+        20 => ("people at the end", "gold at the end", false),
+        _ => return None,
+    })
+}
+
+/// A number as it is read: 4,817 or 17.09 (two decimals only where they say something).
+fn figure(v: f64) -> String {
+    if v.abs() >= 1000.0 || (v - v.round()).abs() < 0.005 {
+        commas(v.round() as i64)
+    } else {
+        format!("{v:.2}")
+    }
+}
+
+/// "late_timed late_timed tweak" -> "late_timed ×2, tweak".
+fn changes(ops: &str) -> String {
+    let mut out: Vec<(&str, usize)> = Vec::new();
+    for o in ops.split(|c| c == ' ' || c == '|').filter(|o| !o.is_empty()) {
+        match out.iter_mut().find(|x| x.0 == o) {
+            Some(x) => x.1 += 1,
+            None => out.push((o, 1)),
+        }
+    }
+    out.iter().map(|(o, n)| if *n > 1 { format!("{o} ×{n}") } else { o.to_string() }).collect::<Vec<_>>().join(", ")
+}
+
+/// The card beside the pointer on chart `k`: where the pointer is in the chart's own words, and,
+/// on a chart over games, each shown run's game there as a table (then what made that game).
+fn tip(ui: &egui::Ui, k: usize, p: PlotPoint, runs: &[Arc<Charts>], board: &Board) {
+    let Some((xn, yn, games)) = axes(k) else { return };
+    egui::show_tooltip_at_pointer(ui.ctx(), ui.layer_id(), egui::Id::new("chart-tip"), |ui| {
+        ui.spacing_mut().item_spacing.y = 3.0;
+        let dim = |t: String| RichText::new(t).color(DIM).small();
+        if !games {
+            egui::Grid::new("tip-xy").num_columns(2).spacing([12.0, 2.0]).show(ui, |ui| {
+                ui.label(dim(xn.to_string()));
+                let share = if xn.starts_with("tick") { format!("   {:.0}% of the game", (100.0 * p.x / 24_000.0).clamp(0.0, 100.0)) } else { String::new() };
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(figure(p.x.max(0.0))).strong());
+                    ui.label(dim(share));
+                });
+                ui.end_row();
+                ui.label(dim(yn.to_string()));
+                ui.label(RichText::new(figure(p.y)).strong());
+                ui.end_row();
+            });
+            return;
+        }
+        let x = p.x.round().max(0.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("Game {}", commas(x as i64))).strong().size(15.0));
+            ui.label(dim(format!("   pointer at {} {yn}", figure(p.y))));
+        });
+        let here: Vec<(&Arc<Charts>, &Rec)> = runs.iter().filter_map(|c| c.at(x).filter(|r| (r.id - x).abs() < 0.02 * c.games.max(50) as f64).map(|r| (c, r))).collect();
+        if here.is_empty() {
+            ui.label(dim("no shown run has a game here".into()));
+            return;
+        }
+        ui.separator();
+        egui::Grid::new("tip-runs").num_columns(7).spacing([14.0, 3.0]).striped(true).show(ui, |ui| {
+            for h in ["run", "score", "gold", "people", "largest", "kept", "kinds so far"] {
+                ui.label(dim(h.to_string()));
+            }
+            ui.end_row();
+            for (c, r) in &here {
+                let col = colour(board, &c.name);
+                let near = if (r.id - x).abs() >= 0.5 { format!("  (game {})", commas(r.id as i64)) } else { String::new() };
+                ui.label(RichText::new(format!("■ {}{near}", c.name)).color(col));
+                ui.label(RichText::new(format!("{:.2}", r.score)).strong());
+                ui.label(commas(r.gold as i64));
+                ui.label(format!("{}", r.people));
+                ui.label(format!("{}", r.peak));
+                match r.got {
+                    2 => ui.label(RichText::new("new kind").color(TRAIN)),
+                    1 => ui.label(RichText::new("better").color(TRAIN)),
+                    0 => ui.label(dim("no".into())),
+                    _ => ui.label(dim("-".into())),
+                };
+                ui.label(if r.cells > 0.0 { commas(r.cells as i64) } else { "-".into() });
+                ui.end_row();
+            }
+        });
+        // What made each game, in words (one short block a run).
+        ui.add_space(2.0);
+        ui.set_max_width(560.0);
+        for (c, r) in &here {
+            let mut parts: Vec<String> = Vec::new();
+            if !r.ops.is_empty() {
+                parts.push(format!("changes: {}", changes(&r.ops)));
+            }
+            if let Some(g) = board.deep.get(&c.name).and_then(|d| d.game(r.id as i64)) {
+                if g.act[0] >= 0 {
+                    parts.push(format!("half its steps by tick {}, 90% by {}", commas(g.act[0] as i64), commas(g.act[1] as i64)));
+                }
+                if g.steps > 0 && g.failed >= 0 {
+                    parts.push(format!("{} of {} steps refused", g.failed, g.steps));
+                }
+            }
+            let when = clock(r.time);
+            if !when.is_empty() {
+                parts.push(format!("played {when}"));
+            }
+            if !parts.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.label(RichText::new("■").color(colour(board, &c.name)).small());
+                    ui.label(dim(parts.join("  ·  ")));
+                });
+            }
+        }
+    });
+}
+
+#[allow(dead_code)]
 fn readout(c: &Charts, r: &Rec, board: &Board) -> String {
     let got = match r.got {
         2 => "  kept: a new kind of town",
@@ -408,21 +544,9 @@ impl ChartsTab {
                 ui.end_row();
             }
         });
-        // The read-out: each shown run's game under the cursor.
-        let lines: Vec<(String, Color32)> = match self.hover {
-            Some(x) => runs.iter().filter_map(|c| c.at(x).filter(|r| (r.id - x).abs() < 0.02 * c.games.max(50) as f64).map(|r| (readout(c, r, board), colour(board, &c.name)))).collect(),
-            None => Vec::new(),
-        };
-        egui::Frame::none().fill(PANEL).rounding(4.0).inner_margin(egui::Margin::symmetric(8.0, 4.0)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.set_min_height(if many { 38.0 } else { 20.0 });
-            if lines.is_empty() {
-                ui.label(RichText::new("Point at a chart for the game there in figures.  Drag: move · Ctrl+wheel or a right-button box: zoom (the charts over games follow) · double-click: whole again").color(DIM).small());
-            }
-            for (t, c) in &lines {
-                ui.label(RichText::new(t).color(*c).small());
-            }
-        });
+        // (What is under the pointer is shown beside the pointer, tip(): a strip here that fills
+        // and empties moved every chart below it.)
+        ui.label(RichText::new("Point at a chart for the figures there.  Drag: move · Ctrl+wheel or a right-button box: zoom (the charts over games follow) · double-click: whole again").color(DIM).small());
         ui.add_space(4.0);
 
         // The charts: tiles in rows, each 1 to 3 columns wide and one or two rows tall; a title
@@ -549,7 +673,7 @@ impl ChartsTab {
             });
             let h = ui.available_height().max(60.0);
             let id = ("chart", k, self.fit);
-            let mut plot = Plot::new(id).height(h).show_background(false).allow_scroll(false).allow_boxed_zoom(true).allow_double_click_reset(true).y_axis_formatter(thousands).y_axis_min_width(40.0);
+            let mut plot = Plot::new(id).height(h).show_background(false).allow_scroll(false).allow_boxed_zoom(true).allow_double_click_reset(true).y_axis_formatter(thousands).y_axis_min_width(40.0).label_formatter(|_, _| String::new());
             if over_games {
                 plot = plot.x_axis_label("game").x_axis_formatter(thousands).link_axis("train-x", true, false).link_cursor("train-x", true, false).include_x(0.0);
             }
@@ -660,7 +784,7 @@ impl ChartsTab {
                     let h = ui.available_height().max(120.0);
                     let top_h = (h * 0.55).max(60.0);
                     let base = |id: &str, height: f32| {
-                        Plot::new((id.to_string(), self.fit)).height(height).show_background(false).allow_scroll(false).allow_boxed_zoom(true).allow_double_click_reset(true).y_axis_formatter(thousands).y_axis_min_width(40.0).x_axis_formatter(thousands).link_axis("train-x", true, false).link_cursor("train-x", true, false).include_x(0.0).include_y(0.0)
+                        Plot::new((id.to_string(), self.fit)).height(height).label_formatter(|_, _| String::new()).show_background(false).allow_scroll(false).allow_boxed_zoom(true).allow_double_click_reset(true).y_axis_formatter(thousands).y_axis_min_width(40.0).x_axis_formatter(thousands).link_axis("train-x", true, false).link_cursor("train-x", true, false).include_x(0.0).include_y(0.0)
                     };
                     let a = base("burst-best", top_h).y_axis_label("best score").show(&mut ui, |pu| {
                         for c in &full {
@@ -685,6 +809,7 @@ impl ChartsTab {
                     if b.response.hovered() {
                         if let Some(p) = b.inner {
                             hover = Some(p.x);
+                            tip(&ui, 5, p, &runs, board);
                         }
                     }
                     a
@@ -928,7 +1053,10 @@ impl ChartsTab {
             };
             if resp.response.hovered() {
                 if let Some(p) = resp.inner {
-                    hover = Some(p.x);
+                    if over_games || k == 10 {
+                        hover = Some(p.x);
+                    }
+                    tip(&ui, k, p, &runs, board);
                 }
             }
         }
