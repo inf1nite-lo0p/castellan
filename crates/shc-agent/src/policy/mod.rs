@@ -68,8 +68,9 @@ const PILE: i64 = 10;
 const GRANARY: i64 = 19;
 
 /// The detail's groups, as `policy stats` "obs_us" times them: per type (buildings, the window,
-/// walks), the home scan (free spots, stone, iron, farm ground), per anchor, trees, people.
-const OBS_GROUPS: [&str; 5] = ["types", "home_scan", "anchors", "trees", "people"];
+/// walks), the home scan (free spots, stone, iron, farm ground), per anchor, trees, people, and
+/// the window's people and gold with workers lost and buildings unstaffed by type.
+const OBS_GROUPS: [&str; 6] = ["types", "home_scan", "anchors", "trees", "people", "people_window"];
 
 /// On or watching: the tick hook and the plan's actions call in.
 static ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -124,7 +125,9 @@ struct Game {
     /// before the next.
     noop: Option<Record>,
     /// works.rs's totals by kind at each window step (`detail::keep_totals`).
-    totals: VecDeque<(i64, detail::Totals)>,
+    totals: VecDeque<(i64, detail::Snap)>,
+    /// The base of window readings before the first step's window has passed.
+    start: Option<detail::Snap>,
     /// Building sizes by type, and the map's stone tiles (x, y, 1), once a game.
     sizes: BTreeMap<i32, i64>,
     stone: Option<Vec<(i64, i64, i64)>>,
@@ -176,7 +179,7 @@ struct Stats {
     noops: u64,
     records: u64,
     /// Time reading the observation's detail, by group (`OBS_GROUPS`), and the readings.
-    obs_ns: [u64; 5],
+    obs_ns: [u64; 6],
     reads: u64,
     error: Option<String>,
 }
@@ -785,7 +788,7 @@ pub fn tick(l: &'static Layout, tick: i64) {
             return Vec::new();
         }
         s.game.seen = tick;
-        detail::keep_totals(&mut s.game, tick);
+        detail::keep_totals(l, &mut s.game, tick);
         if !s.game.out.is_empty() {
             flush(l, s, tick, false);
         }

@@ -214,6 +214,20 @@ pub struct Town {
     pub workers: i64,
     pub walking_now: i64,
     pub on_break: i64,
+
+    // ---- appended after the detail ----
+    /// Over the recent window: peasants that came, peasants that left the town from the campfire,
+    /// workers gone (a unit with a workplace that is no longer there), the change in people (the
+    /// scribe's count) and in gold.
+    pub win_arrived: i64,
+    pub win_left: i64,
+    pub win_lost: i64,
+    pub win_people: i64,
+    pub win_gold: i64,
+    /// Per `Space::types` (its kind): workers gone in the window; buildings with a job open for the
+    /// whole window while peasants stood at the campfire all that time.
+    pub lost: Vec<i64>,
+    pub unstaffed: Vec<i64>,
 }
 
 /// The anchors that have a place of their own (all but `same`, whose place is per type).
@@ -312,6 +326,11 @@ pub fn obs_names(s: &Space) -> Vec<String> {
             .iter()
             .map(|n| n.to_string()),
     );
+    // Appended after the detail (its order is unchanged).
+    v.extend(["arrived_win", "left_win", "lost_win", "people_change_win", "gold_change_win", "food_months_log"].iter().map(|n| n.to_string()));
+    for what in ["lost", "unstaffed", "built_log", "need_log"] {
+        v.extend(s.types.iter().map(|t| format!("{what}:{}", t.0)));
+    }
     v
 }
 
@@ -334,6 +353,13 @@ fn slog(x: i64, cap: f64) -> f32 {
 /// buildings within 10 / 50; trees log-scaled to 500; stone and iron tiles log-scaled to 2000,
 /// farm tiles to 10000; the longest campfire wait log-scaled to 6400 ticks; workers / 300; of
 /// them walking now and on a break, as shares (0 with no workers).
+///
+/// Appended after that: the window's peasants come, peasants gone from the campfire, workers gone
+/// and the change in people, each / 20 (signed), the change in gold / 1000 (signed); food months
+/// (x10) log-scaled to 6000 (the old one stops at 60 months); per type workers gone in the window
+/// log-scaled to 20, buildings unstaffed (see `Town::unstaffed`) to 200, buildings to 200 and
+/// workers needed to 400 (the old `built` / 20 and `need` / 50 are linear: they do not stop but
+/// pass 1 at 20 buildings and 50 workers).
 pub fn observe(s: &Space, t: &Town) -> Vec<f32> {
     let mut v = Vec::with_capacity(19 + 4 * s.goods.len() + 2 * s.types.len() + 2);
     let per = |x: i64, d: f64| (x as f64 / d) as f32;
@@ -396,6 +422,17 @@ pub fn observe(s: &Space, t: &Town) -> Vec<f32> {
     v.push(per(t.workers, 300.0));
     v.push(share(t.walking_now, t.workers));
     v.push(share(t.on_break, t.workers));
+    // ---- appended: the window's people and gold, losses, unsaturated counts ----
+    v.push(per(t.win_arrived, 20.0));
+    v.push(per(t.win_left, 20.0));
+    v.push(per(t.win_lost, 20.0));
+    v.push(per(t.win_people, 20.0));
+    v.push(per(t.win_gold, 1000.0));
+    v.push(slog(t.food_months.clamp(0, 9999), 6000.0));
+    v.extend((0..n).map(|i| slog(at(&t.lost, i), 20.0)));
+    v.extend((0..n).map(|i| slog(at(&t.unstaffed, i), 200.0)));
+    v.extend((0..n).map(|i| slog(at(&t.built, i), 200.0)));
+    v.extend((0..n).map(|i| slog(at(&t.need, i), 400.0)));
     v
 }
 
@@ -954,7 +991,7 @@ mod tests {
         // The totals keep their place; the detail follows.
         assert_eq!(n[totals - 1], "has_granary");
         assert_eq!(n[totals], "need:54");
-        assert_eq!(n.len(), totals + 6 * s.types.len() + 5 * PLACE_ANCHORS + 11);
+        assert_eq!(n.len(), totals + 6 * s.types.len() + 5 * PLACE_ANCHORS + 11 + 6 + 4 * s.types.len());
         (t.need, t.have) = (vec![4, 0], vec![3, 0]);
         t.window = vec![Window { looks: 10, walking: 4, waiting: 1, delivered: 200 }, Window::default()];
         t.walk = vec![Some(25.0), None];
@@ -982,6 +1019,40 @@ mod tests {
         assert_eq!(at("walking_now"), 0.25);
         assert_eq!(at("on_break"), 0.1);
         assert!(!n.iter().any(|x| x.ends_with(":same") && !x.starts_with("build")));
+        // The appended group comes after the detail.
+        let detail_end = totals + 6 * s.types.len() + 5 * PLACE_ANCHORS + 11;
+        assert_eq!(n[detail_end - 1], "on_break");
+        assert_eq!(n[detail_end], "arrived_win");
+        assert_eq!(n.len(), detail_end + 6 + 4 * s.types.len());
+    }
+
+    #[test]
+    fn the_appended_values_follow_the_window_and_do_not_stop_early() {
+        let s = space();
+        let mut t = town(&s);
+        (t.win_arrived, t.win_left, t.win_lost, t.win_people, t.win_gold) = (10, 4, 2, -6, -500);
+        t.lost = vec![2, 0];
+        t.unstaffed = vec![0, 3];
+        (t.built, t.need, t.food_months) = (vec![200, 51], vec![400, 0], 9999);
+        let o = observe(&s, &t);
+        let n = obs_names(&s);
+        assert_eq!(o.len(), n.len());
+        let at = |name: &str| o[n.iter().position(|x| x == name).unwrap_or_else(|| panic!("{name}"))];
+        assert_eq!(at("arrived_win"), 0.5);
+        assert_eq!(at("left_win"), 0.2);
+        assert_eq!(at("lost_win"), 0.1);
+        assert_eq!(at("people_change_win"), -0.3);
+        assert_eq!(at("gold_change_win"), -0.5);
+        assert!((at("lost:54") - (3f64.ln() / 21f64.ln()) as f32).abs() < 1e-6);
+        assert_eq!(at("unstaffed:54"), 0.0);
+        assert!(at("unstaffed:80") > 0.0);
+        assert_eq!(at("built_log:54"), 1.0);
+        assert_eq!(at("need_log:54"), 1.0);
+        assert!(at("built_log:80") < at("built_log:54"));
+        assert_eq!(at("food_months"), 1.0);
+        assert!(at("food_months_log") > 1.0);
+        // The old linear ones go past 1 (they are not clipped).
+        assert_eq!(at("built:54"), 10.0);
     }
 
     #[test]

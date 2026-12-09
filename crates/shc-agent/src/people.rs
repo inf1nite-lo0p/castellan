@@ -119,6 +119,7 @@ pub struct Placed {
 /// A job slot: a building's open jobs, oldest first (the tick each opened).
 #[derive(Default)]
 struct Jobs {
+    kind: i64,
     have: i64,
     need: i64,
     open: VecDeque<i64>,
@@ -146,6 +147,20 @@ struct Book {
     on_break_now: i64,
     inns: HashMap<i64, Inn>,
     timeline: Vec<Placed>,
+    /// Every unit of the player at the last look: id -> (stamp, kind, kind of its workplace or 0).
+    units: HashMap<u32, (i64, i64, i64)>,
+    looked: bool,
+    /// Since the game's first look: peasants that came (a new unit with no workplace), units that
+    /// were gone at a look with no workplace at the one before (a peasant at the campfire: left the
+    /// town; other units with none counted in `other_gone`), and units gone that had a workplace
+    /// (lost workers; by the workplace's kind).
+    arrived: i64,
+    left_idle: i64,
+    other_gone: i64,
+    lost: i64,
+    lost_by: HashMap<i64, i64>,
+    /// The tick since when the campfire has had a peasant at every look (None: none now).
+    idle_since: Option<i64>,
 }
 
 impl Book {
@@ -167,6 +182,14 @@ impl Book {
             on_break_now: 0,
             inns: HashMap::new(),
             timeline: Vec::new(),
+            units: HashMap::new(),
+            looked: false,
+            arrived: 0,
+            left_idle: 0,
+            other_gone: 0,
+            lost: 0,
+            lost_by: HashMap::new(),
+            idle_since: None,
         }
     }
 }
@@ -280,7 +303,7 @@ pub fn tick(l: &Layout, tick: i64) {
                     .iter()
                     .find(|p| p.stamp == stamp)
                     .map_or(tick, |p| p.placed);
-                Jobs { have: 0, need, open: (0..need).map(|_| opened).collect(), seen: tick }
+                Jobs { kind, have: 0, need, open: (0..need).map(|_| opened).collect(), seen: tick }
             });
             j.seen = tick;
             if have > j.have {
@@ -329,7 +352,39 @@ pub fn tick(l: &Layout, tick: i64) {
         }
     }
 
-    // ---- units ----
+    // ---- units: who came, who is gone ----
+    {
+        let mut now: HashMap<u32, (i64, i64, i64)> = HashMap::with_capacity(b.units.len() + 8);
+        for id in 1..l.unit_count {
+            let u = l.units + id * l.unit_stride;
+            if w16(u + l.unit.state) != 2 || w16(u + l.unit.owner) != player {
+                continue;
+            }
+            let (stamp, kind, work) = (w32(u + l.unit.stamp), w16(u + l.unit.kind), w16(u + WORKPLACE));
+            let wk = if work > 0 && work <= last { w16(l.buildings + work as u32 * l.building_stride + l.building.kind) } else { 0 };
+            if b.looked && !b.units.get(&id).is_some_and(|p| p.0 == stamp) && kind == PEASANT && wk == 0 {
+                b.arrived += 1;
+            }
+            now.insert(id, (stamp, kind, wk));
+        }
+        if b.looked {
+            for (id, &(stamp, kind, wk)) in &b.units {
+                if now.get(id).is_some_and(|n| n.0 == stamp) {
+                    continue;
+                }
+                if wk != 0 {
+                    b.lost += 1;
+                    *b.lost_by.entry(wk).or_insert(0) += 1;
+                } else if kind == PEASANT {
+                    b.left_idle += 1;
+                } else {
+                    b.other_gone += 1;
+                }
+            }
+        }
+        b.units = now;
+        b.looked = true;
+    }
     let mut idle_seen: HashMap<u32, (i64, i64)> = HashMap::with_capacity(b.idle.len() + 8);
     let mut on_break: HashMap<u32, i64> = HashMap::with_capacity(b.on_break.len() + 4);
     let mut longest = 0;
@@ -428,6 +483,7 @@ pub fn tick(l: &Layout, tick: i64) {
         w16(u + l.unit.state) != 2 || w32(u + l.unit.stamp) != b.idle[&id].0
     }).count() as i64;
     b.idle_now = idle_seen.len() as i64;
+    b.idle_since = if b.idle_now > 0 { Some(b.idle_since.unwrap_or(tick)) } else { None };
     b.longest_now = longest;
     b.idle = idle_seen;
     b.on_break_now = on_break.len() as i64;
@@ -492,6 +548,34 @@ pub fn drink() -> (i64, i64) {
 /// the game's first look).
 pub fn waits_now() -> (i64, i64) {
     BOOK.lock().ok().and_then(|g| g.as_ref().map(|b| (b.longest_now, b.on_break_now))).unwrap_or((0, 0))
+}
+
+/// Since the game's first look: peasants that came, peasants that left the campfire for good
+/// (gone with no workplace), workers gone (they had a workplace) and the same by the workplace's
+/// building kind (sorted).
+pub fn comings() -> (i64, i64, i64, Vec<(i64, i64)>) {
+    let Ok(g) = BOOK.lock() else { return (0, 0, 0, Vec::new()) };
+    let Some(b) = g.as_ref() else { return (0, 0, 0, Vec::new()) };
+    let mut by: Vec<(i64, i64)> = b.lost_by.iter().map(|(&k, &n)| (k, n)).collect();
+    by.sort();
+    (b.arrived, b.left_idle, b.lost, by)
+}
+
+/// Buildings by kind (sorted) that have had a job open for at least `ticks` while peasants stood at
+/// the campfire at every look for at least as long: no worker came although one was free.
+pub fn unstaffed(ticks: i64) -> Vec<(i64, i64)> {
+    let Ok(g) = BOOK.lock() else { return Vec::new() };
+    let Some(b) = g.as_ref() else { return Vec::new() };
+    if !b.idle_since.is_some_and(|t| b.tick - t >= ticks) {
+        return Vec::new();
+    }
+    let mut by: std::collections::BTreeMap<i64, i64> = std::collections::BTreeMap::new();
+    for j in b.jobs.values() {
+        if j.open.front().is_some_and(|&t| b.tick - t >= ticks) {
+            *by.entry(j.kind).or_insert(0) += 1;
+        }
+    }
+    by.into_iter().collect()
 }
 
 /// The idle count at the last look.
