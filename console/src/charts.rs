@@ -22,13 +22,19 @@ use crate::data::commas;
 use crate::train::{insight_ticks, log_x, Board, Charts, Deep, Insights, Rec, HUMAN_GOLD, HUMAN_PEOPLE};
 use crate::{ACCENT, BAD, DIM, FG, PANEL, RESEARCH, TRAIN};
 
-const PALETTE: [Color32; 6] = [
+const PALETTE: [Color32; 12] = [
     Color32::from_rgb(0x7e, 0xe0, 0x8a),
     Color32::from_rgb(0x6a, 0xa8, 0xff),
     Color32::from_rgb(0xff, 0x7e, 0xb6),
-    Color32::from_rgb(0x5f, 0xd4, 0xd0),
+    Color32::from_rgb(0xf2, 0xc1, 0x4e),
     Color32::from_rgb(0xb7, 0x9c, 0xff),
-    Color32::from_rgb(0xf2, 0x9e, 0x6b),
+    Color32::from_rgb(0xf2, 0x7e, 0x55),
+    Color32::from_rgb(0x4f, 0xd8, 0xe8),
+    Color32::from_rgb(0xd0, 0xe0, 0x5a),
+    Color32::from_rgb(0xe8, 0x6a, 0xe0),
+    Color32::from_rgb(0x9a, 0xa8, 0xc0),
+    Color32::from_rgb(0x3f, 0xb0, 0x8f),
+    Color32::from_rgb(0xc9, 0x9a, 0x6b),
 ];
 const GOLD: Color32 = Color32::from_rgb(0xf2, 0xc1, 0x4e);
 const BLUE: Color32 = Color32::from_rgb(0x6a, 0xa8, 0xff);
@@ -210,10 +216,28 @@ pub struct ChartsTab {
     hover: Option<f64>,
 }
 
-/// A run's colour: by its place in the list (the run written to last first: green, then blue...),
-/// so the two runs compared most are the two most different colours.
+/// A run's colour: fixed by its name (a hash of it picks the colour), so a run keeps its colour
+/// whatever else is listed and whichever run was written to last. Two listed runs that would get
+/// the same colour: the later name takes the next free one.
 fn colour(board: &Board, name: &str) -> Color32 {
-    PALETTE[board.runs.iter().position(|c| c.name == name).unwrap_or(0) % PALETTE.len()]
+    let slot = |n: &str| n.bytes().fold(0x811c9dc5u32, |h, b| (h ^ b as u32).wrapping_mul(0x01000193)) as usize % PALETTE.len();
+    let mut names: Vec<&str> = board.runs.iter().map(|c| c.name.as_str()).collect();
+    names.sort_unstable();
+    let mut used = [false; 12];
+    for n in names {
+        let mut i = slot(n);
+        for _ in 0..PALETTE.len() {
+            if !used[i] {
+                break;
+            }
+            i = (i + 1) % PALETTE.len();
+        }
+        used[i] = true;
+        if n == name {
+            return PALETTE[i];
+        }
+    }
+    PALETTE[slot(name)]
 }
 
 fn thousands(m: GridMark, _r: &std::ops::RangeInclusive<f64>) -> String {
@@ -306,12 +330,13 @@ impl ChartsTab {
             for c in board.runs.iter() {
                 let on = shown.contains(&c.name);
                 let col = colour(board, &c.name);
-                let text = RichText::new(format!("■ {}{}  {}", c.name, if c.live { " live" } else { "" }, commas(c.games as i64))).color(if on { Color32::WHITE } else { col.gamma_multiply(0.7) });
+                let text = RichText::new(format!("■ {}{}  {}", c.name, if c.live { " live" } else { "" }, commas(c.games as i64))).color(if on { col } else { DIM });
                 let tip = format!("{} games, best {:.2}{}. Click to show or hide.", commas(c.games as i64), c.best.0, if c.full { "" } else { " (from its log: no kept share, kinds of town or speed)" });
-                let r = ui.add(egui::SelectableLabel::new(on, text)).on_hover_text(tip);
-                if on {
-                    ui.painter().rect_stroke(r.rect, 4.0, egui::Stroke::new(1.5_f32, col));
-                }
+                // Shown: the run's own colour (text, edge and a faint fill of it). Hidden: grey.
+                let chip = egui::Button::new(text)
+                    .fill(if on { col.gamma_multiply(0.16) } else { Color32::TRANSPARENT })
+                    .stroke(egui::Stroke::new(1.5_f32, if on { col } else { DIM.gamma_multiply(0.4) }));
+                let r = ui.add(chip).on_hover_text(tip);
                 if r.clicked() {
                     if on && shown.len() > 1 {
                         shown.remove(&c.name);

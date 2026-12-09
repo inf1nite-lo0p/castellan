@@ -24,7 +24,7 @@ pub const DEEP_EVERY: Duration = Duration::from_secs(8);
 
 type Series = Vec<[f64; 2]>;
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Charts {
     pub name: String,
     /// From the progress file (else from the log's index: no kept share, kinds of town or speed).
@@ -717,9 +717,26 @@ pub fn poll(handle: Handle, catalog: runs::Handle, wake: impl Fn() + Send + 'sta
                     changed = true;
                 }
             }
+            // A run whose files are gone (moved to the archive) leaves the list.
+            let before = charts.len();
+            charts.retain(|n, _| csv.contains(n) || cat.runs.iter().any(|r| &r.name == n));
+            seen.retain(|n, _| charts.contains_key(n));
+            changed |= charts.len() != before;
+            // Live: its file was written in the last 90 seconds (looked at every round, so a run
+            // that stopped stops saying live).
+            for c in charts.values_mut() {
+                let live = c.modified.and_then(|m| m.elapsed().ok()).map(|d| d.as_secs() < 90).unwrap_or(false);
+                if c.full && c.live != live {
+                    Arc::make_mut(c).live = live;
+                    changed = true;
+                }
+            }
             if changed {
                 let mut all: Vec<Arc<Charts>> = charts.values().filter(|c| c.games > 0).cloned().collect();
-                all.sort_by(|a, b| b.modified.cmp(&a.modified).then(a.name.cmp(&b.name)));
+                // A fixed order (never by which run was written to last): families of runs (the
+                // name up to its first '-') from the last name down, a family's runs by name.
+                let family = |n: &str| n.split('-').next().unwrap_or("").to_string();
+                all.sort_by(|a, b| family(&b.name).cmp(&family(&a.name)).then(a.name.cmp(&b.name)));
                 *handle.lock().unwrap() = Arc::new(Board { runs: all, deep: deep.clone(), human_act: human, insights: insights.iter().map(|(k, v)| (k.clone(), v.1.clone())).collect() });
                 wake();
             }
