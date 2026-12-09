@@ -7,7 +7,16 @@
 //!   (in the tick hook, whatever the mode) their totals by building kind are kept, and a reading
 //!   at tick t is the totals now less those kept at the last step at or before t - `WINDOW`
 //!   (zero before tick `WINDOW`): the last 800 to 899 ticks. The same ticks in policy and teacher
-//!   mode, so both see the same numbers at the same tick.
+//!   mode, so both see the same numbers at the same tick. Kept with them: people.rs's peasants
+//!   come, peasants gone from the campfire and workers gone (by workplace kind), and the people
+//!   and gold then; before the first window has passed the base is the first step's people and gold
+//!   and zero counts.
+//! * Workers gone: people.rs looks at every unit of the player every 8 ticks; a unit not there at
+//!   the next look (or its record reused) that had a workplace is a worker gone, by its workplace's
+//!   kind. Seen 2026-12-09: a woodcutter's hut closed in by eight others got a peasant, who was gone
+//!   within 200 ticks; no other peasant was ever sent there (its job stayed open all game while one
+//!   peasant stood at the campfire). So an unreachable workplace shows as one worker gone, then as
+//!   unstaffed (a job open the whole window while peasants stood idle all that time).
 //! * A type's walk: for each of the player's buildings of its kind, the straight gap (tiles
 //!   between the footprints, 0 when they touch, as trainer/shctrain/space.py `_gap`) to the
 //!   nearest of each thing `WALKS` names for the type (standing trees, stone tiles, the player's
@@ -84,12 +93,37 @@ fn buildings(l: &Layout, player: u32) -> Vec<[i64; 5]> {
 /// works.rs's totals by kind ((kind, [looks, walking, waiting, delivered]), sorted by kind).
 pub(super) type Totals = Vec<(i64, [i64; 4])>;
 
-/// Keep works.rs's totals at this tick if it is a window step. Tick hook.
-pub(super) fn keep_totals(game: &mut Game, tick: i64) {
+/// What is kept at each window step: works.rs's totals; people.rs's peasants come, peasants that
+/// left, workers gone and those by workplace kind; the people and the gold then.
+#[derive(Clone, Default)]
+pub(super) struct Snap {
+    works: Totals,
+    arrived: i64,
+    left: i64,
+    lost: i64,
+    lost_by: Vec<(i64, i64)>,
+    people: i64,
+    gold: i64,
+}
+
+fn snap(l: &Layout, player: Option<u32>) -> Snap {
+    let (arrived, left, lost, lost_by) = crate::people::comings();
+    let (people, gold) = player.map_or((0, 0), |p| (crate::schedule::look(l, p, crate::schedule::What::People).unwrap_or(0), crate::server::stock(l, p, l.good_gold).0));
+    Snap { works: crate::works::by_kind(), arrived, left, lost, lost_by, people, gold }
+}
+
+/// Keep the totals at this tick if it is a window step. Tick hook.
+pub(super) fn keep_totals(l: &Layout, game: &mut Game, tick: i64) {
     if tick <= 0 || tick % WINDOW_STEP != 0 || game.totals.back().is_some_and(|t| t.0 >= tick) {
         return;
     }
-    game.totals.push_back((tick, crate::works::by_kind()));
+    if game.totals.is_empty() {
+        // (The base of readings before tick WINDOW: the game's start, read now; people and gold
+        // as at the first step.)
+        let first = snap(l, crate::server::local_player(l).ok());
+        game.start = Some(Snap { works: Vec::new(), arrived: 0, left: 0, lost: 0, lost_by: Vec::new(), ..first });
+    }
+    game.totals.push_back((tick, snap(l, crate::server::local_player(l).ok())));
     // (Kept: everything a reading may still need, the newest at or before now - WINDOW.)
     while game.totals.len() > 2 && game.totals[1].0 <= tick - WINDOW {
         game.totals.pop_front();
@@ -193,8 +227,24 @@ pub(super) fn read(l: &Layout, player: u32, sp: &Space, game: &mut Game, r_home:
 
     // ---- per type ----
     let b = buildings(l, player);
-    let now = crate::works::by_kind();
-    let base: Totals = game.totals.iter().rev().find(|s| s.0 <= tick - WINDOW).map_or(Vec::new(), |s| s.1.clone());
+    lap(stats, 0);
+    let now_all = snap(l, Some(player));
+    let now = now_all.works.clone();
+    let base_all: Snap = game.totals.iter().rev().find(|s| s.0 <= tick - WINDOW).map(|s| s.1.clone()).or_else(|| game.start.clone()).unwrap_or_else(|| Snap { people: now_all.people, gold: now_all.gold, ..Snap::default() });
+    let base: Totals = base_all.works.clone();
+    // ---- the window's people and gold (the extra group) ----
+    {
+        t.win_arrived = now_all.arrived - base_all.arrived;
+        t.win_left = now_all.left - base_all.left;
+        t.win_lost = now_all.lost - base_all.lost;
+        t.win_people = now_all.people - base_all.people;
+        t.win_gold = now_all.gold - base_all.gold;
+        let lost = |v: &[(i64, i64)], k: i64| v.iter().find(|e| e.0 == k).map_or(0, |e| e.1);
+        let unstaffed = crate::people::unstaffed(WINDOW);
+        t.lost = sp.types.iter().map(|&(_, k)| lost(&now_all.lost_by, k) - lost(&base_all.lost_by, k)).collect();
+        t.unstaffed = sp.types.iter().map(|&(_, k)| lost(&unstaffed, k)).collect();
+        lap(stats, 5);
+    }
     let total = |v: &[(i64, [i64; 4])], k: i64| v.iter().find(|e| e.0 == k).map_or([0; 4], |e| e.1);
     let stores: Vec<Vec<(i64, i64, i64)>> = STORES
         .iter()
