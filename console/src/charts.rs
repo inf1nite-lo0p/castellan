@@ -338,7 +338,7 @@ fn tip(ui: &egui::Ui, k: usize, p: PlotPoint, runs: &[Arc<Charts>], board: &Boar
         let x = p.x.round().max(0.0);
         ui.horizontal(|ui| {
             ui.label(RichText::new(format!("Game {}", commas(x as i64))).strong().size(15.0));
-            ui.label(dim(format!("   pointer at {} {yn}", figure(p.y))));
+            ui.label(dim(format!("   pointer at {} {yn}  ·  gold, people and the rest are this one game's", figure(p.y))));
         });
         let here: Vec<(&Arc<Charts>, &Rec)> = runs.iter().filter_map(|c| c.at(x).filter(|r| (r.id - x).abs() < 0.02 * c.games.max(50) as f64).map(|r| (c, r))).collect();
         if here.is_empty() {
@@ -346,8 +346,10 @@ fn tip(ui: &egui::Ui, k: usize, p: PlotPoint, runs: &[Arc<Charts>], board: &Boar
             return;
         }
         ui.separator();
-        egui::Grid::new("tip-runs").num_columns(7).spacing([14.0, 3.0]).striped(true).show(ui, |ui| {
-            for h in ["run", "score", "gold", "people", "largest", "kept", "kinds so far"] {
+        // "best so far" is what the step line shows at this game; "this game" is the one game
+        // played at this number (its dot), which is usually far below the line.
+        egui::Grid::new("tip-runs").num_columns(8).spacing([14.0, 3.0]).striped(true).show(ui, |ui| {
+            for h in ["run", "best so far", "this game", "gold", "people", "largest", "kept", "kinds so far"] {
                 ui.label(dim(h.to_string()));
             }
             ui.end_row();
@@ -355,7 +357,9 @@ fn tip(ui: &egui::Ui, k: usize, p: PlotPoint, runs: &[Arc<Charts>], board: &Boar
                 let col = colour(board, &c.name);
                 let near = if (r.id - x).abs() >= 0.5 { format!("  (game {})", commas(r.id as i64)) } else { String::new() };
                 ui.label(RichText::new(format!("■ {}{near}", c.name)).color(col));
-                ui.label(RichText::new(format!("{:.2}", r.score)).strong());
+                let best = c.best_line.iter().take_while(|p| p[0] <= r.id).map(|p| p[1]).fold(f64::NAN, f64::max);
+                ui.label(RichText::new(if best.is_nan() { "-".to_string() } else { format!("{best:.2}") }).color(col).strong());
+                ui.label(format!("{:.2}", r.score));
                 ui.label(commas(r.gold as i64));
                 ui.label(format!("{}", r.people));
                 ui.label(format!("{}", r.peak));
