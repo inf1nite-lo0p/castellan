@@ -460,22 +460,81 @@ pub fn sound_on(l: &Layout) -> bool {
 /// does at exit. Game thread only. With sound off nothing in a match uses the sound library or
 /// draws a random number at a moment set by real time (the music's next track), so a game
 /// loaded from a save, or started from the lobby, plays the same every time.
+///
+/// The sound system also set the system timer's resolution for the game (`timeBeginPeriod`, the
+/// period it keeps in `sound_period`) and its shutdown gives it back: the game's waits then last
+/// a 15.6 ms tick each, and a lobby start took 5.6 s instead of 3.7. So the same period is asked
+/// for again here.
 pub fn sound_off(l: &Layout) {
-    if sound_on(l) {
-        unsafe {
-            let f: unsafe extern "thiscall" fn(u32) = std::mem::transmute(l.fn_sound_shutdown as usize);
-            f(l.sound);
+    if !sound_on(l) {
+        return;
+    }
+    let period = Ty::I32.read(l.sound_period).unwrap_or(0);
+    unsafe {
+        let f: unsafe extern "thiscall" fn(u32) = std::mem::transmute(l.fn_sound_shutdown as usize);
+        f(l.sound);
+    }
+    if (1..=100).contains(&period) {
+        if let Some(begin) = proc("winmm.dll", b"timeBeginPeriod\0") {
+            let begin: unsafe extern "system" fn(u32) -> u32 = unsafe { std::mem::transmute(begin) };
+            unsafe { begin(period as u32) };
         }
+    }
+    // The video player (Bink, binkw32.dll) was given the sound system's Miles driver at launch
+    // for the videos' sound (0x409370: BinkSetSoundSystem(BinkOpenMiles, driver)); the next
+    // video (the game plays one on the way back to the menu) opened its sound on the closed
+    // driver and crashed in Mss32. Bink will not take another sound system once it has opened
+    // a sound track, so its track-opening function is replaced by one that opens none (returns
+    // 0, `stdcall`, 6 arguments): videos then play silent. The stub is in memory of its own, so
+    // it outlives the agent.
+    unsafe { bink_silent(l) };
+}
+
+unsafe fn bink_silent(l: &Layout) {
+    let (call, slot) = l.bink_sound_open;
+    let call_bytes = [0xFF, 0x15, slot as u8, (slot >> 8) as u8, (slot >> 16) as u8, (slot >> 24) as u8];
+    if crate::mem::read(call, 6).as_deref() != Some(&call_bytes[..]) {
+        crate::log::line("sound off: binkw32 is not the expected build; videos keep their sound");
+        return;
+    }
+    let stub = shc_core::win::VirtualAllocEx(
+        shc_core::win::GetCurrentProcess(),
+        std::ptr::null_mut(),
+        16,
+        shc_core::win::MEM_COMMIT | shc_core::win::MEM_RESERVE,
+        0x40, // PAGE_EXECUTE_READWRITE
+    );
+    if stub.is_null() {
+        return;
+    }
+    // xor eax, eax; ret 0x18
+    std::ptr::copy_nonoverlapping([0x33u8, 0xC0, 0xC2, 0x18, 0x00].as_ptr(), stub as *mut u8, 5);
+    crate::mem::write(slot, &(stub as u32).to_le_bytes());
+}
+
+/// The address of an export of a module the game has loaded.
+fn proc(module: &str, name: &[u8]) -> Option<usize> {
+    unsafe {
+        let m = shc_core::win::GetModuleHandleW(shc_core::win::wide(module).as_ptr());
+        if m.is_null() {
+            return None;
+        }
+        let f = shc_core::win::GetProcAddress(m, name.as_ptr());
+        (!f.is_null()).then_some(f as usize)
     }
 }
 
-/// What differs between a saved game and the data section now, for finding state a load must
+/// What differs between a saved game and the data section now (or another save), for finding state a load must
 /// not put back: {"words": differing dwords, "pointers": how many of them hold an address in
 /// private memory (heap) on either side, "groups": [[first, last, count, saved, now]...]} with
 /// the pointer words grouped (gaps up to 16 bytes), at most `max` groups.
-pub fn diff(slot: usize, max: usize) -> Result<String, String> {
+pub fn diff(slot: usize, max: usize, other: Option<usize>) -> Result<String, String> {
     let g = SAVED.lock().unwrap_or_else(|e| e.into_inner());
     let Some(Some(s)) = g.get(slot) else { return Err(format!("nothing is saved in slot {slot}")) };
+    let o = match other {
+        Some(i) => Some(g.get(i).and_then(|x| x.as_ref()).ok_or_else(|| format!("nothing is saved in slot {i}"))?),
+        None => None,
+    };
     let (at, size) = data_section().ok_or("cannot find the game's data section")?;
     // Committed private regions (heaps, VirtualAlloc), sorted.
     let mut regions: Vec<(u32, u32)> = Vec::new();
@@ -495,8 +554,15 @@ pub fn diff(slot: usize, max: usize) -> Result<String, String> {
         let i = regions.partition_point(|r| r.0 <= v);
         i > 0 && v < regions[i - 1].1
     };
-    let mut now = vec![0u8; size as usize];
-    unsafe { std::ptr::copy_nonoverlapping(at as usize as *const u8, now.as_mut_ptr(), size as usize) };
+    // (Against another save instead of the game now, when asked.)
+    let now = match o {
+        Some(o) => o.data.clone(),
+        None => {
+            let mut now = vec![0u8; size as usize];
+            unsafe { std::ptr::copy_nonoverlapping(at as usize as *const u8, now.as_mut_ptr(), size as usize) };
+            now
+        }
+    };
     let w = |b: &[u8], i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
     let (mut words, mut pointers) = (0u64, 0u64);
     let mut groups: Vec<(u32, u32, u32, u32, u32)> = Vec::new();

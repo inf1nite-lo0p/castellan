@@ -1140,7 +1140,8 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
             // savediff SLOT [MAX]: what differs between a saved game and now (pointer words).
             let slot = req.int(0, "slot (0..=3)")?;
             let max = if req.args.len() > 1 { req.int(1, "max groups")? } else { 200 };
-            done(schedule::diff(slot as usize, max as usize)?)
+            let other = if req.args.len() > 2 { Some(req.int(2, "other slot")? as usize) } else { None };
+            done(schedule::diff(slot as usize, max as usize, other)?)
         }
         "saved" => {
             // saved: [[slot, tick, bytes]...]; saved drop [SLOT]: free one slot, or all.
@@ -1312,7 +1313,7 @@ const HELP: &[&str] = &[
     "save SLOT | at TICK save SLOT keep the game as it stands at the end of that tick, in memory (slots 0..=3; offline only)",
     "load SLOT                     put the game back as saved, at once, and arm the plan written since: plan clear, at ..., queue ..., load SLOT (same match only)",
     "saved [drop [SLOT]]           what is saved: [[slot, tick, bytes]...]; drop frees it",
-    "savediff SLOT [MAX]           what differs between a save and now: dwords, and groups of those holding heap addresses",
+    "savediff SLOT [MAX [OTHER]]   what differs between a save and now (or save OTHER): dwords, and groups of those holding heap addresses",
     "sound [off]                   is the game's sound running; off shuts it down until the game is launched again (loads and starts repeat exactly only with it off)",
     "at TICK ACTION...             plan an action for right after TICK: build, delete, tax, rations, market, sleep KIND on|off, command, commandas, commandat KIND X Y ID ..., norush, aioff, pending, families, speed, snapshot [units] [buildings] [works] [detail] [map] [nature] [traffic] (offline only)",
     "commandas PLAYER ID [params]  queue a raw command as another player (replaying a recorded multiplayer game; offline only)",

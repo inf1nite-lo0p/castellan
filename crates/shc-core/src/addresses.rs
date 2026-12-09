@@ -354,6 +354,13 @@ pub struct Layout {
     /// the data section a saved game must not put back (`load`): the Miles handles and the timer
     /// id in them belong to the sound library's live state, not to the match.
     pub sound_globals: &'static [(u32, u32)],
+    /// The timer resolution (ms, `i32`) the sound system asked for with `timeBeginPeriod` at
+    /// launch (the larger of 10 and the system's minimum); its shutdown ends it.
+    pub sound_period: u32,
+    /// binkw32.dll (the 1.1 install's, at its own base 0x30000000): where a video opens its sound
+    /// track, `call [slot]` (the function the sound system set; it returns 0 when there is no
+    /// sound, and the video plays silent), and that slot.
+    pub bink_sound_open: (u32, u32),
     /// `const char* __thiscall text(table, int group, int index)`: a string from the game's
     /// text file. Only reads.
     pub fn_text: u32,
@@ -625,6 +632,8 @@ const CRUSADER_11: Layout = Layout {
     sound_size: 0x328C,
     fn_sound_shutdown: 0x0047_3810,
     sound_globals: &[(0x0066_2500, 4), (0x0066_28A8, 12), (0x008F_4DC8, 0x70)],
+    sound_period: 0x008F_4E24,
+    bink_sound_open: (0x3000_4D89, 0x3005_F05C),
     fn_text: 0x0046_BDC0,
     text_groups: 0x104,
     placement_text: 0x4D,
