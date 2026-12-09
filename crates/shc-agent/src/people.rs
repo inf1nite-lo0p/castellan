@@ -19,8 +19,12 @@ const PEASANT: i64 = 1;
 const INN: i64 = 22;
 // Unit record fields (16-bit, from the unit's address; see works.rs and units.md).
 const WORKPLACE: u32 = 0x658;
-const TARGET: u32 = 0x5F6;
 const MOVING: u32 = 0x3B6; // 2 while walking
+const STEP: u32 = 0x580;
+const TO_X: u32 = 0x388;
+const TO_Y: u32 = 0x38A;
+/// The task step of a worker walking to a good or bad thing (woodcutter and ox alike).
+const BREAK_STEP: i64 = 121;
 // The inn's drink (building.rs).
 const DRINK: u32 = 0x2C4;
 
@@ -328,33 +332,38 @@ pub fn tick(l: &Layout, tick: i64) {
         let kind = w16(u + l.unit.kind);
         let stamp = w32(u + l.unit.stamp);
         let was = b.idle.get(&id).copied().filter(|w| w.0 == stamp);
-        if kind == PEASANT {
+        let work = w16(u + WORKPLACE);
+        if kind == PEASANT && work <= 0 {
             let since = was.map_or(tick, |w| w.1);
             longest = longest.max(tick - since);
             idle_seen.insert(id, (stamp, since));
             continue;
         }
         if let Some((_, since)) = was {
-            // It stood at the campfire at the last look and has a trade now: a job took it.
+            // It stood at the campfire with no job at the last look and has a workplace now: a
+            // job took it (the game sets the workplace first; the unit's kind changes to the
+            // trade some 30 ticks later, still at the campfire, and then it walks).
             let w = tick - since;
             b.waited.add(w);
             let i = WAIT_EDGES.iter().position(|&e| w < e).unwrap_or(WAIT_EDGES.len());
             b.hist[i] += 1;
         }
-        let work = w16(u + WORKPLACE);
         if work <= 0 || work > last {
             continue;
         }
-        // Timeline: the plan's building got this worker.
+        let walking = w16(u + MOVING) == 2;
+        let (x, y) = (w16(u + l.unit.x), w16(u + l.unit.y));
+        // Timeline: the plan's building got this worker, and he reached it.
         for p in b.timeline.iter_mut().filter(|p| p.id as i64 == work && p.gone == 0) {
             if p.assigned == 0 {
                 p.assigned = tick;
             }
-            if p.arrived == 0 && arrived(l, u, p.id) {
+            if p.arrived == 0 && kind != PEASANT && !walking && next_to(x, y, |bid| bid == work) {
                 p.arrived = tick;
             }
         }
-        // Good and bad things: where it is going.
+        // Good and bad things: a break is a walk (task step 121) to a tile next to one, then a
+        // stand there (found 2026-12-09, mech/econ_re.py: the target field keeps the store).
         let wrec = l.buildings + work as u32 * l.building_stride;
         let wstamp = w32(wrec + l.building.stamp);
         let t = b.things.entry(wstamp).or_insert_with(|| Things {
@@ -364,13 +373,29 @@ pub fn tick(l: &Layout, tick: i64) {
             ..Things::default()
         });
         t.looks += 1;
-        let target = w16(u + TARGET);
-        let Some((tk, tx, ty, tstamp)) = building(l, target, player) else { continue };
+        let thing = |px: i64, py: i64| {
+            let mut found = None;
+            next_to(px, py, |bid| {
+                let k = building(l, bid, player).map_or(0, |r| r.0);
+                if found.is_none() && (GOOD.contains(&k) || BAD.contains(&k)) {
+                    found = Some(bid);
+                }
+                false
+            });
+            found.and_then(|bid| building(l, bid, player))
+        };
+        let found = if walking {
+            if w16(u + STEP) != BREAK_STEP {
+                continue;
+            }
+            thing(w16(u + TO_X), w16(u + TO_Y))
+        } else if b.on_break.contains_key(&id) {
+            thing(x, y)
+        } else {
+            None
+        };
+        let Some((tk, tx, ty, tstamp)) = found else { continue };
         let good = GOOD.contains(&tk);
-        if !good && !BAD.contains(&tk) {
-            continue;
-        }
-        let walking = w16(u + MOVING) == 2;
         match (good, walking) {
             (true, true) => t.going_good += 1,
             (true, false) => t.at_good += 1,
@@ -380,8 +405,7 @@ pub fn tick(l: &Layout, tick: i64) {
         t.break_ticks += EVERY;
         let v = b.visits.entry((wstamp, tstamp)).or_insert((tk, tx, ty, 0, 0));
         v.3 += 1;
-        let new = b.on_break.get(&id) != Some(&tstamp);
-        if new {
+        if b.on_break.get(&id) != Some(&tstamp) {
             v.4 += 1;
         }
         if !b.on_break.contains_key(&id) {
@@ -401,18 +425,32 @@ pub fn tick(l: &Layout, tick: i64) {
     b.on_break = on_break;
 }
 
-/// Whether the worker at unit address `u` has reached its workplace `id`: it stands (not walking)
-/// within 1 tile of the building's footprint (its origin and the size the game gives its type).
-fn arrived(l: &Layout, u: u32, id: u32) -> bool {
-    if w16(u + MOVING) == 2 {
-        return false;
+/// The map's building-id tiles (i16, 0 = none): `MAP + BUILDING_TILES + 2 * (ROWS[y].start + x)`
+/// (map.md; ROWS as in building.rs).
+const MAP: u32 = 0xFB_B5E8;
+const BUILDING_TILES: u32 = 0x20_29B0;
+const ROWS: u32 = 0xB3_2340;
+const TILES: i64 = 80_400;
+
+/// Whether `f` holds for the building id of any tile of the 3x3 around (x, y) (ids > 0 only).
+fn next_to(x: i64, y: i64, mut f: impl FnMut(i64) -> bool) -> bool {
+    for ty in y - 1..=y + 1 {
+        if !(0..400).contains(&ty) {
+            continue;
+        }
+        let start = w32(ROWS + ty as u32 * 12);
+        for tx in x - 1..=x + 1 {
+            let i = start + tx;
+            if !(0..400).contains(&tx) || !(0..TILES).contains(&i) {
+                continue;
+            }
+            let bid = w16(MAP + BUILDING_TILES + 2 * i as u32);
+            if bid > 0 && f(bid) {
+                return true;
+            }
+        }
     }
-    let rec = l.buildings + id * l.building_stride;
-    let (bx, by) = (w16(rec + l.building.x), w16(rec + l.building.y));
-    let (x, y) = (w16(u + l.unit.x), w16(u + l.unit.y));
-    // Footprints are up to 13 tiles; the worker's door tile is next to it.
-    let size = 13;
-    x >= bx - 1 && x <= bx + size && y >= by - 1 && y <= by + size && (x - bx).max(y - by) <= size
+    false
 }
 
 /// One wait value: idle_longest (ticks the longest-waiting peasant at the campfire has stood
