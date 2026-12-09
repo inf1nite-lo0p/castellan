@@ -9,7 +9,8 @@ Everything below is run from WSL unless it says Windows.
    `python3 -c "from shcbot import man; print(man.call('launch 8', 900))"`
    Check with `man.call('games')` that their cores are 8..15.
 3. Load the agent into each window: `tools/deploy-agent.sh PID...` (pids from `man.call('games')`).
-   The agent is built with `cargo.exe build --release --target-dir target-dev`.
+   The agent is built with `tools/build-agent.sh` (both copies: the one the manager loads into the
+   replay window and the one for the training windows).
 4. Tests: `cd trainer && python3 -m unittest discover -s tests -t .`
 5. Rehearsal with the long run's exact settings; start the run only on PASS:
    `python3 -m shctrain.preflight --pids P1 ... P8 -- --near-all 40 --needs-market --no-waits --no-twins`
