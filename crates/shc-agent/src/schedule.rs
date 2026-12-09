@@ -68,15 +68,76 @@ pub enum What {
     Mood,
     /// Housing not yet lived in (housing less people).
     Beds,
-    /// The player's buildings with fewer workers than they take.
+    /// The player's buildings with fewer workers than they take (the sign over a building with
+    /// nobody to work it): all of them, or those of one kind.
     Unstaffed,
+    UnstaffedOf(i64),
     /// Stockpile piles with nothing on them (a stockpile is four piles; a pile takes one good).
     Piles,
-    /// Peasants with no job (the crowd at the campfire). Looked at every 8th tick only.
+    /// Peasants with no job (the crowd at the campfire).
     Idle,
     /// Ale coverage and religion coverage in percent, as the popularity report has them.
     Ale,
     Blessed,
+    /// Room left in the granaries, in units of food, and in the armouries, in weapons.
+    GranaryRoom,
+    ArmoryRoom,
+}
+
+/// A granary's and an armoury's record keep what they hold at the same place as a pile. A granary
+/// takes 250 units of food and an armoury 50 weapons, of any kinds (found 2026-12-09: a granary
+/// with 78 cheese + 89 apples said 167, and stopped at 250 with 86 cheese + 164 bread; an armoury
+/// stopped at 50 with 25 bows + 25 spears).
+const GRANARY: (i64, i64) = (19, 250);
+const ARMORY: (i64, i64) = (11, 50);
+
+fn room(l: &Layout, player: u32, (kind, holds): (i64, i64)) -> i64 {
+    let mut n = 0;
+    own(l, player, |rec, k| {
+        if k == kind {
+            n += holds - word(rec + PILE_AMOUNT).clamp(0, holds);
+        }
+    });
+    n
+}
+
+/// A 16-bit value of the game's own tables, read in place. Only for addresses inside the
+/// building and unit tables (fixed arrays in the game's data section): the checked reads of
+/// `mem` cost a system call each, far too much for a look through every record on game ticks
+/// (2,500 unit records every 8th tick added 5 s to a 7 s game).
+fn word(addr: u32) -> i64 {
+    unsafe { (addr as *const i16).read_unaligned() as i64 }
+}
+
+/// Each of `player`'s building records: its address and kind. Reads two words a record and
+/// leaves the rest to the caller (a wait looks every few ticks of a whole game).
+fn own(l: &Layout, player: u32, mut each: impl FnMut(u32, i64)) {
+    let last = Ty::I32.read(l.buildings).unwrap_or(0).clamp(0, 10_000) as u32;
+    for id in 1..=last {
+        let rec = l.buildings + id * l.building_stride;
+        if word(rec + l.building.owner) == player as i64 {
+            each(rec, word(rec + l.building.kind));
+        }
+    }
+}
+
+fn unstaffed(l: &Layout, player: u32, of: Option<i64>) -> i64 {
+    let mut n = 0;
+    own(l, player, |rec, k| {
+        if of.map_or(true, |want| want == k) {
+            if word(rec + l.building.workers_have) < word(rec + l.building.workers_need) {
+                n += 1;
+            }
+        }
+    });
+    n
+}
+
+impl What {
+    /// Looks that go through every building or unit: a wait takes them every 8th tick only.
+    fn scans(self) -> bool {
+        matches!(self, What::Unstaffed | What::UnstaffedOf(_) | What::Piles | What::Idle | What::GranaryRoom | What::ArmoryRoom)
+    }
 }
 
 /// A stockpile pile's record: its kind, and where it keeps how much is on it (0 = empty; found
@@ -116,17 +177,27 @@ fn look(l: &Layout, player: u32, what: What) -> Option<i64> {
         ),
         What::Mood => crate::server::mood(l, player),
         What::Beds => Some(field("housing")? - field("people")?),
-        What::Unstaffed => Some(crate::server::records(l, Some(player)).iter().filter(|r| r.have < r.need).count() as i64),
-        What::Piles => Some(
-            crate::server::records(l, Some(player))
-                .iter()
-                .filter(|r| r.kind == PILE_KIND)
-                .filter(|r| Ty::I16.read(l.buildings + r.id * l.building_stride + PILE_AMOUNT) == Some(0))
+        What::Unstaffed => Some(unstaffed(l, player, None)),
+        What::UnstaffedOf(kind) => Some(unstaffed(l, player, Some(kind))),
+        What::Piles => {
+            let mut n = 0;
+            own(l, player, |rec, k| {
+                if k == PILE_KIND && word(rec + PILE_AMOUNT) == 0 {
+                    n += 1;
+                }
+            });
+            Some(n)
+        }
+        What::Idle => Some(
+            (1..l.unit_count)
+                .map(|id| l.units + id * l.unit_stride)
+                .filter(|&u| word(u + l.unit.state) != 0 && word(u + l.unit.kind) == PEASANT && word(u + l.unit.owner) == player as i64)
                 .count() as i64,
         ),
-        What::Idle => Some(crate::server::units(l, Some(player)).iter().filter(|u| u.kind == PEASANT).count() as i64),
         What::Ale => crate::server::report(l, player, "ale_coverage"),
         What::Blessed => l.addr(player, l.popularity.religion).and_then(|a| Ty::I32.read(a)),
+        What::GranaryRoom => Some(room(l, player, GRANARY)),
+        What::ArmoryRoom => Some(room(l, player, ARMORY)),
     }
 }
 
@@ -487,8 +558,8 @@ fn run_queue(l: &'static Layout) {
                         if wait { None } else { Some(Ok("{\"ok\":true}".to_string())) }
                     }
                     Step::When { what, mode, n } => {
-                        // (Counting the units costs too much for every tick of a long wait.)
-                        let skip = matches!(what, What::Idle) && tick % 8 != 0;
+                        // (Going through the buildings or units costs too much for every tick.)
+                        let skip = what.scans() && tick % 8 != 0;
                         let now = if skip { None } else { player.and_then(|pl| look(l, pl, *what)) };
                         let base = if skip { 0 } else { *q.base.get_or_insert(now.unwrap_or(0)) };
                         if let (Mode::Still, Some(v)) = (mode, now) {

@@ -953,7 +953,7 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
             let sub = Request::parse(&rest).ok_or("missing the step (an action, or wait WHAT [below|up|down] N)")?;
             let step = if sub.cmd == "wait" {
                 use schedule::{Mode, What};
-                let what = sub.str(0, "tick, people, popularity, food, mood, beds, unstaffed, piles, idle, ale_coverage, blessed or a good")?;
+                let what = sub.str(0, "tick, people, popularity, food, mood, beds, unstaffed, piles, idle, ale_coverage, blessed, granary_room, armory_room or a good")?;
                 let (mode, at) = match sub.args.get(1).copied() {
                     Some("below") => (Mode::Below, 2),
                     Some("up") => (Mode::Up, 2),
@@ -982,6 +982,11 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
                     "idle" => Ok(What::Idle),
                     "ale_coverage" => Ok(What::Ale),
                     "blessed" => Ok(What::Blessed),
+                    "granary_room" => Ok(What::GranaryRoom),
+                    "armory_room" => Ok(What::ArmoryRoom),
+                    of if of.starts_with("unstaffed:") => Ok(What::UnstaffedOf(
+                        of[10..].parse().map_err(|_| "unstaffed:KIND takes a building kind number".to_string())?,
+                    )),
                     good => Ok(What::Good(good_arg(l, good)?.id)),
                 };
                 match what {
@@ -1122,7 +1127,7 @@ const HELP: &[&str] = &[
     "watch on|off                  note every command the game runs (its id and parameters)",
     "watch                         the commands noted since the last `watch`",
     "seed [N]                      the random seed games start from (restart uses it); set it to replay a recorded game (offline only)",
-    "queue [#LANE] ACTION...       plan an action with no tick: it runs when the steps before it in its lane (0..=7) are done and the game allows it (a building: the first tick its cost is in your stores). Also: queue wait tick N; queue wait WHAT [below|up|down] N, WHAT = people, popularity, food (granary), mood (popularity's points a month), beds (free housing), unstaffed (buildings short of workers), piles (empty stockpile piles), idle (peasants with no job), ale_coverage, blessed (percent) or a good: at least N, under N, risen / fallen by N since the step's turn came, or (still) unchanged for N ticks; queue patience TICKS (how long a step may wait before it is dropped; default 4000)",
+    "queue [#LANE] ACTION...       plan an action with no tick: it runs when the steps before it in its lane (0..=7) are done and the game allows it (a building: the first tick its cost is in your stores). Also: queue wait tick N; queue wait WHAT [below|up|down] N, WHAT = people, popularity, food (granary), mood (popularity's points a month), beds (free housing), unstaffed (buildings short of workers; unstaffed:KIND for one kind of building), piles (empty stockpile piles), idle (peasants with no job), ale_coverage, blessed (percent), granary_room, armory_room (units they can still take) or a good: at least N, under N, risen / fallen by N since the step's turn came, or (still) unchanged for N ticks; queue patience TICKS (how long a step may wait before it is dropped; default 4000)",
     "save SLOT | at TICK save SLOT keep the game as it stands at the end of that tick, in memory (slots 0..=3; offline only)",
     "load SLOT                     put the game back as saved, at once, and arm the plan written since: plan clear, at ..., queue ..., load SLOT (same match only)",
     "saved [drop [SLOT]]           what is saved: [[slot, tick, bytes]...]; drop frees it",
