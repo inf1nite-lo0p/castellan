@@ -1,95 +1,93 @@
-//! shc-wall: every Stronghold Crusader game window live in one window, and the replays.
+//! shc-wall: every Stronghold Crusader game window live in one window, every game the trainer
+//! played readable in words, and how the training runs are going.
 //!
-//! The pictures are DWM thumbnails: Windows draws each game's own window into a rectangle of the
-//! wall, at the screen's rate, with no capturing and no cost to the games. Clicks never reach a
-//! game. The games sit right behind the wall (a layered window, which Windows does not count as
-//! covering them, so they keep drawing). Everything slow (the manager, the replay files) happens
-//! off the interface thread.
+//! Three tabs:
+//! * Cameras: the pictures are DWM thumbnails: Windows draws each game's own window into a
+//!   rectangle of the wall, at the screen's rate, with no capturing and no cost to the games.
+//!   Clicks never reach a game. The games sit right behind the wall (a layered window, which
+//!   Windows does not count as covering them, so they keep drawing).
+//! * Replays: saved replays, benchmark records and every game of every training run's log, and
+//!   one game told in words (timeline, town, goods, buildings); Play puts it in a game window.
+//! * Training: the search's charts, several runs side by side, against the human's game.
+//!
+//! Everything slow (the manager, the files, the logs) happens off the interface thread.
+//!
+//! Options: --offline (touch no game and no manager: no pictures, no windows moved, no Play),
+//! --demo N (offline, with N made-up cameras), --tab cameras|replays|training, --open FILE|RUN:ID,
+//! --no-hide, --runs DIR, --replays DIR, --play (play the opened game once the manager is up),
+//! --shot FILE.bmp (save a picture of the window after a few seconds, then close: implies --offline),
+//! --story FILE|RUN:ID [--out FILE] (print one game in words and exit).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod browse;
+mod cams;
+mod charts;
 mod data;
 mod man;
+mod names;
+mod runs;
+mod story;
 mod train;
 mod win;
 
-use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Sense, Stroke};
+use eframe::egui::{self, Color32, RichText, Stroke};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-use data::{commas, Cam, Handle, Replay, Shared};
+use data::{commas, Handle, Shared};
 
-const BG: Color32 = Color32::from_rgb(0x12, 0x14, 0x18);
-const PANEL: Color32 = Color32::from_rgb(0x1a, 0x1d, 0x23);
-const FG: Color32 = Color32::from_rgb(0xe6, 0xe6, 0xe6);
-const DIM: Color32 = Color32::from_rgb(0x8a, 0x8f, 0x98);
-const ACCENT: Color32 = Color32::from_rgb(0x4a, 0x7d, 0xf0);
-const TRAIN: Color32 = Color32::from_rgb(0x7e, 0xe0, 0x8a);
-const RESEARCH: Color32 = Color32::from_rgb(0xff, 0xc8, 0x61);
-const HEAD: f32 = 40.0;
-const STRIP: f32 = 170.0;
-
-#[derive(PartialEq, Clone, Copy)]
-enum Sort {
-    Score,
-    Gold,
-    People,
-    Progress,
-    Window,
-}
+pub const BG: Color32 = Color32::from_rgb(0x12, 0x14, 0x18);
+pub const PANEL: Color32 = Color32::from_rgb(0x1a, 0x1d, 0x23);
+pub const FG: Color32 = Color32::from_rgb(0xe6, 0xe6, 0xe6);
+pub const DIM: Color32 = Color32::from_rgb(0x8a, 0x8f, 0x98);
+pub const ACCENT: Color32 = Color32::from_rgb(0x4a, 0x7d, 0xf0);
+pub const TRAIN: Color32 = Color32::from_rgb(0x7e, 0xe0, 0x8a);
+pub const RESEARCH: Color32 = Color32::from_rgb(0xff, 0xc8, 0x61);
+pub const BAD: Color32 = Color32::from_rgb(0xff, 0x6b, 0x6b);
 
 #[derive(PartialEq, Clone, Copy)]
-enum Order {
-    Newest,
-    Score,
-    People,
-    Gold,
+enum Tab {
+    Cameras,
+    Replays,
+    Training,
 }
 
-struct Shown {
-    hwnd: win::HWND,
-    thumb: win::Thumb,
-    placed: Option<win::RECT>,
+fn arg(name: &str) -> Option<String> {
+    let args: Vec<String> = std::env::args().collect();
+    args.iter().position(|a| a == name).and_then(|k| args.get(k + 1).cloned())
+}
+
+fn flag(name: &str) -> bool {
+    std::env::args().any(|a| a == name)
+}
+
+/// "econ2:46640" -> a log game; anything else is a file.
+fn key_of(text: &str) -> browse::Key {
+    match text.rsplit_once(':') {
+        Some((run, id)) if !run.contains(['\\', '/']) && id.parse::<i64>().is_ok() => browse::Key::Game(run.to_string(), id.parse().unwrap_or(0)),
+        _ => browse::Key::File(PathBuf::from(text)),
+    }
 }
 
 struct Wall {
     shared: Handle,
     edge_off: Arc<AtomicBool>,
     hwnd: win::HWND,
-    shown: HashMap<u32, Shown>,
-    home: HashMap<win::HWND, (i32, i32)>,
-    tucked_at: Option<win::RECT>,
-    last_scan: Instant,
-    hide: bool,
-    per: usize,
-    page: usize,
-    sort: Sort,
-    order: Vec<u32>,
-    last_sort: Instant,
-    big: Option<u32>,
-    // replays
-    panel: bool,
-    query: String,
-    kind: &'static str,
-    by: Order,
-    chosen: Option<String>,
-    speed: i64,
-    /// `--play`: start the newest replay once the list is read (for testing the Play button's path).
+    tab: Tab,
+    cams: cams::Cams,
+    browser: browse::Browser,
+    charts_tab: charts::ChartsTab,
+    board: train::Handle,
+    catalog: runs::Handle,
+    offline: bool,
+    /// `--play`: play the opened game once it is read and the manager is up.
     autoplay: bool,
-    /// The training charts are shown, not the cameras.
-    training: bool,
-    charts: train::Handle,
-}
-
-fn group(role: Option<&String>) -> u8 {
-    match role.map(String::as_str) {
-        Some(r) if r.starts_with("training") => 0,
-        Some(r) if r.starts_with("research") => 1,
-        _ => 2,
-    }
+    open: Option<browse::Key>,
+    shot: Option<(PathBuf, Instant, bool)>,
 }
 
 impl Wall {
@@ -110,171 +108,67 @@ impl Wall {
         }
         cc.egui_ctx.set_style(style);
 
+        let demo: usize = arg("--demo").and_then(|n| n.parse().ok()).unwrap_or(0);
+        let shot = arg("--shot").map(|p| (PathBuf::from(p), Instant::now(), false));
+        let offline = flag("--offline") || demo > 0 || shot.is_some();
         let shared: Handle = Arc::new(Mutex::new(Shared::default()));
         let edge_off = Arc::new(AtomicBool::new(true));
+        if !offline {
+            let ctx = cc.egui_ctx.clone();
+            data::poll(shared.clone(), edge_off.clone(), move || ctx.request_repaint());
+        }
+        let catalog: runs::Handle = Arc::new(Mutex::new(Arc::new(runs::Catalog::default())));
         let ctx = cc.egui_ctx.clone();
-        data::poll(shared.clone(), edge_off.clone(), move || ctx.request_repaint());
-        let charts: train::Handle = Arc::new(Mutex::new(Arc::new(train::Charts::default())));
+        runs::poll(catalog.clone(), move || ctx.request_repaint());
+        let board: train::Handle = Arc::new(Mutex::new(Arc::new(train::Board::default())));
         let ctx = cc.egui_ctx.clone();
-        train::poll(charts.clone(), move || ctx.request_repaint());
+        train::poll(board.clone(), catalog.clone(), move || ctx.request_repaint());
+        let tab = match arg("--tab").as_deref() {
+            Some("replays") => Tab::Replays,
+            Some("training") => Tab::Training,
+            Some(_) => Tab::Cameras,
+            None if flag("--training") => Tab::Training,
+            None => Tab::Cameras,
+        };
         Wall {
-            training: std::env::args().any(|a| a == "--training"),
-            charts,
             shared,
             edge_off,
             hwnd: 0,
-            shown: HashMap::new(),
-            home: HashMap::new(),
-            tucked_at: None,
-            last_scan: Instant::now() - Duration::from_secs(10),
-            hide: !std::env::args().any(|a| a == "--no-hide"),
-            per: 0,
-            page: 0,
-            sort: Sort::Window,
-            order: Vec::new(),
-            last_sort: Instant::now() - Duration::from_secs(10),
-            big: None,
-            panel: true,
-            query: String::new(),
-            kind: "all",
-            by: Order::Newest,
-            chosen: None,
-            speed: 300,
-            autoplay: std::env::args().any(|a| a == "--play"),
+            tab,
+            cams: cams::Cams::new(offline, demo),
+            browser: browse::Browser::new(),
+            charts_tab: charts::ChartsTab::new(),
+            board,
+            catalog,
+            offline,
+            autoplay: flag("--play"),
+            open: arg("--open").map(|k| key_of(&k)),
+            shot,
         }
-    }
-
-    /// Which game windows exist: a live picture for each (not for a replay's own window), and
-    /// the games kept right behind the wall.
-    fn scan(&mut self, roles: &HashMap<u32, String>, replay_pid: Option<u32>) {
-        let away = |pid: u32| replay_pid == Some(pid) || roles.get(&pid).is_some_and(|r| r.starts_with("replay"));
-        let now: Vec<(u32, win::HWND)> = win::game_windows().into_iter().filter(|&(p, _)| !away(p)).collect();
-        let gone: Vec<u32> = self.shown.iter().filter(|(p, s)| !now.contains(&(**p, s.hwnd))).map(|(p, _)| *p).collect();
-        for pid in gone {
-            if let Some(s) = self.shown.remove(&pid) {
-                self.bring_back(s.hwnd); // a replay's window, or one that closed
-            }
-        }
-        let mut fresh = false;
-        for (pid, hwnd) in now {
-            if !self.shown.contains_key(&pid) {
-                if let Some(thumb) = win::Thumb::new(self.hwnd, hwnd) {
-                    thumb.place(None);
-                    self.shown.insert(pid, Shown { hwnd, thumb, placed: None });
-                    fresh = true;
-                }
-            }
-        }
-        let at = win::window_rect(self.hwnd);
-        if self.hide && (fresh || self.tucked_at != Some(at)) {
-            for s in self.shown.values() {
-                if win::minimised(s.hwnd) {
-                    continue;
-                }
-                let r = win::window_rect(s.hwnd);
-                self.home.entry(s.hwnd).or_insert((r.left, r.top));
-                win::tuck(s.hwnd, self.hwnd, at.left + 8, at.top + 8);
-            }
-            self.tucked_at = Some(at);
-        }
-        self.order.retain(|p| self.shown.contains_key(p));
-        let mut new: Vec<u32> = self.shown.keys().copied().filter(|p| !self.order.contains(p)).collect();
-        new.sort_unstable();
-        self.order.extend(new);
-    }
-
-    fn bring_back(&mut self, hwnd: win::HWND) {
-        if let Some((x, y)) = self.home.remove(&hwnd) {
-            if win::alive(hwnd) {
-                win::tuck(hwnd, 1, x, y);
-            }
-        }
-    }
-
-    fn set_hide(&mut self) {
-        if self.hide {
-            self.tucked_at = None; // tucked on the next scan
-            self.last_scan = Instant::now() - Duration::from_secs(10);
-        } else {
-            for hwnd in self.home.keys().copied().collect::<Vec<_>>() {
-                self.bring_back(hwnd);
-            }
-        }
-    }
-
-    fn resort(&mut self, cams: &HashMap<u32, Cam>, roles: &HashMap<u32, String>) {
-        let key = |p: &u32| -> f64 {
-            let c = cams.get(p);
-            let playing = c.is_some_and(|c| c.playing);
-            match (self.sort, c) {
-                (Sort::Window, _) => -(*p as f64),
-                (_, Some(c)) if playing => match self.sort {
-                    Sort::Score => c.score,
-                    Sort::Gold => c.gold as f64,
-                    Sort::People => c.people as f64,
-                    _ => c.tick as f64,
-                },
-                _ => -1.0,
-            }
-        };
-        self.order.sort_by(|a, b| (group(roles.get(a)), -key(a)).partial_cmp(&(group(roles.get(b)), -key(b))).unwrap_or(std::cmp::Ordering::Equal));
-    }
-
-    fn pages(&self) -> usize {
-        if self.per == 0 { 1 } else { self.order.len().div_ceil(self.per).max(1) }
     }
 
     fn top_bar(&mut self, ui: &mut egui::Ui, s: &Shared) {
         ui.horizontal(|ui| {
             ui.add_space(4.0);
-            if ui.selectable_label(self.panel, "☰ Replays").on_hover_text("Show or hide the replay list").clicked() {
-                self.panel = !self.panel;
-            }
-            ui.separator();
-            if ui.selectable_label(!self.training, "Cameras").clicked() {
-                self.training = false;
-            }
-            if ui.selectable_label(self.training, "Training").on_hover_text("Charts of how the search is going").clicked() {
-                self.training = true;
-            }
-            ui.separator();
-            if self.training {
-                self.right_stats(ui, s);
-                return;
-            }
-            ui.label(RichText::new("Show").color(DIM));
-            for (text, n) in [("All", 0usize), ("1", 1), ("2", 2), ("3", 3), ("4", 4), ("6", 6)] {
-                if ui.selectable_label(self.per == n && self.big.is_none(), text).clicked() {
-                    self.per = n;
-                    self.page = 0;
-                    self.big = None;
-                }
-            }
-            if self.per > 0 && self.big.is_none() {
-                let pages = self.pages();
-                if ui.button("◀").clicked() {
-                    self.page = (self.page + pages - 1) % pages;
-                }
-                ui.label(format!("{} / {}", self.page + 1, pages));
-                if ui.button("▶").clicked() {
-                    self.page = (self.page + 1) % pages;
+            for (text, t, tip) in [
+                ("Cameras", Tab::Cameras, "Every game window, live (Ctrl+1)"),
+                ("Replays", Tab::Replays, "Every game the trainer played, in words, and Play (Ctrl+2)"),
+                ("Training", Tab::Training, "How the search is going, run against run (Ctrl+3)"),
+            ] {
+                let label = RichText::new(text).size(16.0).strong();
+                if ui.selectable_label(self.tab == t, label).on_hover_text(tip).clicked() {
+                    self.tab = t;
                 }
             }
             ui.separator();
-            ui.label(RichText::new("Sort").color(DIM));
-            for (text, v) in [("Score", Sort::Score), ("Gold", Sort::Gold), ("People", Sort::People), ("Progress", Sort::Progress), ("Window", Sort::Window)] {
-                if ui.selectable_label(self.sort == v, text).clicked() {
-                    self.sort = v;
-                    self.last_sort = Instant::now() - Duration::from_secs(10);
+            if let Some(pid) = s.replay_pid {
+                let r = ui.label(RichText::new(format!("▶ replay playing in game {pid}")).color(RESEARCH));
+                r.on_hover_text(s.replay_note.as_str());
+                if ui.add_enabled(!s.busy, egui::Button::new("■ Stop").small()).on_hover_text("Closes the replay's window").clicked() {
+                    data::stop(self.shared.clone(), wake(ui.ctx()));
                 }
-            }
-            ui.separator();
-            if ui.checkbox(&mut self.hide, "Games behind the wall").on_hover_text("Keep the game windows right behind this window. Untick to get them back on the desktop.").changed() {
-                self.set_hide();
-            }
-            let mut edge = self.edge_off.load(Ordering::Relaxed);
-            if ui.checkbox(&mut edge, "No edge scrolling").on_hover_text("Stop the games scrolling their map when the mouse is near a window edge.").changed() {
-                self.edge_off.store(edge, Ordering::Relaxed);
+            } else if s.busy {
+                ui.label(RichText::new(&s.replay_note).color(DIM));
             }
             self.right_stats(ui, s);
         });
@@ -282,13 +176,19 @@ impl Wall {
 
     /// At the right of the top bar: the training run in figures, and the game windows.
     fn right_stats(&self, ui: &mut egui::Ui, s: &Shared) {
-        let c: Arc<train::Charts> = self.charts.lock().unwrap().clone();
+        let board: Arc<train::Board> = self.board.lock().unwrap().clone();
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.add_space(6.0);
             let playing = s.cams.values().filter(|c| c.playing).count();
-            let text = if s.manager_up { format!("{} windows, {} playing", self.shown.len(), playing) } else { "the game manager is not running".to_string() };
-            ui.label(RichText::new(text).color(if s.manager_up { DIM } else { RESEARCH }));
-            if c.games > 0 {
+            let (text, colour) = if self.offline {
+                ("offline: no game is touched".to_string(), RESEARCH)
+            } else if s.manager_up {
+                (format!("{} windows, {} playing", self.cams.count(), playing), DIM)
+            } else {
+                ("the game manager is not running".to_string(), RESEARCH)
+            };
+            ui.label(RichText::new(text).color(colour));
+            if let Some(c) = board.runs.first() {
                 ui.separator();
                 let mut figure = |label: &str, value: String, colour: Color32| {
                     ui.add_space(4.0);
@@ -307,342 +207,49 @@ impl Wall {
         });
     }
 
-    fn replay_panel(&mut self, ui: &mut egui::Ui, s: &Shared, ctx: &egui::Context) {
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            ui.heading("Replays");
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new(format!("{} files", s.replays.len())).color(DIM));
-            });
+    fn screenshot(&mut self, ctx: &egui::Context) {
+        let Some((path, since, asked)) = self.shot.clone() else { return };
+        let images: Vec<Arc<egui::ColorImage>> = ctx.input(|i| {
+            i.raw.events.iter().filter_map(|e| if let egui::Event::Screenshot { image, .. } = e { Some(image.clone()) } else { None }).collect()
         });
-        ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Search: game number, 'most gold', 'bread'...").desired_width(f32::INFINITY));
-        ui.horizontal(|ui| {
-            for (text, k) in [("All", "all"), ("Records", "record"), ("Latest best", "best"), ("Yours", "human")] {
-                if ui.selectable_label(self.kind == k, text).clicked() {
-                    self.kind = k;
-                }
-            }
-        });
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Order").color(DIM));
-            for (text, v) in [("Newest", Order::Newest), ("Score", Order::Score), ("People", Order::People), ("Gold", Order::Gold)] {
-                if ui.selectable_label(self.by == v, text).clicked() {
-                    self.by = v;
-                }
-            }
-        });
-        let q = self.query.to_lowercase();
-        let mut list: Vec<&Replay> = s
-            .replays
-            .iter()
-            .filter(|r| self.kind == "all" || r.kind == self.kind)
-            .filter(|r| q.is_empty() || r.title.to_lowercase().contains(&q) || r.file.to_lowercase().contains(&q))
-            .collect();
-        match self.by {
-            Order::Newest => list.sort_by(|a, b| b.modified.cmp(&a.modified)),
-            Order::Score => list.sort_by(|a, b| b.score.total_cmp(&a.score)),
-            Order::People => list.sort_by(|a, b| b.people.cmp(&a.people)),
-            Order::Gold => list.sort_by(|a, b| b.gold.cmp(&a.gold)),
-        }
-        if self.chosen.as_ref().is_none_or(|c| !list.iter().any(|r| &r.file == c)) {
-            self.chosen = list.first().map(|r| r.file.clone());
-        }
-        let chosen = list.iter().find(|r| Some(&r.file) == self.chosen.as_ref()).map(|r| (*r).clone());
-
-        // Play: at the bottom, always in view.
-        let mut play: Option<Replay> = None;
-        egui::TopBottomPanel::bottom("play").frame(egui::Frame::none().fill(PANEL).inner_margin(egui::Margin::symmetric(0.0, 8.0))).show_inside(ui, |ui| {
-            if let Some(r) = &chosen {
-                ui.label(RichText::new(&r.title).strong());
-                ui.label(RichText::new(format!("score {:.2}   {} gold   {} people", r.score, commas(r.gold), r.people)).color(DIM));
-            } else {
-                ui.label(RichText::new("No replay matches.").color(DIM));
-            }
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Speed").color(DIM));
-                for v in [50, 90, 200, 300, 400, 500, 1000] {
-                    if ui.selectable_label(self.speed == v, v.to_string()).clicked() {
-                        self.speed = v;
-                    }
-                }
-                ui.add(egui::DragValue::new(&mut self.speed).range(20..=100_000).speed(5.0));
-            });
-            ui.horizontal(|ui| {
-                let can = chosen.is_some() && !s.busy && s.manager_up;
-                let b = egui::Button::new(RichText::new(if s.busy { "  Starting...  " } else { "  ▶  Play  " }).strong().color(Color32::WHITE)).fill(ACCENT);
-                if ui.add_enabled(can, b).on_hover_text("Opens a game window of its own and plays the replay there").clicked() {
-                    play = chosen.clone();
-                }
-                if ui.add_enabled(s.replay_pid.is_some() && !s.busy, egui::Button::new("  ■  Stop  ")).on_hover_text("Closes the replay's window").clicked() {
-                    data::stop(self.shared.clone(), wake(ctx));
-                }
-            });
-            if !s.replay_note.is_empty() {
-                ui.label(RichText::new(&s.replay_note).color(DIM).small());
-            }
-        });
-
-        ui.separator();
-        let row = 44.0;
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, row, list.len(), |ui, range| {
-            for r in &list[range] {
-                let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), row), Sense::click());
-                let on = Some(&r.file) == self.chosen.as_ref();
-                let p = ui.painter_at(rect);
-                if on {
-                    p.rect_filled(rect.shrink2(egui::vec2(0.0, 1.0)), 5.0, ACCENT.gamma_multiply(0.55));
-                } else if resp.hovered() {
-                    p.rect_filled(rect.shrink2(egui::vec2(0.0, 1.0)), 5.0, Color32::from_white_alpha(12));
-                }
-                let colour = match r.kind {
-                    "best" => TRAIN,
-                    "human" => RESEARCH,
-                    _ => FG,
-                };
-                p.text(rect.left_top() + egui::vec2(8.0, 4.0), Align2::LEFT_TOP, format!("{:.2}", r.score), FontId::proportional(16.0), colour);
-                p.text(rect.left_top() + egui::vec2(72.0, 5.0), Align2::LEFT_TOP, short(&r.title), FontId::proportional(14.0), FG);
-                p.text(
-                    rect.left_top() + egui::vec2(72.0, 24.0),
-                    Align2::LEFT_TOP,
-                    format!("{}   ·   {} gold   {} people   {}", win::local_time(r.modified), commas(r.gold), r.people, r.file),
-                    FontId::proportional(12.0),
-                    DIM,
-                );
-                if resp.clicked() {
-                    self.chosen = Some(r.file.clone());
-                }
-                if resp.double_clicked() && !s.busy && s.manager_up {
-                    play = Some((*r).clone());
-                }
-            }
-        });
-        if self.autoplay && s.manager_up {
-            if let Some(r) = list.first() {
-                self.autoplay = false;
-                play = Some((*r).clone());
-            }
-        }
-        if let Some(r) = play {
-            self.chosen = Some(r.file.clone());
-            data::play(self.shared.clone(), r.path, self.speed, wake(ctx), |pid| {
-                if let Some((_, h)) = win::game_windows().into_iter().find(|&(p, _)| p == pid) {
-                    win::to_front(h);
-                }
-            });
-        }
-    }
-
-    /// The cameras: returns where each shown game's picture goes (points).
-    fn cameras(&mut self, ui: &mut egui::Ui, s: &Shared) -> Vec<(u32, Rect)> {
-        let area = ui.available_rect_before_wrap();
-        let mut out = Vec::new();
-        if self.order.is_empty() {
-            ui.painter().text(area.center(), Align2::CENTER_CENTER, "No game windows are open.", FontId::proportional(18.0), DIM);
-            return out;
-        }
-        if self.big.is_some_and(|b| !self.order.contains(&b)) {
-            self.big = None;
-        }
-        let mut clicked = None;
-        let mut cells: Vec<(u32, Rect)> = Vec::new();
-        if let Some(big) = self.big {
-            let others: Vec<u32> = self.order.iter().copied().filter(|p| *p != big).collect();
-            let strip = if others.is_empty() { 0.0 } else { STRIP.min(area.height() * 0.3) };
-            cells.push((big, Rect::from_min_max(area.min, egui::pos2(area.max.x, area.max.y - strip))));
-            let w = if others.is_empty() { 0.0 } else { (area.width() / others.len() as f32).min(strip * 1.6) };
-            for (i, p) in others.iter().enumerate() {
-                cells.push((*p, Rect::from_min_size(egui::pos2(area.min.x + i as f32 * w, area.max.y - strip), egui::vec2(w, strip))));
-            }
-        } else {
-            let pages = self.pages();
-            self.page = self.page.min(pages - 1);
-            let shown: Vec<u32> = if self.per == 0 { self.order.clone() } else { self.order.iter().copied().skip(self.page * self.per).take(self.per).collect() };
-            let n = shown.len().max(1);
-            // The column count that gives the largest pictures.
-            let mut best = (1usize, 0.0f32);
-            for cols in 1..=n {
-                let rows = n.div_ceil(cols);
-                let (cw, ch) = (area.width() / cols as f32, area.height() / rows as f32);
-                let w = (cw - 12.0).min((ch - HEAD - 10.0) * 4.0 / 3.0);
-                if w > best.1 {
-                    best = (cols, w);
-                }
-            }
-            let cols = best.0;
-            let rows = n.div_ceil(cols);
-            let (cw, ch) = (area.width() / cols as f32, area.height() / rows as f32);
-            for (i, p) in shown.iter().enumerate() {
-                cells.push((*p, Rect::from_min_size(egui::pos2(area.min.x + (i % cols) as f32 * cw, area.min.y + (i / cols) as f32 * ch), egui::vec2(cw, ch))));
-            }
-        }
-        for (pid, cell) in cells {
-            let resp = ui.interact(cell, ui.id().with(("cam", pid)), Sense::click());
-            let small = cell.height() < STRIP + 1.0 && self.big.is_some() && self.big != Some(pid);
-            let head = if small { 22.0 } else { HEAD };
-            let inner = cell.shrink(6.0);
-            let p = ui.painter_at(cell);
-            if resp.hovered() {
-                p.rect_filled(cell.shrink(2.0), 6.0, Color32::from_white_alpha(10));
-            }
-            let role = s.roles.get(&pid);
-            let (tag, colour) = match group(role) {
-                0 => ("TRAIN", TRAIN),
-                1 => ("RESEARCH", RESEARCH),
-                _ => ("FREE", DIM),
-            };
-            let cam = s.cams.get(&pid);
-            let mut x = inner.left();
-            let mut put = |text: String, c: Color32, size: f32, y: f32| {
-                let g = p.text(egui::pos2(x, inner.top() + y), Align2::LEFT_TOP, text, FontId::proportional(size), c);
-                x = g.right() + 12.0;
-            };
-            put(tag.to_string(), colour, 12.0, 2.0);
-            match cam {
-                Some(c) if c.playing => {
-                    put(format!("{:.1}", c.score), FG, 15.0, 0.0);
-                    put(format!("{} gold", commas(c.gold)), FG, 13.0, 1.0);
-                    put(format!("{}/{} people", c.people, c.housing), FG, 13.0, 1.0);
-                    if !small {
-                        if let Some((pop, d)) = c.popularity {
-                            put(format!("pop {pop} ({}{d})", if d > 0 { "+" } else { "" }), if d < 0 { RESEARCH } else { DIM }, 13.0, 1.0);
-                        }
-                        put(format!("{}%", (c.tick * 100 / data::END).min(100)), DIM, 13.0, 1.0);
-                        put(format!("game {pid} · core {}", c.core), DIM, 12.0, 2.0);
-                    }
-                }
-                Some(c) => put(format!("{} · game {pid}", c.note), DIM, 13.0, 1.0),
-                None => put(format!("game {pid}"), DIM, 13.0, 1.0),
-            }
-            if !small {
-                if let Some(c) = cam.filter(|c| c.playing) {
-                    p.text(egui::pos2(inner.left(), inner.top() + 20.0), Align2::LEFT_TOP, &c.detail, FontId::proportional(12.0), DIM);
-                }
-            }
-            // The picture: 4:3, as large as fits under the text.
-            let room = Rect::from_min_max(egui::pos2(inner.left(), inner.top() + head), inner.max);
-            let w = room.width().min(room.height() * 4.0 / 3.0).max(8.0);
-            let pic = Rect::from_center_size(room.center(), egui::vec2(w, w * 0.75));
-            p.rect_filled(pic, 0.0, Color32::BLACK);
-            if self.big == Some(pid) {
-                p.rect_stroke(pic.expand(1.0), 0.0, Stroke::new(1.0_f32, ACCENT));
-            }
-            out.push((pid, pic));
-            if resp.clicked() {
-                clicked = Some(pid);
-            }
-        }
-        if let Some(pid) = clicked {
-            self.big = if self.big == Some(pid) { None } else { Some(pid) };
-        }
-        out
-    }
-}
-
-impl Wall {
-    fn training_tab(&mut self, ui: &mut egui::Ui) {
-        use egui_plot::{Bar, BarChart, Legend, Line, Plot, PlotPoints, Points};
-        let c: Arc<train::Charts> = self.charts.lock().unwrap().clone();
-        let area = ui.available_rect_before_wrap().shrink(10.0);
-        if c.games == 0 {
-            ui.painter().text(area.center(), Align2::CENTER_CENTER, "No training run has written its progress yet.", FontId::proportional(18.0), DIM);
+        if let Some(img) = images.first() {
+            let _ = write_bmp(&path, img);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
-        // The headline figures.
-        let head = 62.0;
-        let p = ui.painter_at(area);
-        let figures: [(String, String); 6] = [
-            ("run".into(), format!("{}{}", c.name, if c.live { "  (live)" } else { "  (stopped)" })),
-            ("games played".into(), commas(c.games as i64)),
-            ("best score (you = 100)".into(), format!("{:.2}", c.best.0)),
-            ("best town".into(), format!("{} gold, {} people", commas(c.best.1), c.best.2)),
-            ("games since the last best".into(), commas(c.since_best as i64)),
-            ("speed".into(), if c.per_min > 0.0 { format!("{:.0} games / min", c.per_min) } else { "-".into() }),
-        ];
-        let w = area.width() / figures.len() as f32;
-        for (i, (label, value)) in figures.iter().enumerate() {
-            let at = area.left_top() + egui::vec2(i as f32 * w, 0.0);
-            p.text(at, Align2::LEFT_TOP, label, FontId::proportional(12.0), DIM);
-            let colour = if i == 0 && c.live { TRAIN } else { FG };
-            p.text(at + egui::vec2(0.0, 18.0), Align2::LEFT_TOP, value, FontId::proportional(21.0), colour);
+        let wait = arg("--shot-after").and_then(|s| s.parse().ok()).unwrap_or(6.0);
+        if !asked && since.elapsed().as_secs_f32() > wait {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot);
+            self.shot = Some((path, since, true));
         }
-        // Six charts, three across.
-        let grid = Rect::from_min_max(area.min + egui::vec2(0.0, head), area.max);
-        let (cw, ch) = (grid.width() / 3.0, grid.height() / 2.0);
-        let line = |pts: &Vec<[f64; 2]>, name: &str, colour: Color32| Line::new(PlotPoints::from(pts.clone())).name(name).color(colour).width(2.0_f32);
-        let gold = Color32::from_rgb(0xf2, 0xc1, 0x4e);
-        let blue = Color32::from_rgb(0x6a, 0xa8, 0xff);
-        let titles = [
-            ("Score", "Every game is a dot. The line on top is the best so far; the middle line the average of the last 300."),
-            ("The best town", "Gold and people of the best plan so far, as a share of your game (100 = yours)."),
-            ("A typical game", "Average gold and people of the last 300 games (share of your game), and the largest town among them."),
-            ("Games that found something", "Share of the last 300 games that the archive kept: a new kind of town, or a better one of its kind."),
-            ("Kinds of town found", "Different kinds of town in the archive (by size reached and goods made). Flat means nothing new is turning up."),
-            ("What works", "For each kind of change: the share of games using it that were kept (last 3,000 games). 'aim_' ones are aimed at a readout."),
-        ];
-        for (i, (title, about)) in titles.iter().enumerate() {
-            let cell = Rect::from_min_size(grid.min + egui::vec2((i % 3) as f32 * cw, (i / 3) as f32 * ch), egui::vec2(cw, ch)).shrink(6.0);
-            let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(cell).layout(egui::Layout::top_down(egui::Align::LEFT)));
-            ui.label(RichText::new(*title).strong().size(16.0));
-            ui.add(egui::Label::new(RichText::new(*about).color(DIM).size(12.0)).wrap());
-            let plot = Plot::new(("chart", i))
-                .height(ui.available_height())
-                .allow_scroll(false)
-                .allow_boxed_zoom(true)
-                .show_background(false)
-                .legend(Legend::default().text_style(egui::TextStyle::Small));
-            match i {
-                0 => plot.x_axis_label("game").include_y(0.0).show(&mut ui, |pu| {
-                    pu.points(Points::new(PlotPoints::from(c.dots.clone())).radius(1.2_f32).color(Color32::from_white_alpha(46)).name("each game"));
-                    pu.line(line(&c.avg_score, "average", blue));
-                    pu.line(line(&c.best_line, "best so far", TRAIN));
-                }),
-                1 => plot.legend(Legend::default().position(egui_plot::Corner::RightBottom)).x_axis_label("game").include_y(0.0).show(&mut ui, |pu| {
-                    pu.line(line(&c.best_gold, "gold %", gold));
-                    pu.line(line(&c.best_people, "people %", blue));
-                }),
-                2 => plot.legend(Legend::default().position(egui_plot::Corner::RightBottom)).x_axis_label("game").include_y(0.0).show(&mut ui, |pu| {
-                    pu.line(line(&c.avg_gold, "average gold %", gold));
-                    pu.line(line(&c.avg_people, "average people %", blue));
-                    pu.line(line(&c.top_people.iter().map(|p| [p[0], 100.0 * p[1] / 304.0]).collect(), "largest town %", TRAIN).width(1.0_f32));
-                }),
-                3 => plot.x_axis_label("game").include_y(0.0).show(&mut ui, |pu| {
-                    pu.line(line(&c.success, "kept %", TRAIN));
-                }),
-                4 => plot.x_axis_label("game").include_y(0.0).show(&mut ui, |pu| {
-                    pu.line(line(&c.cells_line, "kinds of town", RESEARCH));
-                }),
-                _ => {
-                    let names: Vec<String> = c.ops.iter().rev().map(|o| format!("{} ({})", o.0, o.2)).collect();
-                    let bars: Vec<Bar> = c
-                        .ops
-                        .iter()
-                        .rev()
-                        .enumerate()
-                        .map(|(k, o)| Bar::new(k as f64, o.1).width(0.7).fill(if o.0.starts_with("aim_") { TRAIN.gamma_multiply(0.8) } else { blue.gamma_multiply(0.8) }))
-                        .collect();
-                    plot.x_axis_label("kept %")
-                        .include_x(0.0)
-                        .show_grid([true, false])
-                        .show_axes([true, false])
-                        .show_x(false)
-                        .show_y(false)
-                        .legend(Legend::default().position(egui_plot::Corner::RightBottom))
-                        .show(&mut ui, |pu| {
-                            pu.bar_chart(BarChart::new(bars).horizontal());
-                            for (k, name) in names.iter().enumerate() {
-                                pu.text(egui_plot::Text::new(egui_plot::PlotPoint::new(0.15, k as f64), RichText::new(name).size(12.0).color(Color32::WHITE)).anchor(Align2::LEFT_CENTER));
-                            }
-                        })
-                }
-            };
-        }
+        ctx.request_repaint_after(Duration::from_millis(200));
     }
 }
 
-fn short(title: &str) -> String {
-    // "econ2 game 1764: most people at the end 40 (2,607 gold, 40 people)" -> without the tail.
-    let t = title.split(" (").next().unwrap_or(title);
-    t.strip_prefix("Bot ").unwrap_or(t).to_string()
+fn write_bmp(path: &std::path::Path, img: &egui::ColorImage) -> std::io::Result<()> {
+    let (w, h) = (img.size[0], img.size[1]);
+    let row = (w * 3).div_ceil(4) * 4;
+    let mut out = Vec::with_capacity(54 + row * h);
+    let size = (54 + row * h) as u32;
+    out.extend_from_slice(b"BM");
+    out.extend_from_slice(&size.to_le_bytes());
+    out.extend_from_slice(&[0, 0, 0, 0]);
+    out.extend_from_slice(&54u32.to_le_bytes());
+    out.extend_from_slice(&40u32.to_le_bytes());
+    out.extend_from_slice(&(w as i32).to_le_bytes());
+    out.extend_from_slice(&(h as i32).to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&24u16.to_le_bytes());
+    out.extend_from_slice(&[0u8; 24]);
+    for y in (0..h).rev() {
+        let start = out.len();
+        for x in 0..w {
+            let c = img.pixels[y * w + x];
+            out.extend_from_slice(&[c.b(), c.g(), c.r()]);
+        }
+        out.resize(start + row, 0);
+    }
+    std::fs::write(path, out)
 }
 
 fn wake(ctx: &egui::Context) -> impl Fn() + Send + 'static {
@@ -652,89 +259,176 @@ fn wake(ctx: &egui::Context) -> impl Fn() + Send + 'static {
 
 impl eframe::App for Wall {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        if self.hwnd == 0 {
+        if self.hwnd == 0 && !self.offline {
             if let Ok(h) = frame.window_handle() {
                 if let RawWindowHandle::Win32(w) = h.as_raw() {
                     self.hwnd = w.hwnd.get();
+                    self.cams.hwnd = self.hwnd;
                     win::make_layered(self.hwnd);
                 }
             }
         }
+        self.screenshot(ctx);
         // A copy, so that nothing below runs with the lock held (Play and Stop take it themselves).
-        let s: Shared = self.shared.lock().unwrap().clone();
-        if self.hwnd != 0 && self.last_scan.elapsed() > Duration::from_millis(1000) {
-            self.last_scan = Instant::now();
-            self.scan(&s.roles, s.replay_pid);
+        let mut s: Shared = self.shared.lock().unwrap().clone();
+        if self.cams.demo > 0 {
+            self.cams.demo_shared(&mut s);
         }
-        if self.last_sort.elapsed() > Duration::from_millis(2000) {
-            self.last_sort = Instant::now();
-            self.resort(&s.cams, &s.roles);
-        }
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.big = None;
-        }
-        if self.per > 0 && self.big.is_none() && !ctx.wants_keyboard_input() {
-            let pages = self.pages();
-            if ctx.input(|i| i.key_pressed(egui::Key::ArrowRight)) {
-                self.page = (self.page + 1) % pages;
+        let cat: Arc<runs::Catalog> = self.catalog.lock().unwrap().clone();
+        if let Some(k) = self.open.take() {
+            if cat.gen > 0 && (matches!(k, browse::Key::File(_)) || cat.runs.iter().any(|r| r.done())) {
+                self.browser.open(k, cat.clone(), wake(ctx));
+            } else {
+                self.open = Some(k);
             }
-            if ctx.input(|i| i.key_pressed(egui::Key::ArrowLeft)) {
-                self.page = (self.page + pages - 1) % pages;
+        }
+        self.cams.scan(&s.roles, s.replay_pid);
+        self.cams.tick(&s);
+        if !ctx.wants_keyboard_input() {
+            let pick = ctx.input(|i| {
+                if !i.modifiers.command {
+                    None
+                } else if i.key_pressed(egui::Key::Num1) {
+                    Some(Tab::Cameras)
+                } else if i.key_pressed(egui::Key::Num2) {
+                    Some(Tab::Replays)
+                } else if i.key_pressed(egui::Key::Num3) {
+                    Some(Tab::Training)
+                } else {
+                    None
+                }
+            });
+            if let Some(t) = pick {
+                self.tab = t;
             }
+        }
+        if self.tab == Tab::Cameras {
+            self.cams.keys(ctx, &s);
         }
 
-        egui::TopBottomPanel::top("bar").frame(egui::Frame::none().fill(PANEL).inner_margin(egui::Margin::symmetric(6.0, 6.0))).show(ctx, |ui| self.top_bar(ui, &s));
-        if self.panel {
-            egui::SidePanel::left("replays")
-                .resizable(true)
-                .default_width(400.0)
-                .width_range(300.0..=700.0)
-                .frame(egui::Frame::none().fill(PANEL).inner_margin(egui::Margin::symmetric(10.0, 4.0)))
-                .show(ctx, |ui| self.replay_panel(ui, &s, ctx));
-        }
+        egui::TopBottomPanel::top("bar").frame(egui::Frame::none().fill(PANEL).inner_margin(egui::Margin::symmetric(6.0, 6.0))).show(ctx, |ui| {
+            self.top_bar(ui, &s);
+            if self.tab == Tab::Cameras {
+                ui.add_space(2.0);
+                let mut edge = self.edge_off.load(Ordering::Relaxed);
+                if self.cams.toolbar(ui, &s, &mut edge) {
+                    self.edge_off.store(edge, Ordering::Relaxed);
+                }
+            }
+        });
         let places = egui::CentralPanel::default()
             .frame(egui::Frame::none().fill(BG))
-            .show(ctx, |ui| {
-                if self.training {
-                    self.training_tab(ui);
+            .show(ctx, |ui| match self.tab {
+                Tab::Cameras => self.cams.ui(ui, &s),
+                Tab::Replays => {
+                    self.browser.ui(ui, ctx, cat.clone(), &s, &self.shared, self.offline);
                     Vec::new() // no camera is shown: every live picture is hidden
-                } else {
-                    self.cameras(ui, &s)
+                }
+                Tab::Training => {
+                    let board = self.board.lock().unwrap().clone();
+                    self.charts_tab.ui(ui, &board);
+                    Vec::new()
                 }
             })
             .inner;
-
-        // Put each live picture where its camera is (pixels of the window), hide the rest.
-        let scale = ctx.pixels_per_point();
-        for (pid, shown) in self.shown.iter_mut() {
-            let want = places.iter().find(|(p, _)| p == pid).filter(|_| !win::minimised(shown.hwnd)).map(|(_, r)| win::RECT {
-                left: (r.left() * scale).round() as i32,
-                top: (r.top() * scale).round() as i32,
-                right: (r.right() * scale).round() as i32,
-                bottom: (r.bottom() * scale).round() as i32,
-            });
-            if want != shown.placed {
-                shown.thumb.place(want);
-                shown.placed = want;
+        if self.autoplay && s.manager_up && !s.busy && !self.offline {
+            if let Some(st) = self.browser.loaded_play() {
+                self.autoplay = false;
+                data::play(self.shared.clone(), st, self.browser.speed, wake(ctx), |pid| {
+                    if let Some((_, h)) = win::game_windows().into_iter().find(|&(p, _)| p == pid) {
+                        win::to_front(h);
+                    }
+                });
             }
         }
+        self.cams.place(&places, ctx.pixels_per_point());
         ctx.request_repaint_after(Duration::from_millis(500));
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        for hwnd in self.home.keys().copied().collect::<Vec<_>>() {
-            self.bring_back(hwnd);
-        }
-        if self.edge_off.load(Ordering::Relaxed) {
+        self.cams.release();
+        if !self.offline && self.edge_off.load(Ordering::Relaxed) {
             data::restore_edges(&self.shared); // leave the games as they were found
         }
     }
 }
 
-fn main() -> eframe::Result<()> {
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title("Stronghold Crusader: camera wall").with_inner_size([1500.0, 900.0]).with_min_inner_size([1040.0, 800.0]),
-        ..Default::default()
+/// `--story`: one game in words, without a window (to check what the Replays tab will show).
+fn story_cli(what: &str) -> Result<String, String> {
+    let t0 = Instant::now();
+    let mut out = String::new();
+    let story = match key_of(what) {
+        browse::Key::File(p) => {
+            let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&p).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+            let src = p.to_string_lossy().to_string();
+            if v.get("results").is_some() {
+                story::from_bench(&v, &src)
+            } else if v.get("genome").is_some() {
+                story::from_log(&v, "?", None)
+            } else {
+                story::from_replay(&v, &src)
+            }
+        }
+        browse::Key::Game(run, id) => {
+            let dir = runs::runs_dir().ok_or("no runs folder (--runs DIR)")?.join(&run);
+            let cache = std::env::temp_dir().join(format!("shc-wall-story-{run}.tsv"));
+            let mut ix = runs::Index::open(dir.join("games.jsonl"), cache);
+            let had = ix.rows.len();
+            ix.update(|_| {})?;
+            out.push_str(&format!("index: {} games ({} from the cache) in {:.1} s\n", ix.rows.len(), had, t0.elapsed().as_secs_f32()));
+            let row = ix.rows.iter().find(|r| r.id == id).ok_or(format!("no game {id} in {run}"))?;
+            let e = runs::read_game(&dir, row)?;
+            let replays = runs::replays_dir();
+            let setup = std::fs::read(replays.join(format!("bot-{run}.json"))).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).and_then(|v| story::Setup::of_replay(&v));
+            let mut st = story::from_log(&e, &run, setup.as_ref());
+            let saved = replays.join(format!("{run}-g{id:05}.json"));
+            if let Ok(b) = std::fs::read(&saved) {
+                if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&b) {
+                    st = story::merge(st, &story::from_replay(&v, &saved.to_string_lossy()));
+                }
+            }
+            st
+        }
     };
+    out.push_str(&story.to_text());
+    if let Some(p) = &story.play {
+        out.push_str(&format!("\nplay: {} commands from {}, seed {}, end {}\n", p.cmds.len(), p.from, p.seed, p.end));
+        for c in p.cmds.iter().take(6) {
+            out.push_str(&format!("  {c}\n"));
+        }
+    }
+    Ok(out)
+}
+
+impl browse::Browser {
+    /// The opened game's way to play, once it is read.
+    fn loaded_play(&self) -> Option<story::Play> {
+        self.loaded_story().and_then(|s| s.play.clone())
+    }
+}
+
+fn main() -> eframe::Result<()> {
+    if let Some(what) = arg("--story") {
+        let text = story_cli(&what).unwrap_or_else(|e| format!("error: {e}\n"));
+        match arg("--out") {
+            Some(p) => {
+                let _ = std::fs::write(p, text);
+            }
+            None => print!("{text}"),
+        }
+        return Ok(());
+    }
+    let mut viewport = egui::ViewportBuilder::default().with_title("Stronghold Crusader: the wall").with_inner_size([1500.0, 900.0]).with_min_inner_size([1040.0, 700.0]);
+    if let Some(size) = arg("--size").and_then(|s| s.split_once('x').and_then(|(w, h)| Some([w.parse::<f32>().ok()?, h.parse::<f32>().ok()?]))) {
+        viewport = viewport.with_inner_size(size).with_min_inner_size([400.0, 300.0]);
+    }
+    if flag("--shot") || arg("--shot").is_some() {
+        // A picture for checking the layout: out of the way, no focus taken.
+        viewport = viewport.with_active(false).with_taskbar(false);
+        if let Some((x, y)) = arg("--at").and_then(|s| s.split_once(',').and_then(|(x, y)| Some((x.parse::<f32>().ok()?, y.parse::<f32>().ok()?)))) {
+            viewport = viewport.with_position([x, y]);
+        }
+    }
+    let options = eframe::NativeOptions { viewport, ..Default::default() };
     eframe::run_native("shc-wall", options, Box::new(|cc| Ok(Box::new(Wall::new(cc)))))
 }

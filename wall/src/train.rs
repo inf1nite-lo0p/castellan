@@ -1,14 +1,16 @@
-//! The training charts: read from the trainer's progress file (one short line a game,
-//! `train-NAME.csv` in the manager's folder), off the interface thread.
+//! The training charts: read from the trainer's progress files (one short line a game,
+//! `train-NAME.csv` in the manager's folder), off the interface thread; a run with no progress
+//! file left (an old one) is charted from the index of its log (runs.rs), without the parts only
+//! the progress file has (what the archive kept, kinds of town, speed).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::man;
+use crate::{man, runs};
 
-const HUMAN_GOLD: f64 = 13_017.0;
-const HUMAN_PEOPLE: f64 = 304.0;
+pub const HUMAN_GOLD: f64 = 13_017.0;
+pub const HUMAN_PEOPLE: f64 = 304.0;
 /// Games in a moving average.
 pub const WINDOW: usize = 300;
 /// Games the "what works" chart looks back over.
@@ -19,6 +21,9 @@ type Series = Vec<[f64; 2]>;
 #[derive(Default)]
 pub struct Charts {
     pub name: String,
+    /// From the progress file (else from the log's index: no kept share, kinds of town or speed).
+    pub full: bool,
+    pub modified: Option<SystemTime>,
     pub games: usize,
     pub best: (f64, i64, i64, i64),
     pub per_min: f64,
@@ -40,7 +45,13 @@ pub struct Charts {
     pub ops: Vec<(String, f64, usize)>,
 }
 
-pub type Handle = Arc<Mutex<Arc<Charts>>>;
+/// Every run there is a chart of, the one written to last first.
+#[derive(Default)]
+pub struct Board {
+    pub runs: Vec<Arc<Charts>>,
+}
+
+pub type Handle = Arc<Mutex<Arc<Board>>>;
 
 struct Row {
     id: f64,
@@ -75,7 +86,7 @@ fn read(text: &str) -> Vec<Row> {
         .collect()
 }
 
-fn charts(name: String, rows: &[Row]) -> Charts {
+fn charts_of(name: String, rows: &[Row]) -> Charts {
     let mut c = Charts { name, games: rows.len(), ..Default::default() };
     let n = rows.len();
     if n == 0 {
@@ -154,31 +165,62 @@ fn charts(name: String, rows: &[Row]) -> Charts {
     c
 }
 
-/// Keep the charts up to date until the program ends.
-pub fn poll(handle: Handle, wake: impl Fn() + Send + 'static) {
+fn from_index(games: &[runs::GameRow]) -> Vec<Row> {
+    games
+        .iter()
+        .filter(|g| g.id >= 0)
+        .map(|g| Row { id: g.id as f64, time: 0.0, score: g.score as f64, gold: g.gold as f64, people: g.people as f64, got: false, cells: 0.0, ops: Vec::new() })
+        .collect()
+}
+
+/// Keep the charts up to date until the program ends: every progress file, and the runs of the
+/// catalog that have none.
+pub fn poll(handle: Handle, catalog: runs::Handle, wake: impl Fn() + Send + 'static) {
     std::thread::spawn(move || {
-        let mut seen = (String::new(), 0u64);
+        let mut seen: HashMap<String, (u64, Option<SystemTime>, bool)> = HashMap::new();
+        let mut charts: HashMap<String, Arc<Charts>> = HashMap::new();
         loop {
-            // The run written to last.
-            let newest = std::fs::read_dir(man::dir()).ok().and_then(|rd| {
-                rd.flatten()
-                    .filter_map(|e| {
-                        let name = e.file_name().to_string_lossy().to_string();
-                        let run = name.strip_prefix("train-")?.strip_suffix(".csv")?.to_string();
-                        let m = e.metadata().ok()?;
-                        Some((m.modified().ok()?, run, m.len(), e.path()))
-                    })
-                    .max_by_key(|x| x.0)
-            });
-            if let Some((_, run, len, path)) = newest {
-                if (run.clone(), len) != seen {
-                    if let Ok(text) = std::fs::read_to_string(&path) {
-                        let c = charts(run.clone(), &read(&text));
-                        *handle.lock().unwrap() = Arc::new(c);
-                        seen = (run, len);
-                        wake();
+            let mut changed = false;
+            let mut csv: Vec<String> = Vec::new();
+            if let Ok(rd) = std::fs::read_dir(man::dir()) {
+                for e in rd.flatten() {
+                    let name = e.file_name().to_string_lossy().to_string();
+                    let Some(run) = name.strip_prefix("train-").and_then(|n| n.strip_suffix(".csv")).map(str::to_string) else { continue };
+                    let Ok(m) = e.metadata() else { continue };
+                    csv.push(run.clone());
+                    let key = (m.len(), m.modified().ok(), true);
+                    if seen.get(&run) != Some(&key) {
+                        if let Ok(text) = std::fs::read_to_string(e.path()) {
+                            let mut c = charts_of(run.clone(), &read(&text));
+                            c.full = true;
+                            c.modified = key.1;
+                            charts.insert(run.clone(), Arc::new(c));
+                            seen.insert(run, key);
+                            changed = true;
+                        }
                     }
                 }
+            }
+            let cat = catalog.lock().unwrap().clone();
+            for r in &cat.runs {
+                if csv.contains(&r.name) {
+                    continue;
+                }
+                let key = (r.games.len() as u64, r.modified, false);
+                if seen.get(&r.name) != Some(&key) {
+                    let mut c = charts_of(r.name.clone(), &from_index(&r.games));
+                    c.live = r.live();
+                    c.modified = r.modified;
+                    charts.insert(r.name.clone(), Arc::new(c));
+                    seen.insert(r.name.clone(), key);
+                    changed = true;
+                }
+            }
+            if changed {
+                let mut all: Vec<Arc<Charts>> = charts.values().filter(|c| c.games > 0).cloned().collect();
+                all.sort_by(|a, b| b.modified.cmp(&a.modified).then(a.name.cmp(&b.name)));
+                *handle.lock().unwrap() = Arc::new(Board { runs: all });
+                wake();
             }
             std::thread::sleep(Duration::from_millis(3000));
         }

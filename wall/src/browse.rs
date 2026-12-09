@@ -1,0 +1,900 @@
+//! The Replays tab: every game the wall can read (saved replays, benchmark records, and every game
+//! of every training run's log), sortable and filterable, and one game told in words: its
+//! timeline, the town at checkpoints, the goods and the buildings. Play puts it in a game window.
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
+
+use eframe::egui::{self, Align2, Color32, FontId, RichText, Sense, Stroke};
+
+use crate::data::{self, commas, Shared};
+use crate::names::{self, Act};
+use crate::runs::{self, Catalog, Kind};
+use crate::story::{self, Status, Story};
+use crate::train::{HUMAN_GOLD, HUMAN_PEOPLE};
+use crate::{win, ACCENT, BAD, BG, DIM, FG, PANEL, RESEARCH, TRAIN};
+
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub enum Key {
+    File(PathBuf),
+    Game(String, i64),
+}
+
+#[derive(Clone, PartialEq)]
+pub enum Source {
+    All,
+    Saved,
+    Run(String),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Col {
+    Score,
+    Gold,
+    People,
+    Peak,
+    Failed,
+    Run,
+    Game,
+    When,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Pane {
+    Timeline,
+    Town,
+    Goods,
+    Buildings,
+    Plan,
+}
+
+#[derive(Clone)]
+struct Item {
+    key: Key,
+    kind: Kind,
+    run: String,
+    game: Option<i64>,
+    title: String,
+    score: f32,
+    gold: i64,
+    people: i64,
+    peak: Option<i64>,
+    failed: Option<i64>,
+    when: Option<SystemTime>,
+    saved: bool,
+}
+
+type Loaded = Arc<Mutex<Option<(Key, Result<Arc<Story>, String>)>>>;
+
+pub struct Browser {
+    source: Source,
+    query: String,
+    min_score: f64,
+    sort: (Col, bool),
+    list: Vec<Item>,
+    built: Option<(u64, Source, String, u64, (Col, bool))>,
+    pub chosen: Option<Key>,
+    loaded: Loaded,
+    loading: Option<Key>,
+    pane: Pane,
+    acts: HashSet<&'static str>,
+    problems: bool,
+    tl_query: String,
+    works_sort: (usize, bool),
+    pub speed: i64,
+    scroll_to: bool,
+}
+
+const ACT_GROUPS: [(&str, &[Act]); 6] = [
+    ("Builds", &[Act::Build]),
+    ("Market", &[Act::Market]),
+    ("Tax & rations", &[Act::Tax, Act::Rations]),
+    ("Sleep · delete · choose", &[Act::Sleep, Act::Delete, Act::Choose, Act::Other, Act::Rule]),
+    ("Waits", &[Act::Wait]),
+    ("Setup", &[Act::Setup]),
+];
+
+fn act_group(a: Act) -> &'static str {
+    ACT_GROUPS.iter().find(|g| g.1.contains(&a)).map(|g| g.0).unwrap_or("Sleep · delete · choose")
+}
+
+fn act_colour(a: Act) -> Color32 {
+    match a {
+        Act::Build => FG,
+        Act::Market => Color32::from_rgb(0xf2, 0xc1, 0x4e),
+        Act::Tax | Act::Rations => Color32::from_rgb(0x6a, 0xa8, 0xff),
+        Act::Wait => Color32::from_rgb(0xb7, 0x9c, 0xff),
+        Act::Setup => DIM,
+        _ => Color32::from_rgb(0x5f, 0xd4, 0xd0),
+    }
+}
+
+fn kind_colour(k: Kind) -> Color32 {
+    match k {
+        Kind::Best => TRAIN,
+        Kind::Milestone => ACCENT,
+        Kind::Human => RESEARCH,
+        Kind::Bench => Color32::from_rgb(0xb7, 0x9c, 0xff),
+        _ => Color32::from_white_alpha(40),
+    }
+}
+
+impl Browser {
+    pub fn new() -> Browser {
+        Browser {
+            source: Source::All,
+            query: String::new(),
+            min_score: 0.0,
+            sort: (Col::Score, true),
+            list: Vec::new(),
+            built: None,
+            chosen: None,
+            loaded: Arc::new(Mutex::new(None)),
+            loading: None,
+            pane: Pane::Timeline,
+            acts: ACT_GROUPS.iter().map(|g| g.0).filter(|g| *g != "Setup").collect(),
+            problems: false,
+            tl_query: String::new(),
+            works_sort: (0, false),
+            speed: 300,
+            scroll_to: false,
+        }
+    }
+
+    /// The list, rebuilt when the catalog or the filters change.
+    fn rebuild(&mut self, cat: &Catalog) {
+        let key = (cat.gen, self.source.clone(), self.query.clone(), self.min_score.to_bits(), self.sort);
+        if self.built.as_ref() == Some(&key) {
+            return;
+        }
+        self.built = Some(key);
+        let mut list: Vec<Item> = Vec::new();
+        let in_runs = |run: &str, game: Option<i64>| -> bool {
+            // A milestone file whose game the run's index has: listed once, as the log game.
+            game.is_some_and(|g| cat.run(run).is_some_and(|r| r.games.last().is_some_and(|l| l.id >= g)))
+        };
+        let files = matches!(self.source, Source::All | Source::Saved);
+        if files {
+            for f in &cat.files {
+                if self.source == Source::All && f.kind == Kind::Milestone && in_runs(&f.run, f.game) {
+                    continue;
+                }
+                list.push(Item {
+                    key: Key::File(f.path.clone()),
+                    kind: f.kind,
+                    run: f.run.clone(),
+                    game: f.game,
+                    title: f.title.clone(),
+                    score: f.score as f32,
+                    gold: f.gold,
+                    people: f.people,
+                    peak: f.peak,
+                    failed: None,
+                    when: Some(f.modified),
+                    saved: true,
+                });
+            }
+        }
+        for r in &cat.runs {
+            let take = match &self.source {
+                Source::All => true,
+                Source::Run(n) => *n == r.name,
+                Source::Saved => false,
+            };
+            if !take {
+                continue;
+            }
+            for g in r.games.iter().filter(|g| g.id >= 0) {
+                let m = r.milestones.get(&g.id);
+                let best = r.best == Some(g.id);
+                let title = match (m, best) {
+                    (Some(m), _) => m.why.clone(),
+                    (None, true) => "the run's best".to_string(),
+                    _ => format!("changes: {}", if g.ops.is_empty() { "-" } else { &g.ops }),
+                };
+                list.push(Item {
+                    key: Key::Game(r.name.clone(), g.id),
+                    kind: if best { Kind::Best } else if m.is_some() { Kind::Milestone } else { Kind::Game },
+                    run: r.name.clone(),
+                    game: Some(g.id),
+                    title,
+                    score: g.score,
+                    gold: g.gold as i64,
+                    people: g.people as i64,
+                    peak: Some(g.peak as i64),
+                    failed: (g.failed >= 0).then_some(g.failed as i64),
+                    when: None,
+                    saved: m.is_some_and(|m| m.replay.is_some()),
+                });
+            }
+        }
+        let q = self.query.trim().to_lowercase();
+        if !q.is_empty() {
+            let words: Vec<&str> = q.split_whitespace().collect();
+            list.retain(|it| {
+                let hay = format!("{} {} g{} {} {}", it.title.to_lowercase(), it.run, it.game.map(|g| g.to_string()).unwrap_or_default(), it.kind.label(), key_name(&it.key));
+                words.iter().all(|w| match w.parse::<i64>() {
+                    Ok(n) => it.game == Some(n) || hay.contains(w),
+                    Err(_) => hay.contains(w),
+                })
+            });
+        }
+        if self.min_score > 0.0 {
+            list.retain(|it| it.score as f64 >= self.min_score);
+        }
+        let (col, desc) = self.sort;
+        list.sort_by(|a, b| {
+            let o = match col {
+                Col::Score => a.score.total_cmp(&b.score),
+                Col::Gold => a.gold.cmp(&b.gold),
+                Col::People => a.people.cmp(&b.people),
+                Col::Peak => a.peak.cmp(&b.peak),
+                Col::Failed => a.failed.cmp(&b.failed),
+                Col::Run => a.run.cmp(&b.run).then(a.game.cmp(&b.game)),
+                Col::Game => a.game.cmp(&b.game).then(a.run.cmp(&b.run)),
+                Col::When => a.when.cmp(&b.when).then(a.run.cmp(&b.run)).then(a.game.cmp(&b.game)),
+            };
+            let o = o.then(a.score.total_cmp(&b.score));
+            if desc {
+                o.reverse()
+            } else {
+                o
+            }
+        });
+        self.list = list;
+    }
+
+    /// The opened game's story, once it is read.
+    pub fn loaded_story(&self) -> Option<Arc<Story>> {
+        let l = self.loaded.lock().unwrap();
+        match (&self.chosen, l.as_ref()) {
+            (Some(c), Some((k, Ok(s)))) if c == k => Some(s.clone()),
+            _ => None,
+        }
+    }
+
+    /// Open a game: its story is read off the interface thread.
+    pub fn open(&mut self, key: Key, cat: Arc<Catalog>, wake: impl Fn() + Send + 'static) {
+        self.chosen = Some(key.clone());
+        if self.loaded.lock().unwrap().as_ref().is_some_and(|l| l.0 == key) || self.loading.as_ref() == Some(&key) {
+            return;
+        }
+        self.loading = Some(key.clone());
+        let out = self.loaded.clone();
+        std::thread::spawn(move || {
+            let res = match &key {
+                Key::File(p) => {
+                    let f = cat.files.iter().find(|f| &f.path == p);
+                    let (run, game) = f.map(|f| (f.run.clone(), f.game)).unwrap_or_default();
+                    runs::load(&cat, Some(p), (!run.is_empty()).then_some(run.as_str()), game)
+                }
+                Key::Game(run, id) => runs::load(&cat, None, Some(run), Some(*id)),
+            };
+            *out.lock().unwrap() = Some((key, res.map(Arc::new)));
+            wake();
+        });
+    }
+
+    pub fn ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, cat: Arc<Catalog>, s: &Shared, shared: &data::Handle, offline: bool) {
+        self.rebuild(&cat);
+        if self.loading.is_some() && self.loaded.lock().unwrap().as_ref().map(|l| &l.0) == self.loading.as_ref() {
+            self.loading = None;
+        }
+        // Keys: up and down move through the list.
+        if !ctx.wants_keyboard_input() && !self.list.is_empty() {
+            let step = ctx.input(|i| i.key_pressed(egui::Key::ArrowDown) as i64 - i.key_pressed(egui::Key::ArrowUp) as i64);
+            if step != 0 {
+                let at = self.chosen.as_ref().and_then(|c| self.list.iter().position(|it| &it.key == c)).map(|k| k as i64).unwrap_or(-1);
+                let k = (at + step).clamp(0, self.list.len() as i64 - 1) as usize;
+                let key = self.list[k].key.clone();
+                self.open(key, cat.clone(), wake(ctx));
+                self.scroll_to = true;
+            }
+        }
+        if self.chosen.is_none() {
+            if let Some(first) = self.list.first() {
+                let key = first.key.clone();
+                self.open(key, cat.clone(), wake(ctx));
+            }
+        }
+        egui::SidePanel::left("replay-list")
+            .resizable(true)
+            .default_width(620.0)
+            .width_range(420.0..=1000.0)
+            .frame(egui::Frame::none().fill(PANEL).inner_margin(egui::Margin::symmetric(10.0, 8.0)))
+            .show_inside(ui, |ui| self.list_ui(ui, ctx, &cat));
+        egui::CentralPanel::default().frame(egui::Frame::none().fill(BG).inner_margin(egui::Margin::symmetric(16.0, 10.0))).show_inside(ui, |ui| {
+            let loaded = self.loaded.lock().unwrap().clone();
+            match (&self.chosen, loaded) {
+                (None, _) => {
+                    ui.label(RichText::new("No game chosen.").color(DIM));
+                }
+                (Some(c), Some((k, res))) if &k == c => match res {
+                    Ok(st) => self.detail(ui, ctx, &st, &cat, s, shared, offline),
+                    Err(e) => {
+                        ui.label(RichText::new(format!("Cannot read this game: {e}")).color(BAD));
+                    }
+                },
+                _ => {
+                    ui.add_space(20.0);
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(RichText::new("Reading the game...").color(DIM));
+                    });
+                }
+            }
+        });
+    }
+
+    fn list_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, cat: &Arc<Catalog>) {
+        // Where from.
+        ui.horizontal_wrapped(|ui| {
+            let saved = cat.files.len();
+            let total: usize = cat.runs.iter().map(|r| r.games.len()).sum::<usize>() + saved;
+            if ui.selectable_label(self.source == Source::All, format!("All {}", commas(total as i64))).on_hover_text("Saved replays and every game of every run").clicked() {
+                self.source = Source::All;
+            }
+            if ui.selectable_label(self.source == Source::Saved, format!("Saved {saved}")).on_hover_text("Replay files (the repo's replays folder) and benchmark records (runs/bot)").clicked() {
+                self.source = Source::Saved;
+            }
+            for r in &cat.runs {
+                let on = self.source == Source::Run(r.name.clone());
+                let mut text = RichText::new(format!("{} {}", r.name, commas(r.games.len() as i64)));
+                if r.live() {
+                    text = text.color(if on { Color32::WHITE } else { TRAIN });
+                }
+                let tip = if r.live() { "This run is going on: its new games appear as they are logged" } else { "Every game this run logged" };
+                if ui.selectable_label(on, text).on_hover_text(tip).clicked() {
+                    self.source = Source::Run(r.name.clone());
+                }
+            }
+        });
+        // Runs still being read.
+        for r in cat.runs.iter().filter(|r| !r.done() || r.error.is_some()) {
+            if let Some(e) = &r.error {
+                ui.label(RichText::new(format!("{}: cannot read its log: {e}", r.name)).color(BAD).small());
+            } else {
+                let f = r.indexed as f32 / r.bytes.max(1) as f32;
+                ui.add(egui::ProgressBar::new(f).desired_height(14.0).text(RichText::new(format!("reading {}'s log: {} games, {:.0}%", r.name, commas(r.games.len() as i64), f * 100.0)).small()));
+            }
+        }
+        if cat.runs_dir.is_none() {
+            ui.label(RichText::new("The trainer's runs folder was not found (set SHC_RUNS or --runs): only saved replays are listed.").color(DIM).small());
+        }
+        ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Search: game number, 'most gold', 'bread', 'aim_food'...").desired_width(ui.available_width() - 150.0));
+            ui.label(RichText::new("score ≥").color(DIM));
+            ui.add(egui::DragValue::new(&mut self.min_score).range(0.0..=100.0).speed(0.5).max_decimals(1));
+        });
+        ui.add_space(4.0);
+
+        // The table.
+        const W: [f32; 7] = [62.0, 70.0, 58.0, 50.0, 46.0, 62.0, 64.0];
+        let cols = [(Col::Score, "Score"), (Col::Gold, "Gold"), (Col::People, "People"), (Col::Peak, "Peak"), (Col::Failed, "Refused"), (Col::Run, "Run"), (Col::Game, "Game")];
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.add_space(10.0);
+            for ((col, name), w) in cols.iter().zip(W) {
+                let mark = if self.sort.0 == *col { if self.sort.1 { " ▼" } else { " ▲" } } else { "" };
+                let r = ui.add_sized([w, 20.0], egui::SelectableLabel::new(self.sort.0 == *col, RichText::new(format!("{name}{mark}")).small()));
+                if r.clicked() {
+                    self.sort = if self.sort.0 == *col { (*col, !self.sort.1) } else { (*col, !matches!(col, Col::Run)) };
+                }
+            }
+            let mark = if self.sort.0 == Col::When { if self.sort.1 { " ▼" } else { " ▲" } } else { "" };
+            if ui.add(egui::SelectableLabel::new(self.sort.0 == Col::When, RichText::new(format!("  What · when{mark}")).small())).on_hover_text("Sort by date (saved files)").clicked() {
+                self.sort = (Col::When, if self.sort.0 == Col::When { !self.sort.1 } else { true });
+            }
+        });
+        ui.separator();
+        let row = 26.0;
+        let n = self.list.len();
+        if n == 0 {
+            ui.label(RichText::new(if cat.gen == 0 { "Looking for replays..." } else { "No game matches." }).color(DIM));
+            return;
+        }
+        let at = self.chosen.as_ref().and_then(|c| self.list.iter().position(|it| &it.key == c));
+        let mut sa = egui::ScrollArea::vertical().auto_shrink([false, false]);
+        if self.scroll_to {
+            if let Some(k) = at {
+                // Keep the chosen row in view.
+                sa = sa.vertical_scroll_offset((k as f32 * (row + ui.spacing().item_spacing.y) - 200.0).max(0.0));
+            }
+            self.scroll_to = false;
+        }
+        let mut open = None;
+        sa.show_rows(ui, row, n, |ui, range| {
+            for k in range {
+                let it = &self.list[k];
+                let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), row), Sense::click());
+                let p = ui.painter_at(rect);
+                let on = Some(k) == at;
+                if on {
+                    p.rect_filled(rect, 4.0, ACCENT.gamma_multiply(0.5));
+                } else if resp.hovered() {
+                    p.rect_filled(rect, 4.0, Color32::from_white_alpha(10));
+                }
+                p.rect_filled(egui::Rect::from_min_size(rect.min + egui::vec2(2.0, 4.0), egui::vec2(3.0, row - 8.0)), 1.0, kind_colour(it.kind));
+                let y = rect.center().y;
+                let mut x = rect.left() + 10.0;
+                let mut cell = |text: String, w: f32, c: Color32, strong: bool| {
+                    let f = if strong { FontId::proportional(15.0) } else { FontId::proportional(13.0) };
+                    p.text(egui::pos2(x + w - 8.0, y), Align2::RIGHT_CENTER, text, f, c);
+                    x += w;
+                };
+                let sc = if it.score >= 100.0 { RESEARCH } else if it.kind == Kind::Best { TRAIN } else { FG };
+                cell(format!("{:.2}", it.score), W[0], sc, true);
+                cell(commas(it.gold), W[1], FG, false);
+                cell(it.people.to_string(), W[2], FG, false);
+                cell(it.peak.map(|p| p.to_string()).unwrap_or_default(), W[3], DIM, false);
+                cell(it.failed.map(|f| f.to_string()).unwrap_or_default(), W[4], if it.failed.unwrap_or(0) > 0 { DIM } else { Color32::from_white_alpha(60) }, false);
+                cell(it.run.clone(), W[5], DIM, false);
+                cell(it.game.map(commas).unwrap_or_default(), W[6], DIM, false);
+                let star = if it.saved { "● " } else { "" };
+                let when = it.when.map(|t| format!("{}  ", win::local_time(t))).unwrap_or_default();
+                let tail = format!("{star}{when}{}", short(&it.title));
+                p.text(egui::pos2(x + 10.0, y), Align2::LEFT_CENTER, tail, FontId::proportional(13.0), if it.kind == Kind::Game { DIM } else { FG });
+                if resp.clicked() {
+                    open = Some(it.key.clone());
+                }
+            }
+        });
+        if let Some(k) = open {
+            self.open(k, cat.clone(), wake(ctx));
+        }
+        ui.label(RichText::new(format!("{} games · ● a replay file is saved · ↑ ↓ move", commas(n as i64))).color(DIM).small());
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn detail(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, st: &Story, cat: &Arc<Catalog>, s: &Shared, shared: &data::Handle, offline: bool) {
+        // The header: what it is, the result, and Play.
+        ui.label(RichText::new(&st.title).strong().size(18.0));
+        ui.horizontal_wrapped(|ui| {
+            if let Some(run) = &st.run {
+                ui.label(RichText::new(format!("run {run}")).color(DIM));
+            }
+            if let Some(g) = st.game {
+                ui.label(RichText::new(format!("game {}", commas(g))).color(DIM));
+            }
+            if let (Some(run), Some(p)) = (&st.run, st.parent) {
+                if ui.link(format!("changed from game {}", commas(p))).on_hover_text("Open the game this plan was made from").clicked() {
+                    self.open(Key::Game(run.clone(), p), cat.clone(), wake(ctx));
+                    self.scroll_to = true;
+                }
+            }
+            ui.label(RichText::new(&st.source).color(DIM).small());
+        });
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            let fig = |ui: &mut egui::Ui, label: &str, value: String, c: Color32| {
+                ui.vertical(|ui| {
+                    ui.label(RichText::new(label).color(DIM).small());
+                    ui.label(RichText::new(value).color(c).size(20.0));
+                });
+                ui.add_space(14.0);
+            };
+            fig(ui, "score (human = 100)", format!("{:.2}", st.score()), if st.score() >= 100.0 { RESEARCH } else { TRAIN });
+            fig(ui, "gold", commas(st.gold), FG);
+            fig(ui, "people", st.people.to_string(), FG);
+            if let Some(p) = st.peak {
+                fig(ui, "largest town", p.to_string(), FG);
+            }
+            fig(ui, "steps", commas(st.events.len() as i64), FG);
+            let f = st.failed();
+            fig(ui, "refused", f.to_string(), if f > 0 { BAD } else { DIM });
+            let nr = st.not_reached();
+            fig(ui, "never ran", nr.to_string(), if nr > 0 { RESEARCH } else { DIM });
+        });
+        ui.horizontal_wrapped(|ui| {
+            let can = st.play.is_some() && !s.busy && s.manager_up && !offline;
+            let why = if offline {
+                "The wall is offline (--offline): it opens no game window"
+            } else if st.play.is_none() {
+                "This record cannot be played: its run has no saved replay with the game's settings"
+            } else if !s.manager_up {
+                "The game manager is not running"
+            } else {
+                "Opens a game window of its own and plays this game there"
+            };
+            let b = egui::Button::new(RichText::new(if s.busy { "  Starting...  " } else { "  ▶  Play in a game window  " }).strong().color(Color32::WHITE)).fill(ACCENT);
+            if ui.add_enabled(can, b).on_hover_text(why).on_disabled_hover_text(why).clicked() {
+                if let Some(p) = st.play.clone() {
+                    data::play(shared.clone(), p, self.speed, wake(ctx), |pid| {
+                        if let Some((_, h)) = win::game_windows().into_iter().find(|&(p, _)| p == pid) {
+                            win::to_front(h);
+                        }
+                    });
+                }
+            }
+            if ui.add_enabled(s.replay_pid.is_some() && !s.busy && !offline, egui::Button::new("■ Stop")).on_hover_text("Closes the replay's window").clicked() {
+                data::stop(shared.clone(), wake(ctx));
+            }
+            ui.label(RichText::new("speed").color(DIM));
+            for v in [50, 90, 300, 1000] {
+                if ui.selectable_label(self.speed == v, v.to_string()).clicked() {
+                    self.speed = v;
+                }
+            }
+            ui.add(egui::DragValue::new(&mut self.speed).range(20..=100_000).speed(5.0));
+            ui.separator();
+            if ui.button("Copy as text").on_hover_text("The whole game in words, for a note or another agent").clicked() {
+                ctx.copy_text(st.to_text());
+            }
+        });
+        if let Some(p) = &st.play {
+            ui.label(RichText::new(format!("Plays {}.", p.from)).color(DIM).small());
+        }
+        if !s.replay_note.is_empty() {
+            ui.label(RichText::new(&s.replay_note).color(DIM).small());
+        }
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            let counts = [
+                (Pane::Timeline, format!("Timeline {}", st.events.len())),
+                (Pane::Town, format!("Town {}", st.checks.len())),
+                (Pane::Goods, if st.ledger.is_empty() { "Goods".to_string() } else { format!("Goods {}", st.ledger.len()) }),
+                (Pane::Buildings, if st.works.is_empty() { "Buildings".to_string() } else { format!("Buildings {}", st.works.len()) }),
+                (Pane::Plan, "Plan".to_string()),
+            ];
+            for (p, text) in counts {
+                if ui.selectable_label(self.pane == p, RichText::new(text).size(15.0)).clicked() {
+                    self.pane = p;
+                }
+            }
+        });
+        ui.separator();
+        match self.pane {
+            Pane::Timeline => self.timeline(ui, st),
+            Pane::Town => town(ui, st),
+            Pane::Goods => goods(ui, st),
+            Pane::Buildings => self.buildings(ui, st),
+            Pane::Plan => plan(ui, st),
+        }
+    }
+
+    fn timeline(&mut self, ui: &mut egui::Ui, st: &Story) {
+        ui.horizontal_wrapped(|ui| {
+            for (g, acts) in ACT_GROUPS {
+                let n = st.events.iter().filter(|e| acts.contains(&e.act)).count();
+                if n == 0 {
+                    continue;
+                }
+                let on = self.acts.contains(g);
+                if ui.selectable_label(on, RichText::new(format!("{g} {n}")).color(if on { Color32::WHITE } else { act_colour(acts[0]) })).clicked() {
+                    if on {
+                        self.acts.remove(g);
+                    } else {
+                        self.acts.insert(g);
+                    }
+                }
+            }
+            ui.separator();
+            ui.checkbox(&mut self.problems, "Only problems").on_hover_text("Steps the game refused, that never ran, or that may not have worked");
+            ui.add(egui::TextEdit::singleline(&mut self.tl_query).hint_text("find: hovel, 230,212...").desired_width(160.0));
+        });
+        let q = self.tl_query.to_lowercase();
+        let rows: Vec<&story::Event> = st
+            .events
+            .iter()
+            .filter(|e| self.acts.contains(act_group(e.act)))
+            .filter(|e| !self.problems || e.status != Status::Ran)
+            .filter(|e| q.is_empty() || e.text.to_lowercase().contains(&q) || e.cmd.contains(&q))
+            .collect();
+        if !st.rules.is_empty() {
+            egui::CollapsingHeader::new(RichText::new(format!("Rules ({}): repeating steps, fired whenever their condition holds", st.rules.len())).color(DIM)).show(ui, |ui| {
+                for r in &st.rules {
+                    ui.label(RichText::new(r).color(act_colour(Act::Rule)));
+                }
+                ui.label(RichText::new("The log does not record when the rules fired.").color(DIM).small());
+            });
+        }
+        let row = 22.0;
+        let lanes = st.events.iter().any(|e| e.lane.is_some());
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, row, rows.len(), |ui, range| {
+            for e in &rows[range] {
+                let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), row), Sense::hover());
+                let p = ui.painter_at(rect);
+                if resp.hovered() {
+                    p.rect_filled(rect, 3.0, Color32::from_white_alpha(8));
+                }
+                let y = rect.center().y;
+                let mut x = rect.left();
+                let tick = e.tick.map(commas).unwrap_or_else(|| "—".into());
+                p.text(egui::pos2(x + 62.0, y), Align2::RIGHT_CENTER, tick, FontId::monospace(13.0), FG);
+                x += 68.0;
+                if let Some(t) = e.tick {
+                    p.text(egui::pos2(x, y), Align2::LEFT_CENTER, format!("m{}", t / names::MONTH + 1), FontId::proportional(11.0), DIM);
+                }
+                x += 34.0;
+                if lanes {
+                    let (text, c) = match e.lane {
+                        Some(l) => (format!("L{l}"), lane_colour(l)),
+                        None => ("at".to_string(), DIM),
+                    };
+                    let r = egui::Rect::from_center_size(egui::pos2(x + 14.0, y), egui::vec2(26.0, 16.0));
+                    p.rect_stroke(r, 3.0, Stroke::new(1.0_f32, c.gamma_multiply(0.7)));
+                    p.text(r.center(), Align2::CENTER_CENTER, text, FontId::proportional(11.0), c);
+                    x += 36.0;
+                }
+                let (mark, mc) = match &e.status {
+                    Status::Ran => ("✔", TRAIN.gamma_multiply(0.8)),
+                    Status::Failed(_) => ("✖", BAD),
+                    Status::NotReached { first: true } => ("■", RESEARCH),
+                    Status::NotReached { first: false } => ("·", DIM),
+                    Status::Unknown => ("?", DIM),
+                };
+                p.text(egui::pos2(x + 6.0, y), Align2::CENTER_CENTER, mark, FontId::proportional(13.0), mc);
+                x += 20.0;
+                let dimmed = matches!(e.status, Status::NotReached { .. });
+                let r = p.text(egui::pos2(x, y), Align2::LEFT_CENTER, &e.text, FontId::proportional(14.0), if dimmed { DIM } else { act_colour(e.act) });
+                let after = match (&e.status, e.from, e.tick) {
+                    (Status::Failed(Some(why)), _, _) => Some((format!("refused: {why}"), BAD)),
+                    (Status::Failed(None), _, _) => Some(("refused by the game".to_string(), BAD)),
+                    (Status::NotReached { first: true }, _, _) => Some(("never ran: its lane stopped here".to_string(), RESEARCH)),
+                    (Status::NotReached { first: false }, _, _) => Some(("never ran".to_string(), DIM)),
+                    (Status::Unknown, _, _) if e.lane.is_none() => Some(("ran? the log does not say".to_string(), DIM)),
+                    (Status::Ran, Some(f), Some(t)) if e.act == Act::Wait => Some((format!("came true after {} ticks", commas(t - f)), DIM)),
+                    _ => None,
+                };
+                if let Some((t, c)) = after {
+                    p.text(egui::pos2(r.right() + 14.0, y), Align2::LEFT_CENTER, t, FontId::proportional(12.0), c);
+                }
+                resp.on_hover_text(format!("{}\n{}", e.cmd, story::event_line(e).trim()));
+            }
+        });
+    }
+
+    fn buildings(&mut self, ui: &mut egui::Ui, st: &Story) {
+        if st.works.is_empty() {
+            ui.label(RichText::new("What each building's workers did is not in this record (it is logged for games from run econ3 on).").color(DIM));
+            ui.add_space(6.0);
+            let built = st.built();
+            if !built.is_empty() {
+                ui.label(RichText::new("Buildings the plan placed (steps that ran)").strong());
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    egui::Grid::new("built").striped(true).num_columns(2).spacing([24.0, 4.0]).show(ui, |ui| {
+                        for (name, n) in built {
+                            ui.label(name);
+                            ui.label(RichText::new(n.to_string()).strong());
+                            ui.end_row();
+                        }
+                    });
+                });
+            }
+            return;
+        }
+        let heads = ["Building", "At", "Good", "Delivered", "Trips", "First delivery", "Last", "Walking", "Waiting", "Input taken"];
+        let mut rows: Vec<&story::Works> = st.works.iter().collect();
+        let (c, desc) = self.works_sort;
+        let key = |w: &story::Works| -> f64 {
+            match c {
+                3 => w.delivered as f64,
+                4 => w.trips as f64,
+                5 => if w.first > 0 { w.first as f64 } else { f64::MAX },
+                6 => w.last as f64,
+                7 => w.walking_share().unwrap_or(-1.0),
+                8 => w.waiting_share().unwrap_or(-1.0),
+                9 => w.taken as f64,
+                _ => 0.0,
+            }
+        };
+        rows.sort_by(|a, b| {
+            let o = match c {
+                0 => names::kind(a.kind).cmp(&names::kind(b.kind)),
+                1 => (a.x, a.y).cmp(&(b.x, b.y)),
+                2 => a.good.cmp(&b.good),
+                _ => key(a).total_cmp(&key(b)),
+            };
+            if desc {
+                o.reverse()
+            } else {
+                o
+            }
+        });
+        ui.label(RichText::new("What each building's workers did over the game: walking and waiting are the share of samples that found them so.").color(DIM).small());
+        egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
+            egui::Grid::new("works").striped(true).num_columns(heads.len()).spacing([18.0, 4.0]).show(ui, |ui| {
+                for (k, h) in heads.iter().enumerate() {
+                    let mark = if self.works_sort.0 == k { if self.works_sort.1 { " ▼" } else { " ▲" } } else { "" };
+                    if ui.selectable_label(self.works_sort.0 == k, RichText::new(format!("{h}{mark}")).strong().small()).clicked() {
+                        self.works_sort = if self.works_sort.0 == k { (k, !self.works_sort.1) } else { (k, k >= 3 && k != 5) };
+                    }
+                }
+                ui.end_row();
+                let pct = |v: Option<f64>| v.map(|v| format!("{:.0}%", v * 100.0)).unwrap_or_else(|| "-".into());
+                for w in rows {
+                    ui.label(names::kind(w.kind));
+                    ui.label(RichText::new(format!("{},{}", w.x, w.y)).color(DIM));
+                    ui.label(names::good(&w.good));
+                    ui.label(RichText::new(commas(w.delivered)).strong());
+                    ui.label(commas(w.trips));
+                    ui.label(if w.first > 0 { story::when(w.first) } else { "never".into() });
+                    ui.label(RichText::new(if w.last > 0 { commas(w.last) } else { "-".into() }).color(DIM));
+                    ui.label(pct(w.walking_share()));
+                    ui.label(pct(w.waiting_share()));
+                    ui.label(if w.taken > 0 { format!("{} {}", commas(w.taken), names::good(&w.input)) } else { "-".into() });
+                    ui.end_row();
+                }
+            });
+        });
+    }
+}
+
+fn wake(ctx: &egui::Context) -> impl Fn() + Send + 'static {
+    let ctx = ctx.clone();
+    move || ctx.request_repaint()
+}
+
+fn key_name(k: &Key) -> String {
+    match k {
+        Key::File(p) => p.file_name().map(|f| f.to_string_lossy().to_lowercase()).unwrap_or_default(),
+        Key::Game(r, g) => format!("{r}-g{g:05}"),
+    }
+}
+
+fn short(title: &str) -> String {
+    // "econ2 game 1764: most people at the end 40 (2,607 gold, 40 people)" -> "most people at the end 40".
+    let t = title.split(" (").next().unwrap_or(title);
+    let t = t.split_once(": ").filter(|(a, _)| a.contains(" game ")).map(|(_, b)| b).unwrap_or(t);
+    t.strip_prefix("Bot ").unwrap_or(t).to_string()
+}
+
+fn lane_colour(l: usize) -> Color32 {
+    const C: [Color32; 8] = [
+        Color32::from_rgb(0x7e, 0xe0, 0x8a),
+        Color32::from_rgb(0x6a, 0xa8, 0xff),
+        Color32::from_rgb(0xff, 0xc8, 0x61),
+        Color32::from_rgb(0xff, 0x7e, 0xb6),
+        Color32::from_rgb(0xb7, 0x9c, 0xff),
+        Color32::from_rgb(0x5f, 0xd4, 0xd0),
+        Color32::from_rgb(0xf2, 0x9e, 0x6b),
+        Color32::from_rgb(0xc8, 0xd0, 0xd8),
+    ];
+    C[l % C.len()]
+}
+
+fn town(ui: &mut egui::Ui, st: &Story) {
+    use egui_plot::{HLine, Legend, Line, LineStyle, Plot, PlotPoints};
+    if st.checks.is_empty() {
+        ui.label(RichText::new("No checkpoints in this record.").color(DIM));
+        return;
+    }
+    let gold = Color32::from_rgb(0xf2, 0xc1, 0x4e);
+    let blue = Color32::from_rgb(0x6a, 0xa8, 0xff);
+    let h = 170.0;
+    ui.columns(2, |cols| {
+        let pts = |k: usize| -> Vec<[f64; 2]> { st.curve.iter().map(|p| [p[0] as f64, p[k] as f64]).collect() };
+        for (k, (ui, (name, colour, human))) in cols.iter_mut().zip([("gold", gold, HUMAN_GOLD), ("people", blue, HUMAN_PEOPLE)]).enumerate() {
+            ui.label(RichText::new(format!("{} through the game", if k == 0 { "Gold" } else { "People" })).strong());
+            Plot::new(("town", k))
+                .height(h)
+                .allow_scroll(false)
+                .show_background(false)
+                .include_y(0.0)
+                .include_x(0.0)
+                .include_x(story::END as f64)
+                .x_axis_label("tick")
+                .legend(Legend::default().position(egui_plot::Corner::LeftTop).text_style(egui::TextStyle::Small))
+                .show(ui, |pu| {
+                    pu.line(Line::new(PlotPoints::from(pts(k + 1))).name(name).color(colour).width(2.0_f32));
+                    pu.hline(HLine::new(human).name(format!("human: {}", commas(human as i64))).color(RESEARCH.gamma_multiply(0.7)).style(LineStyle::dashed_loose()));
+                });
+        }
+    });
+    ui.add_space(6.0);
+    let pop = st.checks.iter().any(|c| !c.popularity.is_empty());
+    let speed = st.checks.iter().any(|c| c.work_speed.is_some());
+    let housing = st.checks.iter().any(|c| c.housing.is_some());
+    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        egui::Grid::new("checks").striped(true).spacing([18.0, 4.0]).show(ui, |ui| {
+            let mut head = vec!["Tick", "Month", "Gold", "People"];
+            if housing {
+                head.push("Housing");
+            }
+            if speed {
+                head.push("Work speed");
+            }
+            if pop {
+                head.push("Popularity");
+            }
+            head.push("Stores");
+            for h in &head {
+                ui.label(RichText::new(*h).strong().small());
+            }
+            ui.end_row();
+            let opt = |v: Option<i64>| v.map(commas).unwrap_or_else(|| "-".into());
+            let mut last: Option<&story::Check> = None;
+            for c in &st.checks {
+                ui.label(RichText::new(commas(c.tick)).monospace());
+                ui.label(RichText::new((c.tick / names::MONTH + 1).to_string()).color(DIM));
+                let up = |now: Option<i64>, was: Option<i64>| match (now, was) {
+                    (Some(a), Some(b)) if a > b => TRAIN,
+                    (Some(a), Some(b)) if a < b => BAD,
+                    _ => FG,
+                };
+                ui.label(RichText::new(opt(c.gold)).color(up(c.gold, last.and_then(|l| l.gold))));
+                ui.label(RichText::new(opt(c.people)).color(up(c.people, last.and_then(|l| l.people))));
+                if housing {
+                    let full = c.housing.is_some() && c.people >= c.housing;
+                    ui.label(RichText::new(opt(c.housing)).color(if full { RESEARCH } else { FG })).on_hover_text(if full { "Every place taken: nobody more can come" } else { "" });
+                }
+                if speed {
+                    ui.label(opt(c.work_speed));
+                }
+                if pop {
+                    ui.label(c.popularity.iter().map(|(k, v)| format!("{k} {v}")).collect::<Vec<_>>().join(", "));
+                }
+                let stores = c.stock.iter().map(|(g, n)| format!("{} {}", names::good(g), commas(*n))).collect::<Vec<_>>().join(", ");
+                ui.label(RichText::new(if stores.is_empty() { "-".into() } else { stores }).color(DIM));
+                ui.end_row();
+                last = Some(c);
+            }
+        });
+        if !pop {
+            ui.label(RichText::new("Popularity at checkpoints is not in this record (the trainer's log keeps gold, people and housing; a benchmark record keeps popularity at the scoring ticks).").color(DIM).small());
+        }
+    });
+}
+
+fn goods(ui: &mut egui::Ui, st: &Story) {
+    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        if st.ledger.is_empty() {
+            ui.label(RichText::new("No goods ledger in this record (it is logged for games from run econ3 on). In store at the end:").color(DIM));
+        } else {
+            ui.label(RichText::new("Each good over the game, by cause (the agent's account): built = spent on buildings.").color(DIM).small());
+            egui::Grid::new("ledger").striped(true).spacing([20.0, 4.0]).show(ui, |ui| {
+                ui.label(RichText::new("Good").strong().small());
+                for c in story::LEDGER_COLS {
+                    ui.label(RichText::new(c).strong().small());
+                }
+                ui.label(RichText::new("in store at the end").strong().small());
+                ui.end_row();
+                for l in &st.ledger {
+                    ui.label(names::good(&l.good));
+                    for (k, n) in l.v.iter().enumerate() {
+                        let c = match k {
+                            1 | 2 => TRAIN,
+                            3 => Color32::from_rgb(0xf2, 0xc1, 0x4e),
+                            4 | 5 => FG,
+                            _ => DIM,
+                        };
+                        ui.label(RichText::new(if *n == 0 { "·".into() } else { commas(*n) }).color(if *n == 0 { DIM } else { c }));
+                    }
+                    let end = st.stock.iter().find(|s| s.0 == l.good).map(|s| commas(s.1)).unwrap_or_else(|| "·".into());
+                    ui.label(RichText::new(end).strong());
+                    ui.end_row();
+                }
+            });
+            ui.add_space(10.0);
+            ui.label(RichText::new("In store at the end:").color(DIM));
+        }
+        ui.label(format!("{} gold", commas(st.gold)));
+        for (g, n) in &st.stock {
+            ui.label(format!("{} {}", commas(*n), names::good(g)));
+        }
+    });
+}
+
+fn plan(ui: &mut egui::Ui, st: &Story) {
+    egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
+        if !st.facts.is_empty() {
+            egui::Grid::new("facts").spacing([18.0, 3.0]).show(ui, |ui| {
+                for (k, v) in &st.facts {
+                    ui.label(RichText::new(k).color(DIM));
+                    ui.label(v);
+                    ui.end_row();
+                }
+            });
+            ui.add_space(8.0);
+        }
+        for n in &st.notes {
+            ui.label(RichText::new(n).color(DIM).small());
+        }
+        ui.add_space(8.0);
+        ui.label(RichText::new("The plan as written").strong());
+        let text = st.plan.join("\n");
+        ui.add(egui::TextEdit::multiline(&mut text.as_str()).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY).interactive(true).frame(false));
+    });
+}

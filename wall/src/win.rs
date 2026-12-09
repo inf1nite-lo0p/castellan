@@ -33,6 +33,7 @@ extern "system" {
     fn GetWindowTextLengthW(h: HWND) -> i32;
     fn GetWindowThreadProcessId(h: HWND, pid: *mut u32) -> u32;
     fn GetWindowRect(h: HWND, r: *mut RECT) -> i32;
+    fn GetClientRect(h: HWND, r: *mut RECT) -> i32;
     fn SetWindowPos(h: HWND, after: HWND, x: i32, y: i32, w: i32, hh: i32, flags: u32) -> i32;
     fn GetWindowLongW(h: HWND, i: i32) -> i32;
     fn SetWindowLongW(h: HWND, i: i32, v: i32) -> i32;
@@ -102,6 +103,12 @@ pub fn window_rect(h: HWND) -> RECT {
     r
 }
 
+/// The size of a window's inside (a game's picture), or None.
+pub fn client_size(h: HWND) -> Option<(i32, i32)> {
+    let mut r = RECT::default();
+    (unsafe { GetClientRect(h, &mut r) } != 0 && r.right > 0 && r.bottom > 0).then_some((r.right, r.bottom))
+}
+
 pub fn alive(h: HWND) -> bool {
     unsafe { IsWindow(h) != 0 }
 }
@@ -144,12 +151,13 @@ impl Thumb {
         (unsafe { DwmRegisterThumbnail(dest, src, &mut id) } == 0).then_some(Thumb(id))
     }
 
-    /// Show it in `dest` (pixels of the wall's client area), or hide it.
-    pub fn place(&self, dest: Option<RECT>) {
+    /// Show it in `dest` (pixels of the wall's client area), or hide it. `source`: the part of the
+    /// game's picture to show (pixels of its inside: a zoomed camera), else all of it.
+    pub fn place(&self, dest: Option<RECT>, source: Option<RECT>) {
         let p = ThumbProps {
-            flags: 0x1 | 0x4 | 0x8 | 0x10,
+            flags: 0x1 | 0x4 | 0x8 | 0x10 | if source.is_some() { 0x2 } else { 0 },
             dest: dest.unwrap_or_default(),
-            source: RECT::default(),
+            source: source.unwrap_or_default(),
             opacity: 255,
             visible: dest.is_some() as i32,
             client_only: 1,
