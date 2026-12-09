@@ -374,11 +374,14 @@ impl Browser {
             ui.label(RichText::new(format!("{}: cannot read its log: {}", r.name, r.error.as_deref().unwrap_or(""))).color(BAD).small());
         }
         let reading: Vec<&runs::Run> = cat.runs.iter().filter(|r| !r.done() && r.error.is_none()).collect();
+        // Always the same room for it, used or not: the list below must not jump each time a
+        // running search logs a game and its log is read a moment.
+        let (slot, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 16.0), egui::Sense::hover());
         if let Some(r) = reading.iter().find(|r| r.indexed > 0).or(reading.first()) {
             let f = r.indexed as f32 / r.bytes.max(1) as f32;
             let rest: Vec<&str> = reading.iter().filter(|x| x.name != r.name).map(|x| x.name.as_str()).collect();
             let more = if rest.is_empty() { String::new() } else { format!("; then {}", rest.join(", ")) };
-            ui.add(egui::ProgressBar::new(f).desired_height(16.0).text(RichText::new(format!("reading {}'s log: {} games, {:.0}%{more}", r.name, commas(r.games.len() as i64), f * 100.0)).small()));
+            ui.put(slot, egui::ProgressBar::new(f).desired_height(16.0).text(RichText::new(format!("reading {}'s log: {} games, {:.0}%{more}", r.name, commas(r.games.len() as i64), f * 100.0)).small()));
         }
         if cat.runs_dir.is_none() {
             ui.label(RichText::new("The trainer's runs folder was not found (set SHC_RUNS or --runs): only saved replays are listed.").color(DIM).small());
