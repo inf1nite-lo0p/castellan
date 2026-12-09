@@ -1094,7 +1094,10 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
             // off leaves it to the minimap, as the game does). See steady.rs.
             let l = layout()?;
             match req.args.first().copied() {
-                Some("on") => gamethread::run(move || crate::steady::set(l, true))??,
+                Some("on") => {
+                    crate::steady::set_first(req.args.get(1).and_then(|v| v.parse().ok()).unwrap_or(0));
+                    gamethread::run(move || crate::steady::set(l, true))??
+                }
                 Some("off") => gamethread::run(move || crate::steady::set(l, false))??,
                 None => {}
                 Some(o) => return Err(format!("steady takes on or off, not {o:?}")),

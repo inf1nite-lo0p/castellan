@@ -20,6 +20,13 @@ pub const EVERY: i64 = 200;
 static ON: AtomicBool = AtomicBool::new(false);
 /// `steady off` (for comparing with the game's own behaviour): the minimap's call stays.
 static WANTED: AtomicBool = AtomicBool::new(true);
+/// Research: no rebuild before this tick (`steady on FIRST`), to replay the game's own late
+/// rebuilds on purpose. 0 normally.
+static FIRST: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+pub fn set_first(t: i64) {
+    FIRST.store(t, Ordering::Release);
+}
 
 /// Turn the fix on or off (game thread). Takes effect at once if the tick hook is in.
 pub fn set(l: &Layout, on: bool) -> Result<(), String> {
@@ -74,7 +81,7 @@ pub fn uninstall(l: &Layout) -> Result<(), String> {
 
 /// Tick hook, before the game's tick step: rebuild the list on schedule.
 pub fn tick(l: &Layout, tick: i64) {
-    if !ON.load(Ordering::Acquire) || tick < 0 || tick % EVERY != 0 {
+    if !ON.load(Ordering::Acquire) || tick < FIRST.load(Ordering::Acquire) || tick % EVERY != 0 {
         return;
     }
     let t = std::time::Instant::now();
