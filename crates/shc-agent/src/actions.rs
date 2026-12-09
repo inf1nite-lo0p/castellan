@@ -487,6 +487,14 @@ impl Action {
             }
             Action::Sleep { kind, on } => {
                 let player = local_player(l)?;
+                // Refused when it runs, not when planned: a plan holding one still plays, the step
+                // is refused like an unaffordable build. (The game's sleep command flips any kind's
+                // flag, and on a granary that stops food reaching the people: no player can do it.)
+                if takes_workers(l, kind) == Some(false) {
+                    return Err(format!(
+                        "kind {kind} takes no workers: the game gives it no sleep button, so a player cannot sleep or wake it"
+                    ));
+                }
                 let flag = l.addr(player, l.sleep_flags + kind).and_then(|a| Ty::U8.read(a));
                 if flag != Some(on as i64) {
                     queue(l, l.cmd_sleep, &[kind as i32]);
@@ -656,4 +664,13 @@ impl Action {
             }
         }
     }
+}
+
+/// Whether a building of `kind` takes workers (the game's own per-kind figure); `None` when the
+/// kind is out of range or unreadable. Only these kinds have a sleep button.
+pub fn takes_workers(l: &Layout, kind: u32) -> Option<bool> {
+    if kind >= l.sleep_kinds {
+        return None;
+    }
+    Ty::I32.read(l.kind_workers + kind * 4).map(|n| n > 0)
 }

@@ -165,7 +165,9 @@ pub struct Town {
     pub afford: Vec<bool>,
     pub built: Vec<i64>,
     pub asleep: Vec<bool>,
-    /// Per `Space::sleep`: own buildings of that kind stand; that kind sleeps now.
+    /// Per `Space::sleep`: the kind takes workers (only those have a sleep button); own
+    /// buildings of that kind stand; that kind sleeps now.
+    pub sleep_works: Vec<bool>,
     pub sleep_have: Vec<bool>,
     pub sleep_on: Vec<bool>,
     /// Which anchors exist now (`same` is per type: `built`).
@@ -293,7 +295,11 @@ pub fn mask(acts: &[Act], t: &Town) -> Vec<bool> {
                         room && t.buy5.get(g).is_some_and(|&p| p > 0 && t.gold >= p * n)
                     }
             }
-            Act::Sleep { k, on } => t.sleep_have.get(k).copied().unwrap_or(false) && t.sleep_on.get(k).copied().unwrap_or(false) != on,
+            Act::Sleep { k, on } => {
+                t.sleep_works.get(k).copied().unwrap_or(false)
+                    && t.sleep_have.get(k).copied().unwrap_or(false)
+                    && t.sleep_on.get(k).copied().unwrap_or(false) != on
+            }
         })
         .collect()
 }
@@ -859,6 +865,7 @@ mod tests {
             afford: vec![true, false],
             built: vec![0, 0],
             asleep: vec![false; s.types.len()],
+            sleep_works: vec![true, true],
             sleep_have: vec![true, false],
             sleep_on: vec![false, false],
             anchors: [true, true, false, true, true, true, false, false],
@@ -937,6 +944,34 @@ mod tests {
         let m = mask(&acts, &t);
         assert!(!buy(&m, 0) && buy(&m, 1) && buy(&m, 2));
         assert_eq!(store_of(14), Store::Stockpile); // ale
+    }
+
+    #[test]
+    fn sleep_only_for_kinds_that_take_workers_on_when_awake_off_when_asleep() {
+        let s = space();
+        let acts = actions(&s);
+        let mut t = town(&s);
+        let at = |m: &[bool], k, on| m[index(&acts, Act::Sleep { k, on })];
+        // Both kinds stand and are awake: on for both, off for neither.
+        t.sleep_have = vec![true, true];
+        t.sleep_on = vec![false, false];
+        let m = mask(&acts, &t);
+        assert!(at(&m, 0, true) && at(&m, 1, true) && !at(&m, 0, false) && !at(&m, 1, false));
+        // Kind 1 takes no workers: never offered, whatever its buildings or flag.
+        t.sleep_works = vec![true, false];
+        for (have, on) in [(true, false), (true, true), (false, false)] {
+            (t.sleep_have[1], t.sleep_on[1]) = (have, on);
+            let m = mask(&acts, &t);
+            assert!(!at(&m, 1, true) && !at(&m, 1, false));
+            assert!(at(&m, 0, true));
+        }
+        // Asleep: only off. None standing: neither.
+        t.sleep_on[0] = true;
+        let m = mask(&acts, &t);
+        assert!(!at(&m, 0, true) && at(&m, 0, false));
+        t.sleep_have[0] = false;
+        let m = mask(&acts, &t);
+        assert!(!at(&m, 0, true) && !at(&m, 0, false));
     }
 
     #[test]
