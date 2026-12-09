@@ -1006,7 +1006,8 @@ fn run_rules(l: &'static Layout) {
     let Some(tick) = Ty::I32.read(l.tick) else { return };
     let tick = tick as u32;
     with(|p| {
-        if !p.armed || p.rules.is_empty() {
+        // (Between looks, only a firing in progress has anything to do.)
+        if !p.armed || p.rules.is_empty() || (tick % LOOK_EVERY != 0 && p.rules.iter().all(|r| r.at.is_none())) {
             return;
         }
         let patience = p.patience.unwrap_or(PATIENCE);
