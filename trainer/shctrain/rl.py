@@ -150,7 +150,7 @@ class Run:
     # The safety net: his best stretch (the average of KEEP rounds in a row) is kept as
     # net-best.pt. If FALL rounds in a row each average under SHARE of it, he goes back to
     # that copy (the fallen one is kept as net-fell-rNNNN.pt) and carries on from there.
-    KEEP, FALL, SHARE = 3, 5, 0.6
+    KEEP, FALL, SHARE = 3, 4, 0.75
 
     def safety(self, mean):
         f = os.path.join(self.dir, "safety.json")
