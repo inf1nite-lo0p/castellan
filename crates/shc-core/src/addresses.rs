@@ -336,6 +336,24 @@ pub struct Layout {
     pub unsupported_build_types: &'static [(u32, u32)],
     /// The game's text table (`this` for `fn_text`).
     pub text: u32,
+    /// The sound system: the game's object around the Miles Sound System (Mss32.dll), `this`
+    /// for its methods (0x473630 starts it at launch, 0x473810 shuts it down at exit). It holds
+    /// Miles handles (5 stream slots at +0xC, 32 sample handles at +0x190, the streamed sample's
+    /// CRT file at +0x174 and buffers at +0x17C) and `+8`, 1 while sound works: every method
+    /// returns at once when it is 0. A 50 ms multimedia timer (`timeSetEvent`, id in
+    /// `sound_globals`) refills the streamed sample from another thread, and choosing the next
+    /// music track draws from the game's random table, the one the match uses (`random_seed`;
+    /// 0x47422A, 0x47428D), at moments set by how long the music has played in real time.
+    pub sound: u32,
+    pub sound_size: u32,
+    /// `void __thiscall sound_shutdown(sound)`: stops the timer, closes every stream and sample,
+    /// frees the buffers, closes the driver, `AIL_shutdown`, and sets `+8` to 0. Nothing starts it
+    /// again until the game is launched anew.
+    pub fn_sound_shutdown: u32,
+    /// Other data only the sound code uses: (address, bytes). With `sound` these are the parts of
+    /// the data section a saved game must not put back (`load`): the Miles handles and the timer
+    /// id in them belong to the sound library's live state, not to the match.
+    pub sound_globals: &'static [(u32, u32)],
     /// `const char* __thiscall text(table, int group, int index)`: a string from the game's
     /// text file. Only reads.
     pub fn_text: u32,
@@ -603,6 +621,10 @@ const CRUSADER_11: Layout = Layout {
     minimap_effect_tiles_call: 0x004A_D071,
     unsupported_build_types: &[(0x65, 0x65), (0x8C, 0x93)],
     text: 0x00CC_27E0,
+    sound: 0x0151_00C8,
+    sound_size: 0x328C,
+    fn_sound_shutdown: 0x0047_3810,
+    sound_globals: &[(0x0066_2500, 4), (0x0066_28A8, 12), (0x008F_4DC8, 0x70)],
     fn_text: 0x0046_BDC0,
     text_groups: 0x104,
     placement_text: 0x4D,

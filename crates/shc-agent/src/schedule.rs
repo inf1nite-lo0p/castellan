@@ -434,6 +434,103 @@ fn save_pending(l: &Layout) {
     SAVES.fetch_add(1, Ordering::AcqRel);
 }
 
+/// The parts of the data section (`at`, `size`) a load leaves as they are, in order: the sound
+/// system's (`Layout::sound`, `sound_globals`). They hold the Miles Sound System's handles and
+/// the sound timer, which belong to the sound library's live state and not to the match: put
+/// back, they are handles the library has since closed and freed (a load in a game whose music
+/// had moved on to another track crashed in `AIL_close_stream` or in the heap).
+fn live(at: u32, size: u32) -> Vec<(u32, u32)> {
+    let l = LAYOUT.load(Ordering::Acquire);
+    if l.is_null() {
+        return Vec::new();
+    }
+    let l = unsafe { &*l };
+    let mut v: Vec<(u32, u32)> = std::iter::once((l.sound, l.sound_size)).chain(l.sound_globals.iter().copied()).collect();
+    v.retain(|&(a, n)| a >= at && a + n <= at + size);
+    v.sort();
+    v
+}
+
+/// Whether the game's sound system is running (`Layout::sound` + 8).
+pub fn sound_on(l: &Layout) -> bool {
+    Ty::I32.read(l.sound + 8).is_some_and(|v| v != 0)
+}
+
+/// Shut the game's sound system down for good (until the game is launched again), as the game
+/// does at exit. Game thread only. With sound off nothing in a match uses the sound library or
+/// draws a random number at a moment set by real time (the music's next track), so a game
+/// loaded from a save, or started from the lobby, plays the same every time.
+pub fn sound_off(l: &Layout) {
+    if sound_on(l) {
+        unsafe {
+            let f: unsafe extern "thiscall" fn(u32) = std::mem::transmute(l.fn_sound_shutdown as usize);
+            f(l.sound);
+        }
+    }
+}
+
+/// What differs between a saved game and the data section now, for finding state a load must
+/// not put back: {"words": differing dwords, "pointers": how many of them hold an address in
+/// private memory (heap) on either side, "groups": [[first, last, count, saved, now]...]} with
+/// the pointer words grouped (gaps up to 16 bytes), at most `max` groups.
+pub fn diff(slot: usize, max: usize) -> Result<String, String> {
+    let g = SAVED.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(Some(s)) = g.get(slot) else { return Err(format!("nothing is saved in slot {slot}")) };
+    let (at, size) = data_section().ok_or("cannot find the game's data section")?;
+    // Committed private regions (heaps, VirtualAlloc), sorted.
+    let mut regions: Vec<(u32, u32)> = Vec::new();
+    let mut a: usize = 0x10000;
+    while a < 0x7FFF_0000 {
+        let mut mbi = shc_core::win::MEMORY_BASIC_INFORMATION::default();
+        let n = unsafe { shc_core::win::VirtualQuery(a as *const _, &mut mbi, std::mem::size_of_val(&mbi)) };
+        if n == 0 || mbi.RegionSize == 0 {
+            break;
+        }
+        if mbi.State == shc_core::win::MEM_COMMIT && mbi.Type == 0x20000 {
+            regions.push((mbi.BaseAddress as u32, (mbi.BaseAddress + mbi.RegionSize) as u32));
+        }
+        a = mbi.BaseAddress + mbi.RegionSize;
+    }
+    let private = |v: u32| {
+        let i = regions.partition_point(|r| r.0 <= v);
+        i > 0 && v < regions[i - 1].1
+    };
+    let mut now = vec![0u8; size as usize];
+    unsafe { std::ptr::copy_nonoverlapping(at as usize as *const u8, now.as_mut_ptr(), size as usize) };
+    let w = |b: &[u8], i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+    let (mut words, mut pointers) = (0u64, 0u64);
+    let mut groups: Vec<(u32, u32, u32, u32, u32)> = Vec::new();
+    for i in (0..s.data.len().min(now.len()) - 3).step_by(4) {
+        let (old, new) = (w(&s.data, i), w(&now, i));
+        if old == new {
+            continue;
+        }
+        words += 1;
+        if !(private(old) || private(new)) {
+            continue;
+        }
+        pointers += 1;
+        let addr = at + i as u32;
+        let full = groups.len() >= max;
+        match groups.last_mut() {
+            Some(g) if addr <= g.1 + 16 => {
+                g.1 = addr;
+                g.2 += 1;
+            }
+            _ if !full => groups.push((addr, addr, 1, old, new)),
+            _ => {}
+        }
+    }
+    let rows = groups.iter().map(|g| format!("[{},{},{},{},{}]", g.0, g.1, g.2, g.3, g.4));
+    Ok(Obj::new()
+        .bool("ok", true)
+        .int("words", words as i64)
+        .int("pointers", pointers as i64)
+        .int("regions", regions.len() as i64)
+        .raw("groups", &shc_core::json::array(rows))
+        .finish())
+}
+
 /// Do the load that was asked for, if any: the game is back at the saved tick, and the plan as
 /// it stands now (written since) is armed for it. Game thread, between two ticks.
 fn load_pending() {
@@ -447,12 +544,22 @@ fn load_pending() {
     if s.data.len() != size as usize {
         return;
     }
-    unsafe { std::ptr::copy_nonoverlapping(s.data.as_ptr(), at as usize as *mut u8, size as usize) };
+    // Everything but the sound system's parts (see `live`).
+    let mut from = at;
+    for (a, n) in live(at, size) {
+        let off = (from - at) as usize;
+        unsafe { std::ptr::copy_nonoverlapping(s.data.as_ptr().add(off), from as usize as *mut u8, (a - from) as usize) };
+        from = a + n;
+    }
+    let off = (from - at) as usize;
+    unsafe { std::ptr::copy_nonoverlapping(s.data.as_ptr().add(off), from as usize as *mut u8, (at + size - from) as usize) };
     NORUSH.store(s.norush, Ordering::Release);
     *EXTRA.lock().unwrap_or_else(|e| e.into_inner()) = s.extra.clone();
     let last_build = s.last_build;
     with(|p| {
         p.last_build = last_build;
+        // The loaded game is a new one for the rules too (they count firings by tick).
+        p.rules.iter_mut().for_each(Rule::reset);
         p.armed = true;
     });
     LOADS.fetch_add(1, Ordering::AcqRel);
