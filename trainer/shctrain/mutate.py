@@ -298,6 +298,15 @@ def late(rng, sp, g, tick):
     at = lambda: rng.randint(tick, END - 1)
     late_timed = [e for e in g.get("timed", []) if e[0] >= tick]
     kind = rng.choice(["timed", "timed", "lane", "edit" if late_timed else "timed"])
+    if kind == "lane" and G.NO_WAITS:
+        # (No waits in lanes: the same thing as timed steps, one to three in a row from a tick.)
+        t, n = at(), 0
+        for _ in range(rng.randint(1, 3)):
+            st = _late_step(rng, sp, lane=False)
+            if st:
+                g.setdefault("timed", []).append([min(t + n, END - 1), st])
+                n += 1
+        return "late_run" if n else None
     if kind == "timed":
         st = _late_step(rng, sp, lane=False)
         if st is None:

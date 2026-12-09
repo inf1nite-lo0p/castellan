@@ -74,15 +74,17 @@ def rule_command(i, rule):
     return f"rule #{i} every {int(rule['every'])}{times} when {when} do {do}"
 
 
-# True when a lane has no waits on a condition (search --no-waits): a lane then never stands still
-# for something that may not come; what should happen "when ..." is a rule's work, which holds up
-# nothing. (A wait for a tick stays: it is how a lane's steps are timed.)
+# True when a lane has no waits at all (search --no-waits): a lane then never stands still.
+# A wait on a condition may never come true; a wait for a tick buries every step put behind it
+# later (econ4's first start: a lane of 20 steps with "wait until tick 22,343" as its second).
+# What should happen "when ..." is a rule's work and what should happen at a tick is a timed
+# step's: neither holds anything up.
 NO_WAITS = False
 
 
 def idle_wait(step):
-    """A lane's wait on a condition (not on a tick)."""
-    return step[0] == "wait" and step[1] != "tick"
+    """A lane's wait (on a condition or on a tick)."""
+    return step[0] == "wait"
 
 
 # The marketplace's building type when a plan with no marketplace in it cannot give market orders

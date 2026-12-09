@@ -74,7 +74,7 @@ def main():
     check("2 a plan gives the same result every time", diff == 0 and lower == 0 and moved == 0 and twice + re_n >= 30,
           f"{twice} second plays ({diff} different), {re_n} re-checks ({lower} lower, {moved} moved)")
     # 3 and 4 from the recorded games
-    steps, why, late_ok, late_bad, late_n = 0, collections.Counter(), 0, [], 0
+    steps, why, late_ok, late_bad, late_n, waits = 0, collections.Counter(), 0, [], 0, 0
     town = {}
     with gzip.open(os.path.join(d, "frames.jsonl.gz"), "rt") as f:
         for line in f:
@@ -82,6 +82,7 @@ def main():
             town[fr["id"]] = {int(t): (c["gold"], c["people"]) for t, c in fr["checks"].items()}
             for t in fr["trace"]:
                 if t[1].startswith("wait"):
+                    waits += 1
                     continue
                 steps += 1
                 if not t[2]:
@@ -97,11 +98,13 @@ def main():
         check("3a no build is refused for its spot", spot < 1.0,
               f"{spot:.2f}% of {steps} steps; another {gone:.2f}% found no allowed ground within reach, "
               f"a real limit such as stone that is used up (a repeating rule counts each time)")
+    if "--no-waits" in args:
+        check("3c no lane ever waits", waits == 0, f"{waits} waits in the lanes of {len(log)} games")
     if needs_market:
         check("3b few market orders without a marketplace", nomarket < 0.7, f"{nomarket:.2f}% of steps (what is left: a lane's order before it stood, and timed orders that waited too long)")
     # 4: a child whose changes are all new timed steps from tick T on has its parent's town before T
     for e in log:
-        if e["ops"] and all(o == "late_timed" for o in e["ops"]) and e["parent"] in by and e["id"] in town and e["parent"] in town:
+        if e["ops"] and all(o in ("late_timed", "late_run") for o in e["ops"]) and e["parent"] in by and e["id"] in town and e["parent"] in town:
             old = {json.dumps(x) for x in by[e["parent"]]["genome"].get("timed", [])}
             new = [x[0] for x in e["genome"].get("timed", []) if json.dumps(x) not in old]
             if not new:

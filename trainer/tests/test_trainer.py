@@ -156,18 +156,23 @@ class Waits(Settings):
     def test_by_default_lanes_have_waits_on_conditions(self):
         self.assertTrue(any(G.idle_wait(s) for _, g in plans(11, 100) for l in g["lanes"] for s in l))
 
-    def test_no_waits_no_lane_waits_on_a_condition_and_rules_and_tick_waits_stay(self):
+    def test_no_waits_no_lane_waits_of_any_kind_and_rules_stay(self):
         G.NO_WAITS = True
-        rules = ticks = 0
+        rules, kinds = 0, collections.Counter()
         for rng, g in plans(12, 300):
             for _ in range(3):
-                M.late(rng, SP, g, 9600)
-            M.fix(g, SP)
-            self.assertFalse([c for c in G.commands(g) if c.startswith("queue") and " wait " in c and " wait tick " not in c])
+                parent = G.copy(g)
+                k = M.late(rng, SP, g, 9600)
+                kinds[k] += 1
+                M.fix(g, SP)
+                if k:       # every late change is now timed: none can act before its tick
+                    ticks = {str(i): [0] * len(l) for i, l in enumerate(parent["lanes"])}
+                    self.assertGreaterEqual(R.first_change(parent, ticks, g), 9600, k)
+            self.assertFalse([c for c in G.commands(g) if c.startswith("queue") and " wait " in c])
             rules += len(g.get("rules") or [])
-            ticks += sum(s[:2] == ["wait", "tick"] for l in g["lanes"] for s in l)
         self.assertGreater(rules, 50)
-        self.assertGreater(ticks, 50)
+        self.assertGreater(kinds["late_run"], 50)
+        self.assertEqual(kinds["late_lane"], 0)
 
 
 class Twins(unittest.TestCase):
