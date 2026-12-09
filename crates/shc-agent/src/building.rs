@@ -15,7 +15,7 @@ use shc_core::addresses::Layout;
 // Building record fields (16-bit unless said).
 const TICKS_WORKED: u32 = 0x28; // i32: +1 a tick while working, never reset
 const READY: u32 = 0x3C; // 1 from when a product is made until the worker takes it
-const WORKING: u32 = 0xB2; // 1 while the worker is inside, working
+const BUSY: u32 = 0xB2; // 1 while the worker is inside (see `Field::Working`)
 const STAGE: u32 = 0x12C; // the bakery's "bread ready"
 const MILL_STATE: u32 = 0x130; // the mill: 1 grinding, 3 flour ready, 0 idle
 const HELD: u32 = 0x134; // i32 per good: +0x134 + 4 * good
@@ -58,7 +58,12 @@ pub enum Field {
     /// Workers in it, and how many it is short (workers it takes less those it has).
     Workers,
     Missing,
-    /// 1 while it is producing (the inn: 1 from its first ale on, even when dry).
+    /// 1 while it is producing: its flag at +0xB2 is 1 and its count of ticks worked (+0x28)
+    /// went up in the last 8 to 15 ticks. Neither alone will do (found 2026-12-09 with
+    /// mech/bld_town.py): the bakery's flag stayed 1 for 1,000 ticks after a bake with nothing
+    /// baking while its count stood still, and the mill's count ran on every tick from the
+    /// miller's arrival with no wheat while its flag was 0. A quarry, farm or orchard reads 0;
+    /// an inn's count goes in bursts, so its reading comes and goes while it serves.
     Working,
     /// Goods of one kind lying at the building (inputs before work, outputs before pick-up; an
     /// ox tether's stone is its ox's load this round, 0..8 blocks).
@@ -198,7 +203,9 @@ pub fn read(l: &Layout, id: u32, field: Field) -> i64 {
         }
         Field::Workers => w16(rec + l.building.workers_have),
         Field::Missing => (w16(rec + l.building.workers_need) - w16(rec + l.building.workers_have)).max(0),
-        Field::Working => w16(rec + WORKING),
+        Field::Working => {
+            (w16(rec + BUSY) == 1 && clock(w32(rec + l.building.stamp) as i32, w32(rec + TICKS_WORKED)).0) as i64
+        }
         Field::Held(g) => w32(rec + HELD + 4 * g),
         Field::Waiting => match kind {
             QUARRY => {
@@ -216,10 +223,10 @@ pub fn read(l: &Layout, id: u32, field: Field) -> i64 {
             _ => w16(rec + READY),
         },
         Field::Progress => {
-            if w16(rec + WORKING) == 1 {
-                (w32(rec + TICKS_WORKED) - started(w32(rec + l.building.stamp) as i32)).max(0)
-            } else {
-                0
+            let now = w32(rec + TICKS_WORKED);
+            match clock(w32(rec + l.building.stamp) as i32, now) {
+                (true, start) if w16(rec + BUSY) == 1 => (now - start).max(0),
+                _ => 0,
             }
         }
         Field::Asleep => byte(rec + ASLEEP),
@@ -233,17 +240,32 @@ pub fn read(l: &Layout, id: u32, field: Field) -> i64 {
     }
 }
 
-/// Each building's ticks worked when it was last seen not working: since the count does not
-/// grow while it is idle, that is the count when its job under way began.
+/// Each building's count of ticks worked at the last two looks, and when its job under way began.
+#[derive(Clone, Copy)]
+struct Clock {
+    tick: i64,
+    last: i64,
+    before: i64,
+    /// The count at the last look that found it not working: the count when its job under way
+    /// began (its count does not grow while it is idle; the mill's does, so there it is the
+    /// count up to 8 ticks before).
+    start: i64,
+}
+
 struct Book {
     tick: i64,
-    idle: HashMap<i32, i64>,
+    clocks: HashMap<i32, Clock>,
 }
 
 static BOOK: Mutex<Option<Book>> = Mutex::new(None);
 
-fn started(stamp: i32) -> i64 {
-    BOOK.lock().ok().and_then(|b| b.as_ref().and_then(|b| b.idle.get(&stamp).copied())).unwrap_or(0)
+/// (Working now, the count when its job began) for the building with this stamp, whose count is
+/// `count`. Working: the count rose since the look before the last (8 to 15 ticks ago: some
+/// buildings' counts go up a few at a time, not every tick).
+fn clock(stamp: i32, count: i64) -> (bool, i64) {
+    let Ok(book) = BOOK.lock() else { return (false, count) };
+    let Some(c) = book.as_ref().and_then(|b| b.clocks.get(&stamp).copied()) else { return (false, count) };
+    (count > c.before, c.start)
 }
 
 /// Look at the player's buildings. Game thread; call on every tick (it acts on every 8th, as
@@ -251,7 +273,7 @@ fn started(stamp: i32) -> i64 {
 pub fn tick(l: &Layout, tick: i64) {
     let Ok(mut book) = BOOK.lock() else { return };
     if !matches!(book.as_ref(), Some(b) if tick >= b.tick) || tick <= 1 {
-        *book = Some(Book { tick, idle: HashMap::new() });
+        *book = Some(Book { tick, clocks: HashMap::new() });
     }
     if tick % 8 != 0 {
         return;
@@ -264,8 +286,13 @@ pub fn tick(l: &Layout, tick: i64) {
         if w16(rec + l.building.owner) != player as i64 || w16(rec + l.building.workers_need) <= 0 {
             continue;
         }
-        if w16(rec + WORKING) != 1 {
-            b.idle.insert(w32(rec + l.building.stamp) as i32, w32(rec + TICKS_WORKED));
+        let n = w32(rec + TICKS_WORKED);
+        let c = b.clocks.entry(w32(rec + l.building.stamp) as i32).or_insert(Clock { tick, last: n, before: n, start: n });
+        if c.tick != tick {
+            *c = Clock { tick, last: n, before: c.last, start: c.start };
+        }
+        if c.last == c.before || w16(rec + BUSY) != 1 {
+            c.start = n;
         }
     }
 }
