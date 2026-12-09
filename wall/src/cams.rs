@@ -215,7 +215,11 @@ impl Cams {
             last_sort: Instant::now() - Duration::from_secs(10),
             big: None,
             group: Group::All,
-            focus: Focus::Manual,
+            focus: match args.iter().position(|a| a == "--focus").and_then(|k| args.get(k + 1)).map(String::as_str) {
+                Some("best") => Focus::Best,
+                Some("cycle") => Focus::Cycle,
+                _ => Focus::Manual,
+            },
             last_cycle: Instant::now(),
             views: HashMap::new(),
             help: false,
@@ -462,10 +466,10 @@ impl Cams {
                 }
             }
             ui.separator();
-            if ui.checkbox(&mut self.hide, "Games behind the wall").on_hover_text("Keep the game windows right behind this window. Untick to get them back on the desktop.").changed() {
+            if ui.checkbox(&mut self.hide, "Games behind").on_hover_text("Keep the game windows right behind this window. Untick to get them back on the desktop.").changed() {
                 self.set_hide();
             }
-            if ui.checkbox(edge, "No edge scrolling").on_hover_text("Stop the games scrolling their map when the mouse is near a window edge.").changed() {
+            if ui.checkbox(edge, "No edge scroll").on_hover_text("Stop the games scrolling their map when the mouse is near a window edge.").changed() {
                 edge_changed = true;
             }
             if ui.selectable_label(self.help, "?").on_hover_text("How the cameras work").clicked() {
