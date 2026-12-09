@@ -35,7 +35,7 @@ from . import space as SPACE
 from .paths import RUNS
 
 DEFAULTS = {"every": 100, "home": 100, "hidden": 256, "games": 128, "lr": 3e-4, "entropy": 0.01,
-            "curiosity": 0.003, "epochs": 10, "batch": 512, "quiet": 0.9, "seed": 5, "kl": 0.01}
+            "curiosity": 0.003, "epochs": 10, "batch": 512, "quiet": 0.9, "seed": 5, "kl": 0.01, "lam": 0.95}
 BUILD_ANCHORS = 8
 
 
@@ -338,8 +338,8 @@ class Run:
             else:
                 rows.append({"round": self.round, "greedy": True, "score": [score, res.gold, res.people],
                              "genome": {"lanes": [], "timed": what_it_did(self.spec, g)}})
-        b = L.batch(games, self.critic, self.device, curiosity=self.curious, weight=self.st["curiosity"])
-        plain = L.batch(games, self.critic, self.device)
+        b = L.batch(games, self.critic, self.device, curiosity=self.curious, weight=self.st["curiosity"], lam=self.st.get("lam", 0.95))
+        plain = L.batch(games, self.critic, self.device, lam=self.st.get("lam", 0.95))
         fit = L.explained(plain, self.critic)
         info = L.improve(self.policy, self.critic, self.opt, b, epochs=self.st["epochs"], size=self.st.get("batch", 4096), entropy=self.st["entropy"], target_kl=self.st.get("kl", 0.03), vopt=self.vopt)
         self.curious.learn(b["obs"])

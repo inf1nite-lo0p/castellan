@@ -134,7 +134,7 @@ class Curiosity(nn.Module):
             self.seen += 1
 
 
-def batch(games, critic, device="cpu", curiosity=None, weight=0.0):
+def batch(games, critic, device="cpu", curiosity=None, weight=0.0, lam=0.95):
     """Decisions of many games as one set of tensors. games: [{obs [T, D], mask [T, N], action [T],
     logp [T], gold [T], people [T], end: (gold, people)}] (arrays or tensors).
     curiosity, weight: each decision's reward also gets weight x the bonus of the town it led to
@@ -148,7 +148,7 @@ def batch(games, critic, device="cpu", curiosity=None, weight=0.0):
         rew = rewards(g["gold"], g["people"], *g["end"])
         if curiosity is not None and weight and len(obs) > 1:
             rew[:-1] += weight * curiosity.bonus(obs[1:].to(device)).cpu()
-        adv, ret = advantages(rew, val)
+        adv, ret = advantages(rew, val, lam=lam)
         for k, v in (("obs", obs), ("mask", f(g["mask"])), ("action", torch.as_tensor(g["action"], dtype=torch.long)),
                      ("logp", f(g["logp"])), ("adv", adv), ("ret", ret)):
             out[k].append(v)
