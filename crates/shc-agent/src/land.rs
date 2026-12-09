@@ -54,9 +54,11 @@ pub const OBJ_STAGE: u32 = 0x9C;
 pub const DIRS: [(i32, i32); 8] = [(0, -1), (1, -1), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1)];
 
 // Tile flags (`FLAGS`) a player sees as resources.
-pub const F_STONE: u32 = 0x2_0000;
-pub const F_PITCH: u32 = 0x4_0000;
-pub const F_IRON: u32 = 0x8_0000;
+pub const F_STONE: u32 = 0x2_0000; // a quarry's 6x6 must hold a whole core of these (map.md)
+pub const F_IRON: u32 = 0x8_0000; // an iron mine's 4x4 must hold a whole core
+/// Pitch: on Marshy Mayhem a pitch rig was accepted on 40 of 40 tiles with this flag and on 5 of
+/// 40 marsh tiles without it (within reach of one); they lie inside the marsh (0x2000_0000).
+pub const F_PITCH: u32 = 0x8000_0000;
 
 // Building kinds.
 const KEEP: i64 = 41;
@@ -250,7 +252,8 @@ pub fn objects(mut each: impl FnMut(u32, u32)) {
 }
 
 pub const COLUMNS: &str = "layers: rows [x0, v, n, v, n, ...] per y (n tiles of value v from x0); \
-trees: [id, x, y, kind, state, stage, cuts_left, cuts_full, cut, steps_keep, steps_stockpile]; \
+objects (trees: stage 3 standing, 5 felled; other kinds, e.g. 16..19 with state 4 and stage 4, are not trees seen cut): \
+[id, x, y, kind, state, stage, cuts_left, cuts_full, cut, steps_keep, steps_stockpile]; \
 stone, iron, pitch: [x, y, steps_keep, steps_stockpile] (core tiles); \
 players: [player, keep_x, keep_y, campfire_x, campfire_y, stockpile_x, stockpile_y, granary_x, granary_y] (0 0: none)";
 
@@ -312,7 +315,7 @@ pub fn json(l: &Layout, player: u32) -> String {
         .raw("walk", &rle(walk))
         .raw("region", &rle(region))
         .raw("reach", &rle(reach_keep))
-        .raw("trees", &array(trees))
+        .raw("objects", &array(trees))
         .raw("stone", &array(stone))
         .raw("iron", &array(iron))
         .raw("pitch", &array(pitch))
