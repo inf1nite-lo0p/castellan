@@ -89,7 +89,7 @@ fn report(l: &Layout, player: u32) -> (String, [i64; 7]) {
     (s, parts)
 }
 
-fn popularity(l: &Layout, player: u32) -> i64 {
+pub fn popularity(l: &Layout, player: u32) -> i64 {
     l.addr(player, POPULARITY).map_or(0, w32)
 }
 

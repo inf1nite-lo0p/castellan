@@ -194,7 +194,9 @@ fn look(l: &Layout, player: u32, what: What) -> Option<i64> {
     match what {
         What::Good(id) => Some(crate::server::stock(l, player, id).1),
         What::People => field("people"),
-        What::Popularity => field("popularity"),
+        // (The `popularity` in the state reply is a copy for the display that stays 0: the real
+        // one is 0..10000, shown to the player as 0..100.)
+        What::Popularity => Some(crate::econ::popularity(l, player) / 100),
         // The granary's four foods, added up (the popularity report's own food field is not a count).
         What::Food => Some(
             l.goods
