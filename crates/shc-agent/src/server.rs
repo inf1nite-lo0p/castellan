@@ -1081,7 +1081,9 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
             // perf: ticks run and the time spent inside the game's tick step (the rest of the
             // wall time goes to drawing, input and waiting).
             let (ticks, ns) = schedule::perf();
-            done(ok().int("ticks", ticks as i64).int("tick_us", (ns / 1000) as i64).raw("gaps", &schedule::gaps()).finish())
+            let (rebuilds, rns) = crate::steady::cost();
+            done(ok().int("ticks", ticks as i64).int("tick_us", (ns / 1000) as i64).raw("gaps", &schedule::gaps())
+                .int("effect_list_rebuilds", rebuilds as i64).int("effect_list_us", (rns / 1000) as i64).finish())
         }
         "det" => {
             let (trace, events) = crate::det::json();

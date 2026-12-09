@@ -12,12 +12,19 @@
 //! back when the tick hook is removed), and the tick hook rebuilds the list itself at the start of
 //! every `EVERY`-th tick (tick 0 included), the same way in every play.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use shc_core::addresses::Layout;
 
 pub const EVERY: i64 = 200;
 static ON: AtomicBool = AtomicBool::new(false);
+/// Rebuilds done and the time they took (nanoseconds), since the agent loaded (`perf`).
+static REBUILDS: AtomicU64 = AtomicU64::new(0);
+static REBUILD_NS: AtomicU64 = AtomicU64::new(0);
+
+pub fn cost() -> (u64, u64) {
+    (REBUILDS.load(Ordering::Relaxed), REBUILD_NS.load(Ordering::Relaxed))
+}
 
 fn call_bytes(l: &Layout) -> [u8; 5] {
     let rel = (l.fn_effect_tiles as i64 - (l.minimap_effect_tiles_call as i64 + 5)) as i32;
@@ -55,8 +62,11 @@ pub fn tick(l: &Layout, tick: i64) {
     if !ON.load(Ordering::Acquire) || tick < 0 || tick % EVERY != 0 {
         return;
     }
+    let t = std::time::Instant::now();
     unsafe {
         let rebuild: unsafe extern "thiscall" fn(u32) = std::mem::transmute(l.fn_effect_tiles as usize);
         rebuild(l.map);
     }
+    REBUILDS.fetch_add(1, Ordering::Relaxed);
+    REBUILD_NS.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
 }
