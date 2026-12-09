@@ -49,7 +49,7 @@ def game(path):
     h, c = P.columns(path)
     n, d, a = c["n"], h["n_obs"], h["n_act"]
     mask = np.unpackbits(np.frombuffer(c["mask"], dtype=np.uint8).reshape(n, -1), axis=1, bitorder="little")[:, :a]
-    out = {k: np.asarray(c[k]) for k in ("tick", "gold", "people", "action", "source", "accepted", "code", "x", "y", "flags")}
+    out = {k: np.asarray(c[k]) for k in ("tick", "gold", "people", "action", "source", "accepted", "code", "x", "y", "flags", "dropped")}
     out.update(obs=np.asarray(c["obs"], dtype=np.float32).reshape(n, d), mask=mask.astype(np.float32),
                logp=np.asarray(c["logp"], dtype=np.float32), n=n)
     return h, out
@@ -223,6 +223,8 @@ class Run:
                 rows.append({"id": self.games, "round": self.round, "seed": seed, "score": [score, res.gold, res.people],
                              "what": in_words(self.space, did, self.round),
                              "peak": int(max(g["people"].max(), res.people)),
+                             # dropped: builds he chose that had no ground and were chosen again
+                             "dropped": int(g["dropped"].sum()),
                              "decisions": int(g["n"]), "did": int((g["action"] > 0).sum()), "refused": int(((g["action"] > 0) & (g["accepted"] == 0)).sum()),
                              "genome": {"lanes": [], "timed": did}, "ops": ["policy"], "parent": None, **extra})
                 self.games += 1
@@ -249,6 +251,10 @@ class Run:
                 "best": self.best, "value_fit": round(fit, 3),
                 # of all decisions, how many were "nothing"; and what a game that does nothing at all scores
                 "nothing": round(float((b["action"] == 0).float().mean()), 3), "idle_score": S.value(2999, 4),
+                # a game's moves: made, chosen but impossible (no ground: dropped and chosen again), refused by the game
+                "moves": round(float(np.mean([r["did"] for r in rows if "id" in r])), 1),
+                "dropped": round(float(np.mean([r["dropped"] for r in rows if "id" in r])), 1),
+                "refused": round(float(np.mean([r["refused"] for r in rows if "id" in r])), 2),
                 # how much of what he learned from was the curiosity bonus (0: none of it)
                 "bonus_share": round(float((b["ret"] - plain["ret"]).abs().mean() / (b["ret"].abs().mean() + 1e-8)), 3),
                 **{k: round(v, 4) for k, v in info.items()}}
@@ -287,7 +293,7 @@ def play(a):
         line = run.learn_round(played)
         rate = (run.games - g0) / (time.time() - t0) * 60
         print(f"round {line['round']}: {line['games']} games, {rate:.0f}/min, mean {line['mean']}, top {line['top'][0]}, "
-              f"his best play {line['greedy'][0] if line['greedy'] else '-'}, best ever {line['best'][0]}, nothing {line['nothing']:.0%}, "
+              f"his best play {line['greedy'][0] if line['greedy'] else '-'}, best ever {line['best'][0]}, nothing {line['nothing']:.0%}, moves {line['moves']} (+{line['dropped']} impossible, {line['refused']} refused), "
               f"value fit {line['value_fit']}, bonus share {line['bonus_share']}, kl {line.get('kl')}, steps {line.get('steps')}, entropy {line.get('entropy')}", flush=True)
 
 
