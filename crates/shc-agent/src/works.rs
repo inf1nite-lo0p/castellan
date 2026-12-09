@@ -353,3 +353,8 @@ pub fn json() -> String {
         .collect();
     shc_core::json::array(rows)
 }
+
+/// The tick of the first delivery of the building with this stamp (0: none yet).
+pub fn first(stamp: i32) -> i64 {
+    BOOK.lock().ok().and_then(|b| b.as_ref().and_then(|b| b.works.get(&stamp).map(|w| w.first))).unwrap_or(0)
+}

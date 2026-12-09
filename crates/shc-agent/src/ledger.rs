@@ -181,3 +181,13 @@ pub fn json(l: &Layout) -> String {
     }
     o.finish()
 }
+
+/// (made, used) of one good so far this game (econ.rs takes the month's food eaten, ale taken to
+/// the inns and taxes from it).
+pub fn made_used(good: u32) -> (i64, i64) {
+    let Ok(book) = BOOK.lock() else { return (0, 0) };
+    match book.as_ref() {
+        Some(b) if (good as usize) < GOODS => (b.lines[good as usize].made, b.lines[good as usize].used),
+        _ => (0, 0),
+    }
+}

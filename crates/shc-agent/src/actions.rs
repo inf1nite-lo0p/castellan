@@ -42,10 +42,13 @@ pub enum Action {
     /// Record the town (`state` and `popularity`) at this point; plan only.
     /// `snapshot units`: also every unit, as [id, owner, kind, x, y].
     /// `snapshot detail`: also what each of the player's buildings is doing (building.rs).
-    Snapshot { units: bool, buildings: bool, works: bool, detail: bool, prints: bool, workers: bool },
+    Snapshot { units: bool, buildings: bool, works: bool, detail: bool, prints: bool, workers: bool, econ: u32 },
     /// Save the game into a slot at the end of this tick (`schedule::Saved`); plan only.
     Save(usize),
 }
+
+/// `snapshot` options for the economy tables.
+pub const ECON_OPTIONS: [&str; 7] = ["economy", "prices", "taxes", "campfire", "things", "events", "timeline"];
 
 /// What an action did, for callers that then wait for the game to apply it.
 pub enum Outcome {
@@ -239,7 +242,12 @@ impl Action {
             }
             "snapshot" => {
                 let (mut units, mut buildings, mut works, mut detail, mut prints, mut workers) = (false, false, false, false, false, false);
+                let mut econ = 0u32;
                 for a in &req.args {
+                    if let Some(i) = ECON_OPTIONS.iter().position(|o| o == a) {
+                        econ |= 1 << i;
+                        continue;
+                    }
                     match *a {
                         "units" => units = true,
                         "buildings" => buildings = true,
@@ -247,10 +255,10 @@ impl Action {
                         "detail" => detail = true,
                         "prints" => prints = true,
                         "workers" => workers = true,
-                        other => return Err(format!("snapshot takes units, buildings, works, detail, prints and/or workers, not {other:?}")),
+                        other => return Err(format!("snapshot takes units, buildings, works, detail, prints, workers and/or {}, not {other:?}", ECON_OPTIONS.join(", "))),
                     }
                 }
-                Action::Snapshot { units, buildings, works, detail, prints, workers }
+                Action::Snapshot { units, buildings, works, detail, prints, workers, econ }
             }
             "save" => {
                 let slot = req.int(0, "slot (0..=3)")?;
@@ -469,7 +477,7 @@ impl Action {
                 unsafe { ((l.game_lords + 4 * p) as usize as *mut i32).write_volatile(0) };
                 Ok(Outcome::Command)
             }
-            Action::Snapshot { units, buildings, works, detail, prints, workers } => {
+            Action::Snapshot { units, buildings, works, detail, prints, workers, econ } => {
                 let player = local_player(l)?;
                 let state = crate::server::state_json(l, player);
                 let pop = crate::server::popularity_json(l, player)?;
@@ -511,6 +519,23 @@ impl Action {
                 }
                 if prints {
                     o = o.raw("prints", &crate::prints::json());
+                }
+                // The economy tables (econ.rs, people.rs, events.rs).
+                for (i, name) in ECON_OPTIONS.iter().enumerate() {
+                    if econ & (1 << i) == 0 {
+                        continue;
+                    }
+                    let v = match *name {
+                        "economy" => crate::econ::json(l, player),
+                        "prices" => crate::econ::prices_json(l),
+                        "taxes" => crate::econ::taxes_json(),
+                        "campfire" => crate::people::campfire_json(l),
+                        "things" => crate::people::things_json(l, player),
+                        "events" => crate::events::json(),
+                        "timeline" => crate::people::timeline_json(),
+                        _ => continue,
+                    };
+                    o = o.raw(name, &v);
                 }
                 Ok(Outcome::Snapshot(o.finish()))
             }

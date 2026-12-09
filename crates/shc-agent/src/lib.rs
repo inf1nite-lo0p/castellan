@@ -18,6 +18,10 @@ mod server;
 mod watch;
 mod works;
 mod prints;
+mod econ;
+mod events;
+mod people;
+mod why;
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};

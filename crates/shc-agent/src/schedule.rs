@@ -96,6 +96,9 @@ pub enum What {
     /// One field of one building, named by its kind and origin tile as the plan placed it
     /// (building.rs). No such building: nothing to read, so the wait holds.
     At { kind: i64, x: i64, y: i64, field: crate::building::Field },
+    /// A number of the economy book (econ.rs `WAITS`): food months left, food eaten and ale this
+    /// month and last, taxes, the exact popularity and its change, events, the campfire.
+    Econ(&'static str),
 }
 
 /// A granary's and an armoury's record keep what they hold at the same place as a pile. A granary
@@ -236,6 +239,7 @@ fn look(l: &Layout, player: u32, what: What) -> Option<i64> {
         What::Built(kind) => Some(crate::building::count(l, player, kind)),
         // Read in `run_queue`, which keeps where the building was found.
         What::At { .. } => None,
+        What::Econ(name) => crate::econ::look(l, player, name),
     }
 }
 
@@ -250,6 +254,8 @@ struct Queued {
     same: Option<(i64, u32)>,
     /// The building record a `wait at:...` step found last.
     found: Option<u32>,
+    /// What a `wait` step saw when its turn came, and the least and most it saw while it held.
+    seen: Option<(i64, i64, i64)>,
 }
 
 #[derive(Default)]
@@ -524,6 +530,7 @@ unsafe extern "thiscall" fn tick_hook(this: u32) {
                 crate::works::tick(&*l, tick);
                 crate::building::tick(&*l, tick);
                 crate::prints::tick(&*l, tick);
+                crate::econ::tick(&*l, tick);
             }
             run_due(&*l);
             save_pending(&*l);
@@ -563,10 +570,18 @@ fn run_due(l: &'static Layout) {
         for ((at, _), mut e) in due {
             let o = Obj::new().int("tick", at as i64).raw("cmd", &string(&e.text));
             let line = if at < tick {
-                o.bool("ok", false).str("error", &format!("missed: the game was already at tick {tick}")).finish()
+                o.bool("ok", false)
+                    .str("error", &format!("missed: the game was already at tick {tick}"))
+                    .raw("why", "{\"code\":\"missed\"}")
+                    .finish()
             } else {
                 match e.action.apply(l) {
-                    Ok(out) => o.bool("ok", true).raw("reply", &out.json()).finish(),
+                    Ok(out) => {
+                        if let Action::Build { ty, x, y } = e.action {
+                            crate::people::placed(l, ty, x, y, at, tick);
+                        }
+                        o.bool("ok", true).raw("reply", &out.json()).finish()
+                    }
                     // A building on a tick is placed on the first tick from then that its cost
                     // is in the stores, as a player who decides to build and has to wait would.
                     Err(err)
@@ -579,7 +594,11 @@ fn run_due(l: &'static Layout) {
                         p.pending.insert((tick + 1, order), e);
                         continue;
                     }
-                    Err(err) => o.bool("ok", false).str("error", &err).finish(),
+                    Err(err) => o
+                        .bool("ok", false)
+                        .str("error", &err)
+                        .raw("why", &crate::why::json(l, Some(&e.action), &err))
+                        .finish(),
                 }
             };
             p.results.push(line);
@@ -634,6 +653,11 @@ fn run_queue(l: &'static Layout) {
                             (_, Some(pl)) => look(l, pl, *what),
                         };
                         let base = if skip { 0 } else { *q.base.get_or_insert(now.unwrap_or(0)) };
+                        if let Some(v) = now {
+                            let s = q.seen.get_or_insert((v, v, v));
+                            s.1 = s.1.min(v);
+                            s.2 = s.2.max(v);
+                        }
                         if let (Mode::Still, Some(v)) = (mode, now) {
                             if q.same.map(|(old, _)| old) != Some(v) {
                                 q.same = Some((v, tick));
@@ -648,7 +672,11 @@ fn run_queue(l: &'static Layout) {
                         });
                         // No giving up: "when this is so, go on" holds its lane until it is so.
                         if !wait {
-                            Some(Ok(format!("{{\"ok\":true,\"saw\":{}}}", now.unwrap_or(0))))
+                            let (first, lo, hi) = q.seen.unwrap_or((0, 0, 0));
+                            Some(Ok(format!(
+                                "{{\"ok\":true,\"saw\":{},\"first\":{first},\"min\":{lo},\"max\":{hi}}}",
+                                now.unwrap_or(0)
+                            )))
                         } else {
                             None
                         }
@@ -664,6 +692,9 @@ fn run_queue(l: &'static Layout) {
                                     if build {
                                         built = true;
                                         p.last_build = Some(tick);
+                                        if let Action::Build { ty, x, y } = a {
+                                            crate::people::placed(l, *ty, *x, *y, since, tick);
+                                        }
                                     }
                                     Some(Ok(out.json()))
                                 }
@@ -691,7 +722,13 @@ fn run_queue(l: &'static Layout) {
                             .int("waited", tick.saturating_sub(since) as i64);
                         p.results.push(match r {
                             Ok(reply) => o.bool("ok", true).raw("reply", &reply).finish(),
-                            Err(err) => o.bool("ok", false).str("error", &err).finish(),
+                            Err(err) => {
+                                let act = match &q.step {
+                                    Step::Do(a) => Some(a),
+                                    _ => None,
+                                };
+                                o.bool("ok", false).str("error", &err).raw("why", &crate::why::json(l, act, &err)).finish()
+                            }
                         });
                     }
                 }
@@ -713,7 +750,7 @@ pub fn enqueue(lane: usize, text: String, step: Step) -> Result<usize, String> {
         if p.lanes.len() < LANES {
             p.lanes.resize_with(LANES, VecDeque::new);
         }
-        p.lanes[lane].push_back(Queued { text, step, since: None, base: None, same: None, found: None });
+        p.lanes[lane].push_back(Queued { text, step, since: None, base: None, same: None, found: None, seen: None });
         Ok(p.lanes[lane].len())
     })
 }
@@ -900,6 +937,11 @@ fn report_line(what: What) -> Option<&'static str> {
     }
 }
 
+/// `report_value` for the other modules (econ.rs, people.rs).
+pub(crate) fn report_value_pub(s: &str, name: &str) -> Option<i64> {
+    report_value(s, name)
+}
+
 /// A line of the report's JSON, as `server::report` reads it.
 fn report_value(s: &str, name: &str) -> Option<i64> {
     let key = format!("\"{name}\":");
@@ -925,6 +967,9 @@ struct Rule {
     same: Option<(i64, u32)>,
     /// The firing in progress: the action to run next and the tick it became due.
     at: Option<(usize, u32)>,
+    /// What the condition saw at its first look once the cool-down had passed, and the least and
+    /// most it saw from then until it fired.
+    seen: Option<(i64, i64, i64)>,
 }
 
 impl Rule {
@@ -934,6 +979,7 @@ impl Rule {
         self.base = None;
         self.same = None;
         self.at = None;
+        self.seen = None;
     }
 }
 
@@ -980,7 +1026,7 @@ pub fn add_rule(
     }
     with(|p| {
         let id = id.unwrap_or_else(|| (0..).find(|i| !p.rules.iter().any(|r| r.id == *i)).unwrap_or(0));
-        let rule = Rule { id, cond, what, mode, n, every, times, acts, fired: 0, last: None, base: None, same: None, at: None };
+        let rule = Rule { id, cond, what, mode, n, every, times, acts, fired: 0, last: None, base: None, same: None, at: None, seen: None };
         if let Some(r) = p.rules.iter_mut().find(|r| r.id == id) {
             *r = rule;
         } else if p.rules.len() >= MAX_RULES {
@@ -1074,6 +1120,11 @@ fn run_rules(l: &'static Layout) {
                 if r.same.map(|(old, _)| old) != Some(v) {
                     r.same = Some((v, tick));
                 }
+                if ready {
+                    let s = r.seen.get_or_insert((v, v, v));
+                    s.1 = s.1.min(v);
+                    s.2 = s.2.max(v);
+                }
                 let yes = ready
                     && match r.mode {
                         Mode::AtLeast => v >= r.n,
@@ -1090,6 +1141,7 @@ fn run_rules(l: &'static Layout) {
                 r.base = Some(v);
                 r.same = Some((v, tick));
                 r.at = Some((0, tick));
+                let (first, lo, hi) = r.seen.take().unwrap_or((v, v, v));
                 results.push(
                     Obj::new()
                         .int("tick", tick as i64)
@@ -1097,7 +1149,7 @@ fn run_rules(l: &'static Layout) {
                         .int("rule", r.id as i64)
                         .int("fire", r.fired as i64)
                         .bool("ok", true)
-                        .raw("reply", &format!("{{\"ok\":true,\"saw\":{v}}}"))
+                        .raw("reply", &format!("{{\"ok\":true,\"saw\":{v},\"first\":{first},\"min\":{lo},\"max\":{hi}}}"))
                         .finish(),
                 );
             }
@@ -1113,6 +1165,9 @@ fn run_rules(l: &'static Layout) {
                         if build {
                             built = true;
                             *last_build = Some(tick);
+                            if let Action::Build { ty, x, y } = a {
+                                crate::people::placed(l, *ty, *x, *y, since, tick);
+                            }
                         }
                         Some(Ok(out.json()))
                     }
@@ -1129,7 +1184,7 @@ fn run_rules(l: &'static Layout) {
                 .int("waited", tick.saturating_sub(since) as i64);
             results.push(match res {
                 Ok(reply) => o.bool("ok", true).raw("reply", &reply).finish(),
-                Err(err) => o.bool("ok", false).str("error", &err).finish(),
+                Err(err) => o.bool("ok", false).str("error", &err).raw("why", &crate::why::json(l, Some(a), &err)).finish(),
             });
             r.at = if i + 1 < r.acts.len() { Some((i + 1, tick + 1)) } else { None };
         }
