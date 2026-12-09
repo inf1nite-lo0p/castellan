@@ -346,3 +346,10 @@ pub fn json(l: &Layout, player: u32) -> String {
 
 /// The columns of `json`'s rows.
 pub const COLUMNS: &str = "kind x y workers missing working progress asleep waiting drink crop phase delivered trips held";
+
+/// Forget this game's record (a saved game was loaded: what is booked belongs to another game).
+pub fn reset() {
+    if let Ok(mut book) = BOOK.lock() {
+        *book = None;
+    }
+}

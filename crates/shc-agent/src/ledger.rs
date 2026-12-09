@@ -191,3 +191,10 @@ pub fn made_used(good: u32) -> (i64, i64) {
         _ => (0, 0),
     }
 }
+
+/// Forget this game's record (a saved game was loaded: what is booked belongs to another game).
+pub fn reset() {
+    if let Ok(mut book) = BOOK.lock() {
+        *book = None;
+    }
+}

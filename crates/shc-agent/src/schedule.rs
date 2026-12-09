@@ -641,8 +641,15 @@ fn load_pending(before: bool) -> bool {
         p.last_build = last_build;
         // The loaded game is a new one for the rules too (they count firings by tick).
         p.rules.iter_mut().for_each(Rule::reset);
+        p.lanes.iter_mut().flatten().for_each(|q| {
+            (q.since, q.base, q.same, q.found) = (None, None, None, None);
+        });
         p.armed = true;
     });
+    // The agent's own records of the game it replaced (waits and rules read them).
+    crate::ledger::reset();
+    crate::works::reset();
+    crate::building::reset();
     LOADS.fetch_add(1, Ordering::AcqRel);
     true
 }
