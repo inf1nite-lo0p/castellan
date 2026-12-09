@@ -9,7 +9,10 @@
 //!   several distances and with the nearest tree's distance.
 //! * Animals: the units no player owns (owner 0). Some belong to a building (unit +0x5F8, its
 //!   home): a dairy farm's cows (kind 51) and one unit of kind 52 at each hunter's post. The
-//!   others (no home) are the wild animals; `animals` counts those.
+//!   others (no home) are counted as `animals`. Aw-Lub has none. On Marshy Mayhem and Oasis by
+//!   the Sea such units (kinds 44, 46, 47) stood in tight groups and did not move in 3,000 ticks
+//!   (and a hunter's post beside one group brought no meat), so whether they are the game's wild
+//!   animals is not confirmed.
 //! * Traffic: every `EVERY` ticks (the looks works.rs does) each of the player's units that is
 //!   walking adds one to its tile. Read at the end of a game as a sparse table.
 //!
