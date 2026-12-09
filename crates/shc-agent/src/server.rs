@@ -1147,6 +1147,24 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
             let path = gamethread::run(move || crate::det::dump(&tag))??;
             done(ok().str("path", &path).finish())
         }
+        "sound" => {
+            // sound: is the game's sound system running; sound off: shut it down until the game
+            // is launched again (see schedule::sound_off).
+            let l = layout()?;
+            match req.args.first().copied() {
+                None => {}
+                Some("off") => gamethread::run(move || schedule::sound_off(l))?,
+                Some(other) => return Err(format!("sound takes off, not {other:?}")),
+            }
+            done(ok().bool("sound", schedule::sound_on(l)).bool("videos", !schedule::videos_silent(l)).finish())
+        }
+        "savediff" => {
+            // savediff SLOT [MAX]: what differs between a saved game and now (pointer words).
+            let slot = req.int(0, "slot (0..=3)")?;
+            let max = if req.args.len() > 1 { req.int(1, "max groups")? } else { 200 };
+            let other = if req.args.len() > 2 { Some(req.int(2, "other slot")? as usize) } else { None };
+            done(schedule::diff(slot as usize, max as usize, other)?)
+        }
         "saved" => {
             // saved: [[slot, tick, bytes]...]; saved drop [SLOT]: free one slot, or all.
             if req.args.first() == Some(&"drop") {
@@ -1317,6 +1335,8 @@ const HELP: &[&str] = &[
     "save SLOT | at TICK save SLOT keep the game as it stands at the end of that tick, in memory (slots 0..=3; offline only)",
     "load SLOT                     put the game back as saved, at once, and arm the plan written since: plan clear, at ..., queue ..., load SLOT (same match only)",
     "saved [drop [SLOT]]           what is saved: [[slot, tick, bytes]...]; drop frees it",
+    "savediff SLOT [MAX [OTHER]]   what differs between a save and now (or save OTHER): dwords, and groups of those holding heap addresses",
+    "sound [off]                   is the game's sound running; off shuts it down until the game is launched again (loads and starts repeat exactly only with it off)",
     "at TICK ACTION...             plan an action for right after TICK: build, delete, tax, rations, market, sleep KIND on|off, command, commandas, commandat KIND X Y ID ..., norush, aioff, pending, families, speed, snapshot [units] [buildings] [works] [detail] [map] [nature] [traffic] (offline only)",
     "commandas PLAYER ID [params]  queue a raw command as another player (replaying a recorded multiplayer game; offline only)",
     "plan [clear|arm]              the plan; clear drops it; arm runs it in this game (restart arms it from tick 0)",

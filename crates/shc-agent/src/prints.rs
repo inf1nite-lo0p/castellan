@@ -150,3 +150,10 @@ pub fn json() -> String {
         .collect();
     shc_core::json::array(rows)
 }
+
+/// Forget this game's record (a saved game was loaded: what is booked belongs to another game).
+pub fn reset() {
+    if let Ok(mut book) = BOOK.lock() {
+        *book = None;
+    }
+}
