@@ -161,6 +161,12 @@ class Run:
                     try:
                         res, _ = PP.play_policy(w, self.weights, rec, seed=seed, greedy=kind == "greedy")
                         got.append((kind, seed, rec, res))
+                        if self.progress:       # (a sign of life for the console: a round's rows are written at its end)
+                            try:
+                                os.utime(self.progress.name)
+                                os.utime(os.path.join(self.dir, "games.jsonl"))
+                            except OSError:
+                                pass
                         break
                     except Exception as e:      # (a window that lost a game plays it again)
                         print(f"  game failed on {w.pid} ({str(e)[:120]}), again", flush=True)
