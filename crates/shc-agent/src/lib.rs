@@ -25,6 +25,7 @@ mod events;
 mod people;
 mod why;
 mod det;
+mod detrng;
 mod steady;
 
 use std::ffi::c_void;

@@ -259,6 +259,14 @@ struct Book {
 
 static BOOK: Mutex<Option<Book>> = Mutex::new(None);
 
+/// Forget the last game (the work clocks). Called when a new game starts (`schedule::disarm`), so nothing
+/// the plan looks at before the new game's first tick is left over from the game before.
+pub fn reset() {
+    if let Ok(mut g) = BOOK.lock() {
+        *g = None;
+    }
+}
+
 /// (Working now, the count when its job began) for the building with this stamp, whose count is
 /// `count`. Working: the count rose since the look before the last (8 to 15 ticks ago: some
 /// buildings' counts go up a few at a time, not every tick).

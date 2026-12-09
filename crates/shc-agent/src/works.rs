@@ -106,6 +106,14 @@ struct Book {
 
 static BOOK: Mutex<Option<Book>> = Mutex::new(None);
 
+/// Forget the last game (what each building delivered). Called when a new game starts (`schedule::disarm`), so nothing
+/// the plan looks at before the new game's first tick is left over from the game before.
+pub fn reset() {
+    if let Ok(mut g) = BOOK.lock() {
+        *g = None;
+    }
+}
+
 fn w16(addr: u32) -> i64 {
     unsafe { (addr as *const i16).read_unaligned() as i64 }
 }

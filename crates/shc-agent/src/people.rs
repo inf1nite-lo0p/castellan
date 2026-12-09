@@ -173,6 +173,14 @@ impl Book {
 
 static BOOK: Mutex<Option<Book>> = Mutex::new(None);
 
+/// Forget the last game (its campfire, jobs and break counts). Called when a new game starts (`schedule::disarm`), so nothing
+/// the plan looks at before the new game's first tick is left over from the game before.
+pub fn reset() {
+    if let Ok(mut g) = BOOK.lock() {
+        *g = None;
+    }
+}
+
 /// The plan placed a building (its command was accepted on `tick`; the step's turn came, or its
 /// tick was due, on `ordered`). Game thread.
 pub fn placed(l: &Layout, ty: i32, x: i32, y: i32, ordered: u32, tick: u32) {
@@ -458,7 +466,10 @@ fn next_to(x: i64, y: i64, mut f: impl FnMut(i64) -> bool) -> bool {
 /// (jobs filled so far), peasants_waited (peasants a job took so far).
 pub fn look(name: &str) -> Option<i64> {
     let g = BOOK.lock().ok()?;
-    let b = g.as_ref()?;
+    // Before the game's first tick: nobody has waited, been hired or gone on a break yet.
+    let Some(b) = g.as_ref() else {
+        return matches!(name, "idle_longest" | "on_break" | "jobs_filled" | "peasants_hired").then_some(0);
+    };
     Some(match name {
         "idle_longest" => b.longest_now,
         "on_break" => b.on_break_now,

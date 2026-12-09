@@ -530,7 +530,7 @@ unsafe extern "thiscall" fn tick_hook(this: u32) {
     }
     crate::det::before(t0);
     orig(this);
-    crate::det::after();
+    crate::det::after(t0);
     TICK_NS.fetch_add(now.elapsed().as_nanos() as u64, Ordering::Relaxed);
     TICKS.fetch_add(1, Ordering::Relaxed);
     if !l.is_null() {
@@ -562,6 +562,7 @@ unsafe extern "thiscall" fn tick_hook(this: u32) {
             }
         }));
     }
+    crate::det::end(t0);
     INSIDE.fetch_sub(1, Ordering::AcqRel);
 }
 
@@ -804,6 +805,7 @@ pub fn uninstall(l: &Layout) -> Result<(), String> {
     }
     write_call(l.tick_call, l.fn_tick)?;
     ORIG.store(0, Ordering::Release);
+    crate::detrng::set(false)?;
     crate::steady::uninstall(l)?;
     Ok(())
 }
@@ -869,6 +871,17 @@ pub fn clear() {
 /// Disarm and drop the results (a new game is starting). Game thread only.
 pub fn disarm() -> usize {
     NORUSH.store(false, Ordering::Release);
+    // The plan is armed (and its rules and waits first look) before the new game's first tick,
+    // when the agent's books still held the last game: a rule on `tax_last` fired at tick 0 on
+    // the last game's tax day, so a game depended on what the window played before
+    // (determinism.md, round two).
+    if crate::steady::fresh_books() {
+        crate::econ::reset();
+        crate::people::reset();
+        crate::events::reset();
+        crate::works::reset();
+        crate::building::reset();
+    }
     with(|p| {
         p.armed = false;
         p.last_build = None;
