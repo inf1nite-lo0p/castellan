@@ -851,9 +851,9 @@ pub fn results(from: usize, max: usize) -> String {
 // ---- Repeating rules ----
 //
 // A rule is a condition (what a `wait` step looks at, compared the same ways) with one or more
-// actions and a cool-down: "whenever this is so, do that". While the plan is armed, each tick
-// (after the timed actions and the queue) a rule whose cool-down has passed looks at its
-// condition, and when it is so the rule fires: its actions run one a tick, in order, like a lane's
+// actions and a cool-down: "whenever this is so, do that". While the plan is armed, a rule whose
+// cool-down has passed looks at its condition on every 8th tick (after the timed actions and the
+// queue), and when it is so the rule fires: its actions run one a tick, in order, like a lane's
 // (one that cannot be paid for yet waits for its cost, up to the queue's patience), and the rule
 // looks again once `every` ticks have passed since it fired. `up` / `down` / `still` count from the
 // rule's last firing (or from the start of the game). Every firing is a result line with the
@@ -864,6 +864,7 @@ pub fn results(from: usize, max: usize) -> String {
 pub const MAX_RULES: usize = 16;
 pub const MAX_RULE_ACTIONS: usize = 8;
 pub const MIN_EVERY: u32 = 20;
+const LOOK_EVERY: u32 = 8;
 
 struct Rule {
     id: u32,
@@ -1004,7 +1005,9 @@ fn run_rules(l: &'static Layout) {
                 if !ready && !matches!(r.mode, Mode::Still) {
                     continue;
                 }
-                if r.what.scans() && tick % 8 != 0 {
+                // A rule looks every 8th tick (a look costs: 8 rules looking every tick slowed a
+                // 24,000-tick game by a tenth).
+                if tick % LOOK_EVERY != 0 {
                     continue;
                 }
                 let Some(v) = player.and_then(|pl| look(l, pl, r.what)) else { continue };
