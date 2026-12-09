@@ -1,22 +1,21 @@
-//! What the wall shows, gathered off the interface thread: the games' state (from the manager),
-//! the replay files, and playing a replay in a game window of its own.
+//! What the wall shows of the games, gathered off the interface thread (from the manager), and
+//! playing a replay in a game window of its own.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use serde_json::Value;
 
 use crate::man;
+use crate::names::{RATIONS, TAX};
+use crate::story::Play;
 
 pub const END: i64 = 24_000;
 const HUMAN_GOLD: f64 = 13_017.0;
 /// People past this add nothing to the score: from there only gold counts (the human had 304).
 const PEOPLE_ENOUGH: f64 = 300.0;
-const TAX: [&str; 12] = ["bribe 3", "bribe 2", "bribe 1", "none", "1", "2", "3", "4", "5", "6", "7", "8"];
-const RATIONS: [&str; 5] = ["none", "half", "normal", "extra", "double"];
 /// Whether a cursor at the window's edge scrolls the map: two bytes of the game's code (1.1).
 const EDGE_AT: u32 = 0x467BE8;
 const EDGE_ON: (i64, i64) = (0x7F, 0x06);
@@ -28,17 +27,7 @@ pub fn score(gold: i64, people: i64) -> f64 {
     100.0 * ((gold.max(0) as f64 / HUMAN_GOLD) * ((people.max(0) as f64).min(PEOPLE_ENOUGH) / PEOPLE_ENOUGH)).sqrt()
 }
 
-pub fn commas(n: i64) -> String {
-    let s = n.abs().to_string();
-    let mut out = String::new();
-    for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    if n < 0 { format!("-{out}") } else { out }
-}
+pub use crate::names::commas;
 
 #[derive(Clone, Default)]
 pub struct Cam {
@@ -55,70 +44,17 @@ pub struct Cam {
     pub score: f64,
 }
 
-#[derive(Clone)]
-pub struct Replay {
-    pub path: PathBuf,
-    pub file: String,
-    pub title: String,
-    pub gold: i64,
-    pub people: i64,
-    pub score: f64,
-    pub modified: SystemTime,
-    /// "record" (a milestone the trainer kept), "best" (its latest best), "human" or "other".
-    pub kind: &'static str,
-}
-
 #[derive(Default, Clone)]
 pub struct Shared {
     pub manager_up: bool,
     pub cams: HashMap<u32, Cam>,
     pub roles: HashMap<u32, String>,
-    pub replays: Vec<Replay>,
     pub replay_pid: Option<u32>,
     pub replay_note: String,
     pub busy: bool,
 }
 
 pub type Handle = Arc<Mutex<Shared>>;
-
-pub fn replays_dir() -> PathBuf {
-    if let Ok(p) = std::env::var("SHC_REPLAYS") {
-        return p.into();
-    }
-    let mut at = std::env::current_exe().ok();
-    while let Some(p) = at {
-        if p.join("replays").is_dir() {
-            return p.join("replays");
-        }
-        at = p.parent().map(|p| p.to_path_buf());
-    }
-    "replays".into()
-}
-
-fn read_replay(path: &PathBuf, modified: SystemTime) -> Option<Replay> {
-    let v: Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
-    let file = path.file_name()?.to_string_lossy().to_string();
-    let (gold, people) = (v["end"]["gold"].as_i64().unwrap_or(0), v["end"]["people"].as_i64().unwrap_or(0));
-    let kind = if file.starts_with("bot-") {
-        "best"
-    } else if file.starts_with("play") {
-        "human"
-    } else if file.contains("-g") {
-        "record"
-    } else {
-        "other"
-    };
-    Some(Replay {
-        title: v["title"].as_str().map(str::to_string).unwrap_or_else(|| file.trim_end_matches(".json").to_string()),
-        path: path.clone(),
-        file,
-        gold,
-        people,
-        score: score(gold, people),
-        modified,
-        kind,
-    })
-}
 
 fn cam_of(g: &Value, state: Option<&Value>, pop: Option<&Value>, peek: Option<&Value>) -> Cam {
     let mut c = Cam { core: g["core"].as_i64().unwrap_or(-1), ..Default::default() };
@@ -172,33 +108,8 @@ fn cam_of(g: &Value, state: Option<&Value>, pop: Option<&Value>, peek: Option<&V
 /// Keep `shared` up to date until the program ends. `edge_off`: no edge scrolling in the games.
 pub fn poll(shared: Handle, edge_off: Arc<AtomicBool>, wake: impl Fn() + Send + 'static) {
     std::thread::spawn(move || {
-        let dir = replays_dir();
-        let mut seen: HashMap<PathBuf, (SystemTime, Option<Replay>)> = HashMap::new();
         let mut edge_done: HashMap<u32, (i64, i64)> = HashMap::new();
-        let mut round = 0u32;
         loop {
-            // The replay files (only the changed ones are read again).
-            if round % 3 == 0 {
-                let mut list = Vec::new();
-                if let Ok(rd) = std::fs::read_dir(&dir) {
-                    for e in rd.flatten() {
-                        let p = e.path();
-                        if p.extension().and_then(|x| x.to_str()) != Some("json") {
-                            continue;
-                        }
-                        let Ok(m) = e.metadata().and_then(|m| m.modified()) else { continue };
-                        let fresh = seen.get(&p).is_none_or(|(t, _)| *t != m);
-                        if fresh {
-                            seen.insert(p.clone(), (m, read_replay(&p, m)));
-                        }
-                        if let Some((_, Some(r))) = seen.get(&p) {
-                            list.push(r.clone());
-                        }
-                    }
-                }
-                shared.lock().unwrap().replays = list;
-            }
-            round += 1;
             // The games.
             let roles = man::roles();
             let up = man::up();
@@ -279,7 +190,7 @@ fn say(shared: &Handle, text: impl Into<String>) {
 }
 
 /// Play a replay in a game window of its own (opened here, closed by `stop`), at `speed`.
-pub fn play(shared: Handle, path: PathBuf, speed: i64, wake: impl Fn() + Send + 'static, front: impl Fn(u32) + Send + 'static) {
+pub fn play(shared: Handle, r: Play, speed: i64, wake: impl Fn() + Send + 'static, front: impl Fn(u32) + Send + 'static) {
     {
         let mut s = shared.lock().unwrap();
         if s.busy {
@@ -291,8 +202,7 @@ pub fn play(shared: Handle, path: PathBuf, speed: i64, wake: impl Fn() + Send + 
     std::thread::spawn(move || {
         let run = || -> Result<String, String> {
             let long = Duration::from_secs(240);
-            let r: Value = serde_json::from_str(&std::fs::read_to_string(&path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-            let raw = r["raw"].as_str().ok_or("the replay has no game settings")?;
+            let raw = r.raw.as_str();
             let games = man::call("games", Duration::from_secs(15))?;
             let alive: Vec<u32> = games["games"].as_array().map(|a| a.iter().filter_map(|g| g["pid"].as_u64().map(|p| p as u32)).collect()).unwrap_or_default();
             let mut pid = shared.lock().unwrap().replay_pid.filter(|p| alive.contains(p));
@@ -311,7 +221,7 @@ pub fn play(shared: Handle, path: PathBuf, speed: i64, wake: impl Fn() + Send + 
                 pid = Some(p);
             }
             let pid = pid.expect("set above");
-            let title = r["title"].as_str().unwrap_or("replay");
+            let title = r.title.as_str();
             man::set_role(pid, Some(&format!("replay {}", title.chars().take(60).collect::<String>())));
             say(&shared, "setting up the game...");
             wake();
@@ -321,13 +231,11 @@ pub fn play(shared: Handle, path: PathBuf, speed: i64, wake: impl Fn() + Send + 
             if agent(&format!("setup raw {raw}"))?["raw"].as_str() != Some(raw) {
                 return Err("the replay's game settings did not load".into());
             }
-            agent(&format!("seed {}", r["seed"].as_i64().unwrap_or(0)))?;
+            agent(&format!("seed {}", r.seed))?;
             agent("plan clear")?;
-            let end = r["end"]["tick"].as_i64().unwrap_or(END);
+            let end = r.end;
             let mut plan = vec![format!("at 1 speed {speed}")];
-            for s in r["steps"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
-                plan.push(format!("at {} {}", s["tick"].as_i64().unwrap_or(0), s["cmd"].as_str().unwrap_or("")));
-            }
+            plan.extend(r.cmds.iter().cloned());
             plan.push(format!("at {end} snapshot"));
             plan.push(format!("at {} speed 20", end + 1));
             for part in plan.chunks(200) {
@@ -347,9 +255,10 @@ pub fn play(shared: Handle, path: PathBuf, speed: i64, wake: impl Fn() + Send + 
             agent("restart nowait")?;
             front(pid);
             Ok(format!(
-                "playing in its own window (game {pid}) at speed {speed}; it should end with {} gold, {} people",
-                commas(r["end"]["gold"].as_i64().unwrap_or(0)),
-                r["end"]["people"].as_i64().unwrap_or(0)
+                "playing in its own window (game {pid}) at speed {speed}, from {}; it should end with {} gold, {} people",
+                r.from,
+                commas(r.gold),
+                r.people
             ))
         };
         let note = run().unwrap_or_else(|e| format!("could not play: {e}"));
