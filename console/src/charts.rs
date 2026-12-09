@@ -199,6 +199,8 @@ fn ticks(m: GridMark, _r: &std::ops::RangeInclusive<f64>) -> String {
 }
 
 pub struct ChartsTab {
+    /// "Why" asked for a run's best game: (run, game), taken by the console.
+    pub open_why: Option<(String, i64)>,
     /// The runs shown; None until the first runs are known (then: the two written to last).
     shown: Option<BTreeSet<String>>,
     pub human: bool,
@@ -433,7 +435,7 @@ fn readout(c: &Charts, r: &Rec, board: &Board) -> String {
 impl ChartsTab {
     pub fn new() -> ChartsTab {
         let tiles = std::fs::read_to_string(layout_path()).ok().and_then(|t| parse_layout(&t)).unwrap_or_else(default_tiles);
-        ChartsTab { shown: None, human: true, tiles, drag: None, only: None, newest_range: false, fit: 0, hover: None }
+        ChartsTab { open_why: None, shown: None, human: true, tiles, drag: None, only: None, newest_range: false, fit: 0, hover: None }
     }
 
     fn save_layout(&self) {
@@ -528,7 +530,7 @@ impl ChartsTab {
 
         // The figures: one row a run.
         egui::Grid::new("run-figures").spacing([26.0, 1.0]).show(ui, |ui| {
-            for h in ["run", "games", "best score (you = 100)", "best town", "since the best", "speed", "kinds of town"] {
+            for h in ["run", "games", "best score (you = 100)", "best town", "since the best", "speed", "kinds of town", ""] {
                 ui.label(RichText::new(h).color(DIM).small());
             }
             ui.end_row();
@@ -541,6 +543,9 @@ impl ChartsTab {
                 ui.label(commas(c.since_best as i64));
                 ui.label(if c.per_min > 0.0 { format!("{:.0} games / min", c.per_min) } else { "-".into() });
                 ui.label(if c.full { commas(c.cells) } else { "-".into() });
+                if c.best.3 >= 0 && ui.small_button("Why?").on_hover_text(format!("Why each step of game {}'s plan is there, and what it is worth today", commas(c.best.3))).clicked() {
+                    self.open_why = Some((c.name.clone(), c.best.3));
+                }
                 ui.end_row();
             }
         });

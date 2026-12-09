@@ -93,6 +93,8 @@ pub struct Browser {
     works_sort: (usize, bool),
     pub speed: i64,
     scroll_to: bool,
+    /// "Why" asked for the opened log game: (run, game), taken by the console.
+    pub open_why: Option<(String, i64)>,
 }
 
 const ACT_GROUPS: [(&str, &[Act]); 6] = [
@@ -154,11 +156,12 @@ impl Browser {
                 _ => Pane::Timeline,
             },
             acts: ACT_GROUPS.iter().map(|g| g.0).filter(|g| *g != "Setup").collect(),
-            problems: false,
+            problems: std::env::args().any(|a| a == "--problems"),
             tl_query: String::new(),
             works_sort: (0, false),
             speed: 300,
             scroll_to: false,
+            open_why: None,
         }
     }
 
@@ -574,6 +577,11 @@ impl Browser {
             ui.separator();
             if ui.button("Copy as text").on_hover_text("The whole game in words, for a note or another agent").clicked() {
                 ctx.copy_text(st.to_text());
+            }
+            if let (Some(run), Some(g)) = (&st.run, st.game) {
+                if ui.button("Why is each step here?").on_hover_text("Why each step of this plan is there: the games it came through, and what each step is worth today").clicked() {
+                    self.open_why = Some((run.clone(), g));
+                }
             }
         });
         if let Some(p) = &st.play {

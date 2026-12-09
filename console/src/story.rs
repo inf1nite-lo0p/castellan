@@ -768,13 +768,111 @@ impl Story {
     }
 }
 
+/// A refusal in plain words, from the trainer's frames record: the structured reason (`whys`:
+/// short goods with the cost, or the game's placement message) when there is one, else the
+/// agent's error text. "refused: not enough wood (needs 20, had 3)".
+pub fn reason(why: Option<&Value>, err: &str) -> String {
+    let clean = |t: &str| -> String {
+        let mut t = t.trim().to_string();
+        if let Some(k) = t.find(" (reason ") {
+            t.truncate(k);
+        }
+        t = t.replace(" (the game gives no message)", "").replace("adjacent to", "next to");
+        let t = t.trim_end_matches('.').trim().to_string();
+        let mut c = t.chars();
+        match c.next() {
+            Some(f) => f.to_lowercase().collect::<String>() + c.as_str(),
+            None => t,
+        }
+    };
+    let text = match why.and_then(|w| w["code"].as_str()) {
+        Some("cannot_afford") => {
+            let w = why.unwrap_or(&Value::Null);
+            let mut parts = Vec::new();
+            if let Some(short) = w["short"].as_object() {
+                for (good, n) in short {
+                    let short = n.as_i64().unwrap_or(0);
+                    match w["cost"][good].as_i64() {
+                        Some(cost) => parts.push(format!("not enough {good} (needs {}, had {})", commas(cost), commas((cost - short).max(0)))),
+                        None => parts.push(format!("not enough {good} ({} short)", commas(short))),
+                    }
+                }
+            }
+            if parts.is_empty() {
+                "not enough goods in the stores to pay for it".to_string()
+            } else {
+                parts.join("; ")
+            }
+        }
+        Some("placement") => clean(why.and_then(|w| w["text"].as_str()).unwrap_or("the game refuses the spot")),
+        Some("no_marketplace") => "no marketplace".to_string(),
+        Some("no_building") => match err.rsplit_once(" at ") {
+            Some((_, at)) => format!("no such building of ours at {}", at.trim_matches(|c| c == '(' || c == ')')),
+            None => "the building it acts on is not there".to_string(),
+        },
+        _ => {
+            if err.starts_with("cannot afford") {
+                "not enough goods in the stores to pay for it".to_string()
+            } else if err.starts_with("you have no marketplace") {
+                "no marketplace".to_string()
+            } else if let Some((_, rest)) = err.split_once(": ").filter(|_| err.starts_with("the game refuses")) {
+                clean(rest)
+            } else if err.trim().is_empty() {
+                return "refused by the game".to_string();
+            } else {
+                clean(err)
+            }
+        }
+    };
+    format!("refused: {text}")
+}
+
+/// The reasons of a log game's refused steps, from its frames record (frames.jsonl.gz): each
+/// refused step gets the game's reason, and a step on an exact tick whose result the log does not
+/// say gets it from the trace. A step with no record keeps "refused by the game".
+pub fn add_reasons(st: &mut Story, frames: &Value) {
+    let Some(trace) = frames["trace"].as_array() else { return };
+    let whys: Vec<(i64, String, &Value)> = frames["whys"].as_array().map(|a| a.iter().filter_map(|w| Some((i(&w[0])?, s(&w[1]), &w[2]))).collect()).unwrap_or_default();
+    // [tick, cmd, ok, lane, error]
+    let mut rows: Vec<(i64, String, bool, Option<usize>, String, bool)> = trace
+        .iter()
+        .filter_map(|t| Some((i(&t[0])?, s(&t[1]), t[2].as_bool()?, t[3].as_u64().map(|l| l as usize), s(&t[4]), false)))
+        .collect();
+    let same = |a: &str, b: &str| a == b || a.strip_prefix(b).is_some_and(|r| r.starts_with(" near "));
+    for ev in st.events.iter_mut() {
+        let lane_step = ev.lane.is_some();
+        let wanted = match (&ev.status, lane_step) {
+            (Status::Failed(None), _) => true,
+            (Status::Unknown, false) => true,
+            _ => false,
+        };
+        if !wanted {
+            continue;
+        }
+        // (a lane's steps: in order; a step on a tick: at its tick, or later when it waited for its cost)
+        let near = |t: i64| lane_step || ev.tick.is_none_or(|e| (e - t).abs() <= 2 || t > e);
+        let hit = rows.iter_mut().find(|r| !r.5 && r.3 == ev.lane && same(&r.1, &ev.cmd) && near(r.0) && (ev.status != Status::Failed(None) || !r.2));
+        let Some(r) = hit else { continue };
+        r.5 = true;
+        if r.2 {
+            ev.status = Status::Ran;
+        } else {
+            let w = whys.iter().find(|w| w.0 == r.0 && w.1 == r.1).map(|w| w.2);
+            ev.status = Status::Failed(Some(reason(w, &r.4)));
+        }
+    }
+}
+
 /// One timeline line: "  4,005  lane 2  waited 4,001 ticks  Wait until people is at least 144".
 pub fn event_line(e: &Event) -> String {
     let tick = e.tick.map(commas).unwrap_or_else(|| "-".into());
     let lane = e.lane.map(|l| format!("lane {l}")).unwrap_or_else(|| "at tick".into());
     let status = match &e.status {
         Status::Ran => String::new(),
-        Status::Failed(Some(why)) => format!("  [FAILED: {why}]"),
+        Status::Failed(Some(why)) => match why.strip_prefix("refused: ") {
+            Some(r) => format!("  [REFUSED: {r}]"),
+            None => format!("  [FAILED: {why}]"),
+        },
         Status::Failed(None) => "  [REFUSED]".into(),
         Status::NotReached { first: true } => "  [NEVER RAN: held its lane up]".into(),
         Status::NotReached { first: false } => "  [never ran]".into(),
@@ -791,6 +889,56 @@ pub fn event_line(e: &Event) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn refusals_in_plain_words() {
+        let w = json!({"code": "cannot_afford", "kind": 22, "cost": {"wood": 20, "gold": 100}, "short": {"wood": 8}});
+        assert_eq!(reason(Some(&w), "cannot afford building type 92"), "refused: not enough wood (needs 20, had 12)");
+        let w = json!({"code": "placement", "reason": 7, "text": "Needs to be placed adjacent to the granary."});
+        assert_eq!(reason(Some(&w), ""), "refused: needs to be placed next to the granary");
+        let w = json!({"code": "placement", "reason": 0, "text": "the ground is taken or unsuitable here (the game gives no message)"});
+        assert_eq!(reason(Some(&w), ""), "refused: the ground is taken or unsuitable here");
+        assert_eq!(reason(Some(&json!({"code": "no_marketplace"})), ""), "refused: no marketplace");
+        assert_eq!(reason(Some(&json!({"code": "no_building"})), "no building of kind 65 of yours at (308, 260)"), "refused: no such building of ours at 308, 260");
+        // no structured reason: the agent's own text, cleaned
+        assert_eq!(reason(None, "the game refuses 97 at 152,219: the ground is taken or unsuitable here (the game gives no message) (reason 0)"), "refused: the ground is taken or unsuitable here");
+        assert_eq!(reason(None, "you have no marketplace (build type 77)"), "refused: no marketplace");
+        assert_eq!(reason(None, "no allowed ground within 40 tiles"), "refused: no allowed ground within 40 tiles");
+        assert_eq!(reason(None, ""), "refused by the game");
+    }
+
+    #[test]
+    fn reasons_from_the_frames_record() {
+        let mut st = Story::default();
+        st.events.push(event(Some(100), Some(1), "build 97 152 219", Status::Failed(None)));
+        st.events.push(event(Some(150), Some(1), "build 97 152 219", Status::Failed(None)));
+        st.events.push(event(Some(3296), None, "build 70 181 41", Status::Unknown));
+        st.events.push(event(Some(5000), None, "tax 2", Status::Unknown));
+        st.events.push(event(Some(9000), None, "tax 4", Status::Unknown));
+        st.events.push(event(Some(200), Some(0), "rations 2", Status::Ran));
+        let frames = json!({
+            "trace": [[100, "build 97 152 219", false, 1, "the game refuses 97 at 152,219: the ground is taken or unsuitable here (reason 0)"],
+                      [150, "build 97 152 219", false, 1, "cannot afford building type 97"],
+                      [200, "rations 2", true, 0, null],
+                      [5000, "tax 2", true, null, null],
+                      [7296, "build 70 181 41", false, null, "cannot afford building type 70"]],
+            "whys": [[150, "build 97 152 219", {"code": "cannot_afford", "cost": {"stone": 50}, "short": {"stone": 50}}],
+                     [7296, "build 70 181 41", {"code": "cannot_afford", "cost": {"wood": 15}, "short": {"wood": 15}}]]
+        });
+        add_reasons(&mut st, &frames);
+        let got: Vec<&Status> = st.events.iter().map(|e| &e.status).collect();
+        assert_eq!(got[0], &Status::Failed(Some("refused: the ground is taken or unsuitable here".into())));
+        assert_eq!(got[1], &Status::Failed(Some("refused: not enough stone (needs 50, had 0)".into())));
+        assert_eq!(got[2], &Status::Failed(Some("refused: not enough wood (needs 15, had 0)".into())));
+        assert_eq!(got[3], &Status::Ran);
+        assert_eq!(got[4], &Status::Unknown); // not in the trace: still not known
+        assert_eq!(got[5], &Status::Ran);
+        assert!(event_line(&st.events[1]).ends_with("[REFUSED: not enough stone (needs 50, had 0)]"));
+        // a record with no trace changes nothing
+        let mut again = st.clone();
+        add_reasons(&mut again, &json!({}));
+        assert_eq!(again.events.len(), st.events.len());
+    }
 
     fn log_entry() -> Value {
         // The shape of a games.jsonl line (search.record), with a diag as diagnose.diagnose writes it.
