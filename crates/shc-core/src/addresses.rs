@@ -350,7 +350,11 @@ pub struct Layout {
     /// frees the buffers, closes the driver, `AIL_shutdown`, and sets `+8` to 0. Nothing starts it
     /// again until the game is launched anew.
     pub fn_sound_shutdown: u32,
-    /// Other data only the sound code uses: (address, bytes). With `sound` these are the parts of
+    /// Other data only the sound code uses: (address, bytes): the timer id, the speech slots'
+    /// turn, the wave format, the timer period and the timer's busy flags. (Not the music
+    /// counters beside them, 0x8F4DC8-0x8F4E28: game code outside the sound object writes some
+    /// of them and draws random numbers there; left out of a load, they carried one game's
+    /// state into the next.) With `sound` these are the parts of
     /// the data section a saved game must not put back (`load`): the Miles handles and the timer
     /// id in them belong to the sound library's live state, not to the match.
     pub sound_globals: &'static [(u32, u32)],
@@ -631,7 +635,7 @@ const CRUSADER_11: Layout = Layout {
     sound: 0x0151_00C8,
     sound_size: 0x328C,
     fn_sound_shutdown: 0x0047_3810,
-    sound_globals: &[(0x0066_2500, 4), (0x0066_28A8, 12), (0x008F_4DC8, 0x70)],
+    sound_globals: &[(0x0066_2500, 4), (0x0066_28A8, 12), (0x008F_4E08, 0x10), (0x008F_4E24, 4), (0x008F_4E30, 8)],
     sound_period: 0x008F_4E24,
     bink_sound_open: (0x3000_4D89, 0x3005_F05C),
     fn_text: 0x0046_BDC0,
