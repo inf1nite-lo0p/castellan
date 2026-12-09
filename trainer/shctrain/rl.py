@@ -123,6 +123,8 @@ class Run:
         self.net = os.path.join(self.dir, "net.pt")
         if os.path.exists(self.net):
             self.load()
+            for g in self.opt.param_groups:          # the settings file decides the pace, not the saved optimiser
+                g["lr"] = self.st["lr"]
         self.weights = os.path.join(self.dir, "weights.bin")
         # (The console's Training tab follows this file while a run plays; its windows get the run's name.)
         from shcbot import man
