@@ -276,7 +276,11 @@ impl eframe::App for Wall {
         }
         let cat: Arc<runs::Catalog> = self.catalog.lock().unwrap().clone();
         if let Some(k) = self.open.take() {
-            if cat.gen > 0 && (matches!(k, browse::Key::File(_)) || cat.runs.iter().any(|r| r.done())) {
+            let ready = match &k {
+                browse::Key::File(_) => cat.gen > 0,
+                browse::Key::Game(run, id) => cat.run(run).is_some_and(|r| r.done() || r.games.last().is_some_and(|g| g.id >= *id)),
+            };
+            if ready {
                 self.browser.open(k, cat.clone(), wake(ctx));
             } else {
                 self.open = Some(k);

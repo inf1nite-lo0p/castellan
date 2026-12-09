@@ -78,6 +78,8 @@ pub struct Browser {
     pub chosen: Option<Key>,
     loaded: Loaded,
     loading: Option<Key>,
+    /// The catalog's state when the shown game was read (a game not yet indexed is read again).
+    loaded_gen: u64,
     pane: Pane,
     acts: HashSet<&'static str>,
     problems: bool,
@@ -133,6 +135,7 @@ impl Browser {
             chosen: None,
             loaded: Arc::new(Mutex::new(None)),
             loading: None,
+            loaded_gen: 0,
             pane: Pane::Timeline,
             acts: ACT_GROUPS.iter().map(|g| g.0).filter(|g| *g != "Setup").collect(),
             problems: false,
@@ -262,6 +265,7 @@ impl Browser {
             return;
         }
         self.loading = Some(key.clone());
+        self.loaded_gen = cat.gen;
         let out = self.loaded.clone();
         std::thread::spawn(move || {
             let res = match &key {
@@ -282,6 +286,14 @@ impl Browser {
         if self.loading.is_some() && self.loaded.lock().unwrap().as_ref().map(|l| &l.0) == self.loading.as_ref() {
             self.loading = None;
         }
+        // A game that could not be read (its run's log not indexed that far yet): again once the catalog moves on.
+        let failed = self.loaded.lock().unwrap().as_ref().filter(|l| l.1.is_err()).map(|l| l.0.clone());
+        if let Some(k) = failed {
+            if self.loading.is_none() && cat.gen != self.loaded_gen && self.chosen.as_ref() == Some(&k) {
+                *self.loaded.lock().unwrap() = None;
+                self.open(k, cat.clone(), wake(ctx));
+            }
+        }
         // Keys: up and down move through the list.
         if !ctx.wants_keyboard_input() && !self.list.is_empty() {
             let step = ctx.input(|i| i.key_pressed(egui::Key::ArrowDown) as i64 - i.key_pressed(egui::Key::ArrowUp) as i64);
@@ -301,8 +313,8 @@ impl Browser {
         }
         egui::SidePanel::left("replay-list")
             .resizable(true)
-            .default_width(620.0)
-            .width_range(420.0..=1000.0)
+            .default_width(760.0)
+            .width_range(460.0..=1100.0)
             .frame(egui::Frame::none().fill(PANEL).inner_margin(egui::Margin::symmetric(10.0, 8.0)))
             .show_inside(ui, |ui| self.list_ui(ui, ctx, &cat));
         egui::CentralPanel::default().frame(egui::Frame::none().fill(BG).inner_margin(egui::Margin::symmetric(16.0, 10.0))).show_inside(ui, |ui| {
@@ -351,14 +363,16 @@ impl Browser {
                 }
             }
         });
-        // Runs still being read.
-        for r in cat.runs.iter().filter(|r| !r.done() || r.error.is_some()) {
-            if let Some(e) = &r.error {
-                ui.label(RichText::new(format!("{}: cannot read its log: {e}", r.name)).color(BAD).small());
-            } else {
-                let f = r.indexed as f32 / r.bytes.max(1) as f32;
-                ui.add(egui::ProgressBar::new(f).desired_height(14.0).text(RichText::new(format!("reading {}'s log: {} games, {:.0}%", r.name, commas(r.games.len() as i64), f * 100.0)).small()));
-            }
+        // Runs still being read: the one being read, and the ones waiting for it.
+        for r in cat.runs.iter().filter(|r| r.error.is_some()) {
+            ui.label(RichText::new(format!("{}: cannot read its log: {}", r.name, r.error.as_deref().unwrap_or(""))).color(BAD).small());
+        }
+        let reading: Vec<&runs::Run> = cat.runs.iter().filter(|r| !r.done() && r.error.is_none()).collect();
+        if let Some(r) = reading.iter().find(|r| r.indexed > 0).or(reading.first()) {
+            let f = r.indexed as f32 / r.bytes.max(1) as f32;
+            let rest: Vec<&str> = reading.iter().filter(|x| x.name != r.name).map(|x| x.name.as_str()).collect();
+            let more = if rest.is_empty() { String::new() } else { format!("; then {}", rest.join(", ")) };
+            ui.add(egui::ProgressBar::new(f).desired_height(16.0).text(RichText::new(format!("reading {}'s log: {} games, {:.0}%{more}", r.name, commas(r.games.len() as i64), f * 100.0)).small()));
         }
         if cat.runs_dir.is_none() {
             ui.label(RichText::new("The trainer's runs folder was not found (set SHC_RUNS or --runs): only saved replays are listed.").color(DIM).small());
@@ -377,13 +391,13 @@ impl Browser {
             ui.spacing_mut().item_spacing.x = 0.0;
             ui.add_space(10.0);
             for ((col, name), w) in cols.iter().zip(W) {
-                let mark = if self.sort.0 == *col { if self.sort.1 { " ▼" } else { " ▲" } } else { "" };
+                let mark = if self.sort.0 == *col { if self.sort.1 { " ⏷" } else { " ⏶" } } else { "" };
                 let r = ui.add_sized([w, 20.0], egui::SelectableLabel::new(self.sort.0 == *col, RichText::new(format!("{name}{mark}")).small()));
                 if r.clicked() {
                     self.sort = if self.sort.0 == *col { (*col, !self.sort.1) } else { (*col, !matches!(col, Col::Run)) };
                 }
             }
-            let mark = if self.sort.0 == Col::When { if self.sort.1 { " ▼" } else { " ▲" } } else { "" };
+            let mark = if self.sort.0 == Col::When { if self.sort.1 { " ⏷" } else { " ⏶" } } else { "" };
             if ui.add(egui::SelectableLabel::new(self.sort.0 == Col::When, RichText::new(format!("  What · when{mark}")).small())).on_hover_text("Sort by date (saved files)").clicked() {
                 self.sort = (Col::When, if self.sort.0 == Col::When { !self.sort.1 } else { true });
             }
@@ -432,7 +446,7 @@ impl Browser {
                 cell(it.failed.map(|f| f.to_string()).unwrap_or_default(), W[4], if it.failed.unwrap_or(0) > 0 { DIM } else { Color32::from_white_alpha(60) }, false);
                 cell(it.run.clone(), W[5], DIM, false);
                 cell(it.game.map(commas).unwrap_or_default(), W[6], DIM, false);
-                let star = if it.saved { "● " } else { "" };
+                let star = if it.saved { "★ " } else { "" };
                 let when = it.when.map(|t| format!("{}  ", win::local_time(t))).unwrap_or_default();
                 let tail = format!("{star}{when}{}", short(&it.title));
                 p.text(egui::pos2(x + 10.0, y), Align2::LEFT_CENTER, tail, FontId::proportional(13.0), if it.kind == Kind::Game { DIM } else { FG });
@@ -444,7 +458,7 @@ impl Browser {
         if let Some(k) = open {
             self.open(k, cat.clone(), wake(ctx));
         }
-        ui.label(RichText::new(format!("{} games · ● a replay file is saved · ↑ ↓ move", commas(n as i64))).color(DIM).small());
+        ui.label(RichText::new(format!("{} games · ★ a replay file is saved · ↑ ↓ move", commas(n as i64))).color(DIM).small());
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -630,7 +644,7 @@ impl Browser {
                 let dimmed = matches!(e.status, Status::NotReached { .. });
                 let r = p.text(egui::pos2(x, y), Align2::LEFT_CENTER, &e.text, FontId::proportional(14.0), if dimmed { DIM } else { act_colour(e.act) });
                 let after = match (&e.status, e.from, e.tick) {
-                    (Status::Failed(Some(why)), _, _) => Some((format!("refused: {why}"), BAD)),
+                    (Status::Failed(Some(why)), _, _) => Some((why.clone(), BAD)),
                     (Status::Failed(None), _, _) => Some(("refused by the game".to_string(), BAD)),
                     (Status::NotReached { first: true }, _, _) => Some(("never ran: its lane stopped here".to_string(), RESEARCH)),
                     (Status::NotReached { first: false }, _, _) => Some(("never ran".to_string(), DIM)),
@@ -697,7 +711,7 @@ impl Browser {
         egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
             egui::Grid::new("works").striped(true).num_columns(heads.len()).spacing([18.0, 4.0]).show(ui, |ui| {
                 for (k, h) in heads.iter().enumerate() {
-                    let mark = if self.works_sort.0 == k { if self.works_sort.1 { " ▼" } else { " ▲" } } else { "" };
+                    let mark = if self.works_sort.0 == k { if self.works_sort.1 { " ⏷" } else { " ⏶" } } else { "" };
                     if ui.selectable_label(self.works_sort.0 == k, RichText::new(format!("{h}{mark}")).strong().small()).clicked() {
                         self.works_sort = if self.works_sort.0 == k { (k, !self.works_sort.1) } else { (k, k >= 3 && k != 5) };
                     }

@@ -17,6 +17,10 @@ use crate::data::score;
 use crate::names::{self, commas, describe, Act, MONTH};
 
 pub const END: i64 = 24_000;
+/// Ticks a lane step could wait before the agent of econ1 and econ2 dropped it (schedule.rs
+/// PATIENCE); a wait that ended just past it gave up, it did not come true. Agents from
+/// e12b3a6 on hold a wait until it is true.
+const PATIENCE: i64 = 4000;
 /// The trainer's lanes (genome.LANES): a plan's lanes past this are not played.
 const LANES: usize = 8;
 /// The game rules every benchmark game starts with (bench.RULES), when no replay of the run says.
@@ -438,7 +442,12 @@ pub fn from_log(e: &Value, run: &str, setup: Option<&Setup>) -> Story {
                 event(None, Some(li), &cmd, Status::NotReached { first: k == tks.len() })
             };
             if ev.act == Act::Wait && ev.tick.is_some() {
-                ev.from = Some(if k == 0 { 0 } else { tks[k - 1] });
+                let from = if k == 0 { 0 } else { tks[k - 1] };
+                ev.from = Some(from);
+                let waited = ev.tick.unwrap_or(0) - from;
+                if (PATIENCE + 1..=PATIENCE + 3).contains(&waited) {
+                    ev.status = Status::Failed(Some(format!("gave up after {} ticks (the agent then dropped a step after {})", commas(waited), commas(PATIENCE))));
+                }
             }
             st.events.push(ev);
         }
@@ -765,14 +774,14 @@ pub fn event_line(e: &Event) -> String {
     let lane = e.lane.map(|l| format!("lane {l}")).unwrap_or_else(|| "at tick".into());
     let status = match &e.status {
         Status::Ran => String::new(),
-        Status::Failed(Some(why)) => format!("  [REFUSED: {why}]"),
+        Status::Failed(Some(why)) => format!("  [FAILED: {why}]"),
         Status::Failed(None) => "  [REFUSED]".into(),
         Status::NotReached { first: true } => "  [NEVER RAN: held its lane up]".into(),
         Status::NotReached { first: false } => "  [never ran]".into(),
         Status::Unknown => "  [not known if it worked]".into(),
     };
     let waited = match (e.from, e.tick) {
-        (Some(f), Some(t)) if e.act == Act::Wait => format!("  (came true after {} ticks)", commas(t - f)),
+        (Some(f), Some(t)) if e.act == Act::Wait && e.status == Status::Ran => format!("  (came true after {} ticks)", commas(t - f)),
         _ => String::new(),
     };
     format!("{tick:>8}  {lane:<7}  {}{waited}{status}", e.text)
@@ -797,7 +806,7 @@ mod tests {
                        "timed": [[900, ["market", "buy", "meat", 2]], [500, ["sleep", 7, 1]], [50, ["wait", "tick", 3]]],
                        "rules": [{"when": ["people", 20, "below"], "every": 200, "times": 3, "do": [["tax", 3]]}]},
             "t": 1094.9,
-            "diag": {"hints": [], "blocked": [[1, 2]], "ticks": {"0": [3, 4005, 4006], "1": [4, 20]},
+            "diag": {"hints": [], "blocked": [[1, 2]], "ticks": {"0": [3, 3005, 3006], "1": [4, 20]},
                      "speed": [100, 110],
                      "ledger": {"wood": [100, 300, 0, 0, 120, 0], "iron": [0, 40, 0, 30]},
                      "works": {"goods": ["wood", "iron"], "rows": [[3, 10, 20, 50, 20, 10, 5, 30, 31, 820, 23000, 1], [0, 1, 1], [5, 30, 40, 10]]}}
@@ -810,10 +819,10 @@ mod tests {
         let st = from_log(&log_entry(), "econ3", Some(&setup));
         assert_eq!((st.gold, st.people, st.peak, st.parent), (5866, 60, Some(60), Some(7)));
         let find = |text: &str| st.events.iter().find(|e| e.text == text).unwrap_or_else(|| panic!("no event {text:?} in {:#?}", st.events));
-        // Lane 0: the granary at 3, the wait came true at 4,005 (its turn came at 3), tax at 4,006.
+        // Lane 0: the granary at 3, the wait came true at 3,005 (its turn came at 3), tax at 3,006.
         assert_eq!(find("Granary at 166,257").tick, Some(3));
         let w = find("Wait until people is at least 144");
-        assert_eq!((w.tick, w.from, w.lane), (Some(4005), Some(3), Some(0)));
+        assert_eq!((w.tick, w.from, w.lane, &w.status), (Some(3005), Some(3), Some(0), &Status::Ran));
         // Lane 1: the dairy farm was refused, the hovel ran, the sale never ran (it held the lane).
         assert_eq!(find("Dairy Farm at 224,351").status, Status::Failed(None));
         assert_eq!(find("Hovel at 1,2").status, Status::Ran);
@@ -876,6 +885,12 @@ mod tests {
         assert_eq!(rp.events.len(), 4);
         assert_eq!(rp.checks.len(), 2);
         assert_eq!(rp.setup_rules(), vec!["norush 24000", "families off"]);
+        // A wait that ended just past the old agents' patience gave up.
+        let mut e = log_entry();
+        e["diag"]["ticks"]["0"] = json!([3, 4005, 4006]);
+        e["diag"]["ticks"]["0"][1] = json!(4004);
+        let w = from_log(&e, "econ2", None).events.into_iter().find(|e| e.act == Act::Wait).unwrap();
+        assert!(matches!(w.status, Status::Failed(Some(ref why)) if why.starts_with("gave up after 4,001")), "{:?}", w.status);
         let p = rp.play.as_ref().unwrap();
         assert_eq!(p.cmds[2], "at 3 build 80 166 257");
         let st = merge(from_log(&log_entry(), "econ3", None), &rp);

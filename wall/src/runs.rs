@@ -535,6 +535,7 @@ pub fn load(cat: &Catalog, file: Option<&Path>, run: Option<&str>, game: Option<
             };
             match row {
                 Some(row) => Some(story::from_log(&read_game(&r.dir, row)?, &r.name, cat.setups.get(&r.name))),
+                None if file.is_none() => return Err(format!("game {id} is not in the index of {}'s log yet", r.name)),
                 None => None,
             }
         }
