@@ -494,7 +494,7 @@ impl Cams {
                     tip(ui, "Drag", "a zoomed picture: look around in it.");
                     tip(ui, "2.0× ⟲", "above a zoomed picture, or 0 for all: the whole picture again.");
                     tip(ui, "← →", "pages.");
-                    tip(ui, "Ctrl+1 / 2 / 3", "Cameras, Replays, Training.");
+                    tip(ui, "Ctrl+1 / 2 / 3", "Training, Replays, Cameras.");
                     ui.label(
                         RichText::new("The wall only shows the games: clicks, the wheel and drags change what the wall shows, never a game. A minimised game has no picture (Windows does not draw it).")
                             .color(DIM)
