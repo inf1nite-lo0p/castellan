@@ -72,7 +72,7 @@ fn just_ordered(now: i64) -> bool {
 
 /// Whether a building of `size` at x, y could overlap one ordered within the last 4 ticks
 /// (judged widely: closer than the larger of the two sizes on both axes).
-fn taken(now: i64, x: i32, y: i32, size: i32) -> bool {
+pub(crate) fn taken(now: i64, x: i32, y: i32, size: i32) -> bool {
     let o = ORDERED.lock().unwrap_or_else(|e| e.into_inner());
     o.iter().any(|b| (0..4).contains(&(now - b.0)) && (b.1 - x).abs() < size.max(b.3) && (b.2 - y).abs() < size.max(b.3))
 }

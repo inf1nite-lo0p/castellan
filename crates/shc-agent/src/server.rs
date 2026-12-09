@@ -1270,6 +1270,10 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
             let id = schedule::add_rule(id, every as u32, times, cond, (what, mode, n), acts)?;
             done(ok().int("rule", id as i64).finish())
         }
+        "policy" => {
+            // policy ...: a network drives the game, or the plan is watched (policy/mod.rs).
+            done(crate::policy::command(&req.args)?)
+        }
         "unload" => {
             // The game must not call into this DLL once it is gone: put the handlers back first.
             if let Ok(l) = layout() {
@@ -1344,6 +1348,15 @@ const HELP: &[&str] = &[
     "results [FROM [MAX]]          what planned actions did, in order: tick, cmd, ok, reply or error (a refusal also has \"why\": {code, and for cannot_afford kind, cost and short {good: n}, for placement the game's reason and text}; a wait's or rule's reply has saw, and first / min / max: what it saw when its turn came and the least and most while it held)",
     "economy waits (econ-data r3)  queue wait / rule WHAT also takes: food_months (months of food left at the current rations and people, x10; 9999 nobody eats), eaten_month / eaten_last (food eaten this month / last month), ale_month / ale_last (ale taken to the inns), drink_month (inn drink used, 160 an ale), tax_last (gold the last tax day paid; bribes negative), tax_rate (gold a month at the current level and people), popularity_exact (0..10000), popularity_change (its change over the last month, 1/100 points), events (map events run), idle_longest (ticks the longest-waiting peasant has stood at the campfire), on_break (workers at or going to a good or bad thing), jobs_filled, peasants_hired",
     "snapshot economy|prices|taxes|campfire|things|events|timeline   economy tables: month rows (food, ale, tax, popularity lines, idle), market prices, tax levels, campfire waits and open jobs, workers at good/bad things and the fear inputs, map events, the plan's buildings (ordered, placed, stands, assigned, arrived, first delivery)",
+    "policy space types TYPE:KIND,... goods NAME,... sleep KIND,...   the action list: nothing; build TYPE near ANCHOR for every type and anchor (keep, stockpile, granary, trees, stone, iron, last: the last building ordered, same: your nearest building of its kind); tax 0..11; rations 0..4; market buy|sell GOOD 1|5|20 batches; sleep KIND on|off. Replies as policy spec",
+    "policy spec                   the observation's names, the action list, n_obs, n_act, the decision interval, home and the hash weights and records carry",
+    "policy load PATH              the network's weights (format in policy/core.rs: SHCW header, then f32 W1 b1 W2 b2 W3 b3): obs -> tanh -> tanh -> one logit per action",
+    "policy every K | until T | seed S | greedy on|off | home R   decide every K ticks (default 100) from tick K until tick T (default 24000, not included: the record file is closed there); the sampling seed (per game: a new game starts from it); take the most likely action instead of sampling; build only within R tiles (default 100) of your first stockpile",
+    "policy record PATH|off        write one record per decision (format in policy/core.rs) to PATH, one file per game (a new game starts it afresh)",
+    "policy on|off                 with policy on, the network drives every game restart starts (the plan's own actions still run): every K ticks it reads the town and picks one action of the list among those the mask allows (a build: its cost is in the stores and the nearest tile the game allows to its anchor within 40 tiles and inside home; dropped and drawn again when there is none); its actions are in the results with \"policy\": INDEX",
+    "policy watch PATH|off         teacher mode: no network; each action the plan runs that is in the list is written to PATH as a record (observation and mask just before it, a build mapped to the anchor whose tile is nearest to where it went), and a decision tick from which the plan did nothing until the next as nothing",
+    "policy prefilter on|off       on (default): a build's search does not ask the game about tiles it refuses anyway (a building on the tile, no stone / iron / oasis or grass near a quarry's / mine's / farm's tile, no stockpile or granary of its own near a stockpile's or later granary's); off asks about every tile (same answers, for checking)",
+    "policy stats                  this game's decisions, their time, placement checks, dropped builds, refusals by kind and reason; in teacher mode the plan's actions mapped and not (why)",
     "unload                        remove the agent from the game",
 ];
 
