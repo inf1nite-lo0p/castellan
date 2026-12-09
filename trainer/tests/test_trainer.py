@@ -195,13 +195,39 @@ class Twins(unittest.TestCase):
                 self.assertIn(st[1], sp.buildable)
 
 
+class Home(Settings):
+    def test_every_spot_a_plan_can_hold_is_at_home_and_nothing_buildable_is_lost(self):
+        from shctrain import space, ties as T
+        full = Space()
+        space.HOME = 100
+        try:
+            sp = Space()
+            self.assertEqual(set(sp.buildable), set(full.buildable))        # stone, iron and farm ground are at home too
+            px, py = sp.start_pile[:2]
+            home = lambda x, y: max(abs(x - px), abs(y - py)) <= 100
+            self.assertTrue(all(home(s[0], s[1]) for v in sp.sites.values() for s in v))
+            self.assertLess(max(len(v) for v in sp.sites.values()), max(len(v) for v in full.sites.values()) / 2)
+            ops = {**M.OPS, **T.OPS}
+            for seed in range(4):
+                rng = random.Random(seed)
+                for _ in range(40):
+                    g = M.random_genome(rng, sp)
+                    for _ in range(25):
+                        ops[rng.choice(list(ops))](rng, sp, g)
+                    M.late(rng, sp, g, 9600)
+                    M.fix(g, sp)
+                    self.assertFalse([s for s in all_steps(g) if s[0] == "build" and not home(s[2], s[3])])
+        finally:
+            space.HOME = None
+
+
 class RunSettings(Settings):
     def test_a_resume_uses_the_settings_the_run_was_started_with(self):
         import argparse
         tmp, keep = tempfile.mkdtemp(), S.RUNS
         S.RUNS = tmp
         try:
-            new = lambda **kw: argparse.Namespace(**{"name": "r", "resume": False, "near_all": None, "needs_market": False, "no_waits": False, "no_twins": False, "plain": False, "no_late": False, **kw})
+            new = lambda **kw: argparse.Namespace(**{"name": "r", "resume": False, "near_all": None, "needs_market": False, "no_waits": False, "no_twins": False, "plain": False, "no_late": False, "home": None, **kw})
             with contextlib.redirect_stdout(io.StringIO()):
                 S.settle(new(near_all=40, needs_market=True, no_waits=True))
             self.assertEqual((G.NEAR_ALL, G.MARKET, G.NO_WAITS), ((40, frozenset()), 77, True))

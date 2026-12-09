@@ -800,7 +800,7 @@ class Search:
         print("done:", self.status(), flush=True)
 
 
-RULES_OF_A_RUN = ("near_all", "needs_market", "no_waits", "no_twins", "plain", "no_late")
+RULES_OF_A_RUN = ("near_all", "needs_market", "no_waits", "no_twins", "plain", "no_late", "home")
 
 
 def apply_settings(st):
@@ -813,6 +813,9 @@ def apply_settings(st):
     if st.get("no_twins"):
         from . import space
         space.TWINS = False
+    if st.get("home"):
+        from . import space
+        space.HOME = int(st["home"])
     if st.get("needs_market"):
         G.MARKET = 77
     if st.get("plain"):
@@ -854,6 +857,7 @@ def main():
     ap.add_argument("--plain", action="store_true", help="the search as the run econ3 had it: no late children, no nearest-free-tile builds, no smaller plan taking a cell (for comparisons)")
     ap.add_argument("--near-all", type=int, metavar="R", help="every build takes the nearest tile the game allows within R tiles (at most 40) of its own: a refused spot is not something a plan can do (give it again on --resume)")
     ap.add_argument("--needs-market", action="store_true", help="a plan with no marketplace in it gives no market orders (give it again on --resume)")
+    ap.add_argument("--home", type=int, metavar="R", help="buildings are placed only within R tiles of the player's own first stockpile, not over the whole map")
     ap.add_argument("--no-twins", action="store_true", help="building types that differ only in looks (same kind, price and size) are offered once")
     ap.add_argument("--no-waits", action="store_true", help="lanes have no waits on a condition (rules do that work without holding a lane up; give it again on --resume)")
     ap.add_argument("--no-late", action="store_true", help="no children whose changes are all for the later game")

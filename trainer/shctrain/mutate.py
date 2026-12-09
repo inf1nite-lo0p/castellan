@@ -550,6 +550,14 @@ def fix(g, sp=None):
     """Keep a genome well-formed and bounded."""
     if G.NO_WAITS:
         g["lanes"] = [[s for s in l if not G.idle_wait(s)] for l in g["lanes"]]
+    from . import space
+    if space.HOME and sp is not None and sp.start_pile:
+        # (search --home: whatever a change did, a copied group moved over the edge for instance,
+        # every build is back inside; what pointed at its old spot is cleaned up below.)
+        px, py, r = sp.start_pile[0], sp.start_pile[1], space.HOME
+        for st in T.steps(g):
+            if st[0] == "build":
+                st[2], st[3] = min(max(st[2], px - r), px + r), min(max(st[3], py - r), py + r)
     T.clean(g)
     bad = lambda st: st[0] == "sleep" and st[1] > 90        # the game's sleep command takes kinds 0..90
     g["lanes"] = [[st for st in l if not bad(st)] for l in g["lanes"]]

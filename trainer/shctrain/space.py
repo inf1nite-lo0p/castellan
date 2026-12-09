@@ -11,6 +11,9 @@ import os
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TWINS = True        # (False, search --no-twins: types that differ only in looks are offered once)
+# R (search --home R): a building's spot is within R tiles of the player's own first stockpile, on
+# either axis. The rest of the map is not offered: a town is built at home. None: the whole map.
+HOME = None
 DEFAULT = os.path.join(HERE, "space_awlub.json")
 END = 24_000
 # What each building's worker walks to, besides the building itself (atlas/mechanics:
@@ -63,6 +66,13 @@ class Space:
             self.buildable = [t for t in self.buildable if t in seen.values()]
         ground = d.get("ground") or {}                                   # add_ground.py
         self.start_pile = ground.get("start_stockpile")
+        if HOME and self.start_pile:
+            px, py, cut = self.start_pile[0], self.start_pile[1], {}
+            for t, v in self.sites.items():         # (types share a list: cut each list once)
+                if id(v) not in cut:
+                    cut[id(v)] = [s for s in v if max(abs(s[0] - px), abs(s[1] - py)) <= HOME]
+                self.sites[t] = cut[id(v)]
+            self.buildable = [t for t in self.buildable if self.sites.get(t) or t in self.lattice]
         self.ground = {"trees": [(x, y, 1) for x, y in ground.get("trees", [])],
                        "stone": [(x, y, 1) for x, y in ground.get("stone", [])]}
         whole = os.path.join(os.path.dirname(os.path.abspath(__file__)), "map_awlub.json")
@@ -127,7 +137,11 @@ class Space:
         """A tile next to a building of the same type at `at`: its footprint apart, in a random direction."""
         n = self.lattice.get(ty) or self.types[ty]["size"] or 1
         dx, dy = rng.choice([(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)])
-        return (at[0] + dx * n, at[1] + dy * n)
+        x, y = at[0] + dx * n, at[1] + dy * n
+        if HOME and self.start_pile:        # (a neighbour of a building at the edge of home stays at home)
+            px, py = self.start_pile[:2]
+            x, y = min(max(x, px - HOME), px + HOME), min(max(y, py - HOME), py + HOME)
+        return (x, y)
 
     def build(self, rng, ty=None, near=None):
         if ty is None:          # a kind first, then one of its looks (12 garden types are one kind)
