@@ -37,6 +37,8 @@ const KEEP: usize = 200_000;
 struct Entry {
     text: String,
     action: Action,
+    /// The tick a building that could not be paid for was first due (it waits for its cost).
+    since: Option<u32>,
 }
 
 /// Lanes of the queue: each runs its own steps in order, all lanes side by side.
@@ -79,6 +81,13 @@ pub enum What {
     /// Ale coverage and religion coverage in percent, as the popularity report has them.
     Ale,
     Blessed,
+    /// One line of the popularity report, by its name there (food, tax, crowding, fear,
+    /// religion, ale: points a month; work_speed: percent).
+    Report(&'static str),
+    /// Housing, and the jobs the player's buildings have and those with nobody in them.
+    Housing,
+    Jobs,
+    JobsOpen,
     /// Room left in the granaries, in units of food, and in the armouries, in weapons.
     GranaryRoom,
     ArmoryRoom,
@@ -136,7 +145,17 @@ fn unstaffed(l: &Layout, player: u32, of: Option<i64>) -> i64 {
 impl What {
     /// Looks that go through every building or unit: a wait takes them every 8th tick only.
     fn scans(self) -> bool {
-        matches!(self, What::Unstaffed | What::UnstaffedOf(_) | What::Piles | What::Idle | What::GranaryRoom | What::ArmoryRoom)
+        matches!(
+            self,
+            What::Unstaffed
+                | What::UnstaffedOf(_)
+                | What::Piles
+                | What::Idle
+                | What::GranaryRoom
+                | What::ArmoryRoom
+                | What::Jobs
+                | What::JobsOpen
+        )
     }
 }
 
@@ -196,6 +215,16 @@ fn look(l: &Layout, player: u32, what: What) -> Option<i64> {
         ),
         What::Ale => crate::server::report(l, player, "ale_coverage"),
         What::Blessed => l.addr(player, l.popularity.religion).and_then(|a| Ty::I32.read(a)),
+        What::Report(name) => crate::server::report(l, player, name),
+        What::Housing => field("housing"),
+        What::Jobs | What::JobsOpen => {
+            let mut n = 0;
+            own(l, player, |rec, _| {
+                let need = word(rec + l.building.workers_need).max(0);
+                n += if matches!(what, What::Jobs) { need } else { (need - word(rec + l.building.workers_have)).max(0) };
+            });
+            Some(n)
+        }
         What::GranaryRoom => Some(room(l, player, GRANARY)),
         What::ArmoryRoom => Some(room(l, player, ARMORY)),
     }
@@ -514,13 +543,26 @@ fn run_due(l: &'static Layout) {
         }
         let later = p.pending.split_off(&(tick + 1, 0));
         let due = std::mem::replace(&mut p.pending, later);
-        for ((at, _), e) in due {
+        let patience = p.patience.unwrap_or(PATIENCE);
+        for ((at, _), mut e) in due {
             let o = Obj::new().int("tick", at as i64).raw("cmd", &string(&e.text));
             let line = if at < tick {
                 o.bool("ok", false).str("error", &format!("missed: the game was already at tick {tick}")).finish()
             } else {
                 match e.action.apply(l) {
                     Ok(out) => o.bool("ok", true).raw("reply", &out.json()).finish(),
+                    // A building on a tick is placed on the first tick from then that its cost
+                    // is in the stores, as a player who decides to build and has to wait would.
+                    Err(err)
+                        if err.starts_with("cannot afford")
+                            && matches!(e.action, Action::Build { .. })
+                            && tick.saturating_sub(*e.since.get_or_insert(tick)) < patience =>
+                    {
+                        let order = p.next;
+                        p.next += 1;
+                        p.pending.insert((tick + 1, order), e);
+                        continue;
+                    }
                     Err(err) => o.bool("ok", false).str("error", &err).finish(),
                 }
             };
@@ -578,10 +620,9 @@ fn run_queue(l: &'static Layout) {
                             Mode::Down => base - v >= *n,
                             Mode::Still => q.same.is_some_and(|(_, t)| (tick.saturating_sub(t) as i64) >= *n),
                         });
+                        // No giving up: "when this is so, go on" holds its lane until it is so.
                         if !wait {
                             Some(Ok(format!("{{\"ok\":true,\"saw\":{}}}", now.unwrap_or(0))))
-                        } else if late {
-                            Some(Err(format!("gave up after {patience} ticks")))
                         } else {
                             None
                         }
@@ -736,7 +777,7 @@ pub fn add(l: &Layout, tick: u32, text: String, action: Action) -> Result<usize,
         }
         let n = p.next;
         p.next += 1;
-        p.pending.insert((tick, n), Entry { text, action });
+        p.pending.insert((tick, n), Entry { text, action, since: None });
         Ok(p.pending.len())
     })
 }
