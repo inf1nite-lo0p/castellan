@@ -23,7 +23,9 @@ pub const EVERY: i64 = 200;
 pub const RAW_EVERY: i64 = 1200;
 const PLAYERS: u32 = 8;
 /// Bytes of a unit record that only the drawing writes (offset, length): left out of `raw`.
-const UNIT_DRAWN: &[(usize, usize)] = &[(0x24C, 8), (0x2D4, 4)];
+const UNIT_DRAWN: &[(usize, usize)] = &[(0x24C, 8), (0x2D4, 8)];
+/// The same for a building record (read by the drawing at 0x4DE2BF and 0x4E0B7C).
+const BUILDING_DRAWN: &[(usize, usize)] = &[(0xD0, 2)];
 
 struct Book {
     tick: i64,
@@ -104,7 +106,19 @@ pub fn tick(l: &Layout, tick: i64) {
     }
     let mut raw = Fnv::new();
     if tick % RAW_EVERY == 0 {
-        raw.bytes(l.buildings, (last + 1) * l.building_stride);
+        let mut rec = vec![0u8; l.building_stride as usize];
+        let mut tail = Vec::new();
+        for id in 0..=last {
+            let b = l.buildings + id * l.building_stride;
+            unsafe { std::ptr::copy_nonoverlapping(b as usize as *const u8, rec.as_mut_ptr(), rec.len()) };
+            for &(at, n) in BUILDING_DRAWN {
+                rec[at..at + n].fill(0);
+            }
+            tail.extend_from_slice(&rec);
+        }
+        for c in tail.chunks_exact(8) {
+            raw.word(u64::from_le_bytes(c.try_into().unwrap()));
+        }
         // Units: all but where the drawing keeps each unit's place on the screen (written by the
         // frame's drawing at 0x4DC0A1.. from the view origin 0x99BD00, so it differs with the
         // camera and with when frames fall; determinism.md).
