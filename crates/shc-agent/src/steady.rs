@@ -18,6 +18,21 @@ use shc_core::addresses::Layout;
 
 pub const EVERY: i64 = 200;
 static ON: AtomicBool = AtomicBool::new(false);
+/// `steady off` (for comparing with the game's own behaviour): the minimap's call stays.
+static WANTED: AtomicBool = AtomicBool::new(true);
+
+/// Turn the fix on or off (game thread). Takes effect at once if the tick hook is in.
+pub fn set(l: &Layout, on: bool) -> Result<(), String> {
+    WANTED.store(on, Ordering::Release);
+    if !crate::schedule::installed() {
+        return Ok(());
+    }
+    if on { install(l) } else { uninstall(l) }
+}
+
+pub fn is_on() -> bool {
+    ON.load(Ordering::Acquire)
+}
 /// Rebuilds done and the time they took (nanoseconds), since the agent loaded (`perf`).
 static REBUILDS: AtomicU64 = AtomicU64::new(0);
 static REBUILD_NS: AtomicU64 = AtomicU64::new(0);
@@ -34,7 +49,7 @@ fn call_bytes(l: &Layout) -> [u8; 5] {
 
 /// Skip the minimap's rebuild. Game thread only.
 pub fn install(l: &Layout) -> Result<(), String> {
-    if ON.load(Ordering::Acquire) {
+    if ON.load(Ordering::Acquire) || !WANTED.load(Ordering::Acquire) {
         return Ok(());
     }
     let site = l.minimap_effect_tiles_call;

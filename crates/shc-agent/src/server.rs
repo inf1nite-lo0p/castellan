@@ -1089,6 +1089,18 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
             let (trace, events) = crate::det::json();
             done(ok().raw("trace", &trace).raw("events", &events).finish())
         }
+        "steady" => {
+            // steady [on|off]: whether the effect-tile list is rebuilt on ticks (default on;
+            // off leaves it to the minimap, as the game does). See steady.rs.
+            let l = layout()?;
+            match req.args.first().copied() {
+                Some("on") => gamethread::run(move || crate::steady::set(l, true))??,
+                Some("off") => gamethread::run(move || crate::steady::set(l, false))??,
+                None => {}
+                Some(o) => return Err(format!("steady takes on or off, not {o:?}")),
+            }
+            done(ok().bool("steady", crate::steady::is_on()).finish())
+        }
         "dump" => {
             let tag = req.str(0, "tag")?.to_string();
             let path = gamethread::run(move || crate::det::dump(&tag))??;
