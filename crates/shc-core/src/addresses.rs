@@ -255,6 +255,11 @@ pub struct Layout {
     pub popularity: PopularityFields,
     pub sleep_flags: u32,
     pub sleep_kinds: u32,
+    /// Workers a building of each kind takes: `i32` at `kind_workers + kind * 4`, the figure a new
+    /// record's `workers_need` gets (found by matching the need of every kind seen standing).
+    /// 0 for a kind with no job (hovel, stockpile, granary, armoury, ...): the game shows no
+    /// sleep button for those, so `sleep` refuses them.
+    pub kind_workers: u32,
     /// The command handler table: `void handler(void)` per command id, `command_count` of them.
     pub command_handlers: u32,
     pub command_count: u32,
@@ -571,6 +576,7 @@ const CRUSADER_11: Layout = Layout {
     cmd_sleep: 43,    // handler 0x4837D0 -> 0x465BD0 flips 0xD62AC4 + player * stride + kind
     sleep_flags: 0x2AC4,
     sleep_kinds: 0x5B,
+    kind_workers: 0x0058_EFD8,
     building_costs: 0x01BD_62AC,
     building_kinds: 101,
     kind_text: 78,
