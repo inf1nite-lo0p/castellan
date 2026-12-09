@@ -106,8 +106,12 @@ class Run:
         for w in self.windows:
             self.spec = PP.setup(w, self.space, every=self.st["every"], home=self.st["home"])
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
+        sj = os.path.join(self.dir, "spec.json")
+        self.was = json.load(open(sj)) if os.path.exists(sj) else None      # the lists the saved network was made for
         if self.spec:
-            json.dump(self.spec, open(os.path.join(self.dir, "spec.json"), "w"))
+            if self.was and self.was["hash"] != self.spec["hash"]:
+                json.dump(self.was, open(os.path.join(self.dir, f"spec-{self.was['hash']}.json"), "w"))
+            json.dump(self.spec, open(sj, "w"))
         else:
             self.spec = json.load(open(os.path.join(self.dir, "spec.json")))
         torch.manual_seed(self.st["seed"])
@@ -141,12 +145,25 @@ class Run:
     def load(self):
         s = torch.load(self.net, map_location=self.device, weights_only=False)
         if s["hash"] != self.spec["hash"]:
-            sys.exit(f"{self.net} was made for another list of inputs and actions (hash {s['hash']}, now {self.spec['hash']})")
-        self.policy.load_state_dict(s["policy"])
-        self.critic.load_state_dict(s["critic"])
-        self.curious.load_state_dict(s["curious"])
-        self.opt.load_state_dict(s["opt"])
-        self.curious.opt.load_state_dict(s["copt"])
+            # More inputs, added after the old ones (the same actions): the network is widened.
+            # Each new input starts with no say (weights 0), so he plays as he did and learns to
+            # use them from there. The curiosity networks and the optimisers start again.
+            was = self.was if self.was and self.was["hash"] == s["hash"] else None
+            n = len(was["obs"]) if was else 0
+            if not (was and was["actions"] == self.spec["actions"] and self.spec["obs"][:n] == was["obs"] and len(self.spec["obs"]) > n):
+                sys.exit(f"{self.net} was made for another list of inputs and actions (hash {s['hash']}, now {self.spec['hash']})")
+            for net, key in ((self.policy, "policy"), (self.critic, "critic")):
+                st = s[key]
+                w = st["body.0.weight"]
+                st["body.0.weight"] = torch.cat([w, torch.zeros(w.shape[0], len(self.spec["obs"]) - n, device=w.device)], 1)
+                net.load_state_dict(st)
+            print(f"the network was widened: {n} inputs -> {len(self.spec['obs'])} (the new ones start with no say)", flush=True)
+        else:
+            self.policy.load_state_dict(s["policy"])
+            self.critic.load_state_dict(s["critic"])
+            self.curious.load_state_dict(s["curious"])
+            self.opt.load_state_dict(s["opt"])
+            self.curious.opt.load_state_dict(s["copt"])
         self.round, self.games, self.best = s["round"], s["games"], s["best"]
         print(f"went on from round {self.round}, {self.games} games, best {self.best}", flush=True)
 
