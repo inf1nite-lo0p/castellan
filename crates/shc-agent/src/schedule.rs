@@ -852,19 +852,37 @@ pub fn results(from: usize, max: usize) -> String {
 //
 // A rule is a condition (what a `wait` step looks at, compared the same ways) with one or more
 // actions and a cool-down: "whenever this is so, do that". While the plan is armed, a rule whose
-// cool-down has passed looks at its condition on every 8th tick (after the timed actions and the
-// queue), and when it is so the rule fires: its actions run one a tick, in order, like a lane's
-// (one that cannot be paid for yet waits for its cost, up to the queue's patience), and the rule
-// looks again once `every` ticks have passed since it fired. `up` / `down` / `still` count from the
-// rule's last firing (or from the start of the game). Every firing is a result line with the
-// rule's id: the condition as a `wait ...` line, then each action with the tick it ran on, so the
-// trace replays as timed actions.
+// cool-down has passed looks at its condition on every 8th tick (a line of the popularity report:
+// every 64th), after the timed actions and the queue. When it is so the rule fires: its actions run
+// one a tick, in order, like a lane's (one that cannot be paid for yet waits for its cost, up to the
+// queue's patience), and the rule looks again once `every` ticks have passed since it fired. `up` /
+// `down` / `still` count from the rule's last firing (or from the start of the game). Every firing
+// is a result line with the rule's id: the condition as a `wait ...` line, then each action with
+// the tick it ran on, so the trace replays as timed actions.
 
 /// Rules a plan may have, actions a rule may have, and the shortest cool-down.
 pub const MAX_RULES: usize = 16;
 pub const MAX_RULE_ACTIONS: usize = 8;
 pub const MIN_EVERY: u32 = 20;
 const LOOK_EVERY: u32 = 8;
+const LOOK_REPORT_EVERY: u32 = 64;
+
+/// The popularity report's line a look reads (as `look` reads it), if it reads the report.
+fn report_line(what: What) -> Option<&'static str> {
+    match what {
+        What::Ale => Some("ale_coverage"),
+        What::Mood => Some("total"),
+        What::Report(name) => Some(name),
+        _ => None,
+    }
+}
+
+/// A line of the report's JSON, as `server::report` reads it.
+fn report_value(s: &str, name: &str) -> Option<i64> {
+    let key = format!("\"{name}\":");
+    let at = s.find(&key)? + key.len();
+    s[at..].split(|c| c == ',' || c == '}').next()?.trim().parse().ok()
+}
 
 struct Rule {
     id: u32,
@@ -995,6 +1013,8 @@ fn run_rules(l: &'static Layout) {
         let player = crate::server::local_player(l).ok();
         let mut built = p.last_build.is_some_and(|t| tick < t + 2);
         let Plan { rules, last_build, results, .. } = p;
+        // The popularity report, made once a tick for all the rules that read it.
+        let mut pop: Option<Option<String>> = None;
         for r in rules.iter_mut() {
             if r.at.is_none() {
                 if r.times.is_some_and(|t| r.fired >= t) {
@@ -1005,12 +1025,21 @@ fn run_rules(l: &'static Layout) {
                 if !ready && !matches!(r.mode, Mode::Still) {
                     continue;
                 }
-                // A rule looks every 8th tick (a look costs: 8 rules looking every tick slowed a
-                // 24,000-tick game by a tenth).
-                if tick % LOOK_EVERY != 0 {
+                // A rule looks every 8th tick, at the popularity report every 64th (a look costs:
+                // 4 rules reading the report every 8th tick slowed a 24,000-tick game by a fifth).
+                let report = report_line(r.what);
+                if tick % if report.is_some() { LOOK_REPORT_EVERY } else { LOOK_EVERY } != 0 {
                     continue;
                 }
-                let Some(v) = player.and_then(|pl| look(l, pl, r.what)) else { continue };
+                let v = match (player, report) {
+                    (Some(pl), Some(name)) => {
+                        let s = pop.get_or_insert_with(|| crate::server::popularity_json(l, pl).ok());
+                        s.as_deref().and_then(|s| report_value(s, name))
+                    }
+                    (Some(pl), None) => look(l, pl, r.what),
+                    (None, _) => None,
+                };
+                let Some(v) = v else { continue };
                 let base = *r.base.get_or_insert(v);
                 if r.same.map(|(old, _)| old) != Some(v) {
                     r.same = Some((v, tick));
