@@ -268,6 +268,8 @@ struct Plan {
     patience: Option<u32>,
     /// The tick the queue last placed a building.
     last_build: Option<u32>,
+    /// Repeating rules (see `Rule`).
+    rules: Vec<Rule>,
 }
 
 static PLAN: Mutex<Option<Plan>> = Mutex::new(None);
@@ -525,6 +527,7 @@ unsafe extern "thiscall" fn tick_hook(this: u32) {
             run_due(&*l);
             save_pending(&*l);
             run_queue(&*l);
+            run_rules(&*l);
             if NORUSH.load(Ordering::Acquire) {
                 let left = Ty::I32.read((*l).norush_left).unwrap_or(0);
                 if left > 0 {
@@ -704,6 +707,7 @@ pub fn enqueue(lane: usize, text: String, step: Step) -> Result<usize, String> {
     if lane >= LANES {
         return Err(format!("lanes are 0..={}", LANES - 1));
     }
+    let Some((text, step)) = caught(text, step) else { return Ok(0) };
     with(|p| {
         if p.lanes.len() < LANES {
             p.lanes.resize_with(LANES, VecDeque::new);
@@ -815,6 +819,7 @@ pub fn disarm() -> usize {
     with(|p| {
         p.armed = false;
         p.last_build = None;
+        p.rules.iter_mut().for_each(Rule::reset);
         p.results.clear();
         p.dropped = 0;
         p.pending.len()
@@ -826,6 +831,7 @@ pub fn arm(l: &'static Layout) {
     with(|p| p.armed = true);
     run_due(l);
     run_queue(l);
+    run_rules(l);
 }
 
 /// {"armed", "pending", "next": [[tick, cmd]...] (first 50)}.
@@ -843,6 +849,7 @@ pub fn status() -> String {
             .bool("hooked", installed())
             .int("pending", p.pending.len() as i64)
             .raw("queued", &shc_core::json::array(p.lanes.iter().map(|q| q.len().to_string())))
+            .int("rules", p.rules.len() as i64)
             .raw("next", &shc_core::json::array(next))
             .finish()
     })
@@ -861,4 +868,263 @@ pub fn results(from: usize, max: usize) -> String {
             .raw("results", &shc_core::json::array(p.results[start..end].iter().cloned()))
             .finish()
     })
+}
+
+// ---- Repeating rules ----
+//
+// A rule is a condition (what a `wait` step looks at, compared the same ways) with one or more
+// actions and a cool-down: "whenever this is so, do that". While the plan is armed, a rule whose
+// cool-down has passed looks at its condition on every 8th tick (a line of the popularity report:
+// every 64th), after the timed actions and the queue. When it is so the rule fires: its actions run
+// one a tick, in order, like a lane's (one that cannot be paid for yet waits for its cost, up to the
+// queue's patience), and the rule looks again once `every` ticks have passed since it fired. `up` /
+// `down` / `still` count from the rule's last firing (or from the start of the game). Every firing
+// is a result line with the rule's id: the condition as a `wait ...` line, then each action with
+// the tick it ran on, so the trace replays as timed actions.
+
+/// Rules a plan may have, actions a rule may have, and the shortest cool-down.
+pub const MAX_RULES: usize = 16;
+pub const MAX_RULE_ACTIONS: usize = 8;
+pub const MIN_EVERY: u32 = 20;
+const LOOK_EVERY: u32 = 8;
+const LOOK_REPORT_EVERY: u32 = 64;
+
+/// The popularity report's line a look reads (as `look` reads it), if it reads the report.
+fn report_line(what: What) -> Option<&'static str> {
+    match what {
+        What::Ale => Some("ale_coverage"),
+        What::Mood => Some("total"),
+        What::Report(name) => Some(name),
+        _ => None,
+    }
+}
+
+/// A line of the report's JSON, as `server::report` reads it.
+fn report_value(s: &str, name: &str) -> Option<i64> {
+    let key = format!("\"{name}\":");
+    let at = s.find(&key)? + key.len();
+    s[at..].split(|c| c == ',' || c == '}').next()?.trim().parse().ok()
+}
+
+struct Rule {
+    id: u32,
+    /// The condition as written (`WHAT [mode] N`).
+    cond: String,
+    what: What,
+    mode: Mode,
+    n: i64,
+    every: u32,
+    times: Option<u32>,
+    acts: Vec<(String, Action)>,
+    /// Firings so far, the tick of the last, what the condition saw then, and (for `still`) the
+    /// value last seen and the tick it became that.
+    fired: u32,
+    last: Option<u32>,
+    base: Option<i64>,
+    same: Option<(i64, u32)>,
+    /// The firing in progress: the action to run next and the tick it became due.
+    at: Option<(usize, u32)>,
+}
+
+impl Rule {
+    fn reset(&mut self) {
+        self.fired = 0;
+        self.last = None;
+        self.base = None;
+        self.same = None;
+        self.at = None;
+    }
+}
+
+thread_local! {
+    /// While set, `enqueue` hands its step back here instead of queueing it: the `rule` command
+    /// parses its condition and actions with the `queue` command's own parser.
+    static CAPTURE: std::cell::RefCell<Option<Option<(String, Step)>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// `enqueue`'s step, unless a capture is on (then it is kept for `capture` and None returned).
+fn caught(text: String, step: Step) -> Option<(String, Step)> {
+    CAPTURE.with(|c| match c.borrow_mut().as_mut() {
+        Some(slot) => {
+            *slot = Some((text, step));
+            None
+        }
+        None => Some((text, step)),
+    })
+}
+
+/// Run `f` (a `queue ...` command) and return the step it would have queued.
+pub fn capture(f: impl FnOnce() -> Result<(), String>) -> Result<(String, Step), String> {
+    CAPTURE.with(|c| *c.borrow_mut() = Some(None));
+    let r = f();
+    let got = CAPTURE.with(|c| c.borrow_mut().take()).flatten();
+    r?;
+    got.ok_or_else(|| "nothing was parsed".to_string())
+}
+
+/// Add a rule, or replace the one with the same id; `None` = the lowest free id. Returns the id.
+pub fn add_rule(
+    id: Option<u32>,
+    every: u32,
+    times: Option<u32>,
+    cond: String,
+    (what, mode, n): (What, Mode, i64),
+    acts: Vec<(String, Action)>,
+) -> Result<u32, String> {
+    if every < MIN_EVERY {
+        return Err(format!("a rule's cool-down is at least {MIN_EVERY} ticks"));
+    }
+    if acts.is_empty() || acts.len() > MAX_RULE_ACTIONS {
+        return Err(format!("a rule has 1..={MAX_RULE_ACTIONS} actions"));
+    }
+    with(|p| {
+        let id = id.unwrap_or_else(|| (0..).find(|i| !p.rules.iter().any(|r| r.id == *i)).unwrap_or(0));
+        let rule = Rule { id, cond, what, mode, n, every, times, acts, fired: 0, last: None, base: None, same: None, at: None };
+        if let Some(r) = p.rules.iter_mut().find(|r| r.id == id) {
+            *r = rule;
+        } else if p.rules.len() >= MAX_RULES {
+            return Err(format!("a plan has at most {MAX_RULES} rules"));
+        } else {
+            p.rules.push(rule);
+        }
+        Ok(id)
+    })
+}
+
+/// Drop a rule; whether there was one.
+pub fn drop_rule(id: u32) -> bool {
+    with(|p| {
+        let n = p.rules.len();
+        p.rules.retain(|r| r.id != id);
+        p.rules.len() != n
+    })
+}
+
+/// {"rules": [{"id", "every", "times", "when", "do", "fired", "last"}...]}.
+pub fn rules() -> String {
+    with(|p| {
+        let rows = p.rules.iter().map(|r| {
+            let mut o = Obj::new().int("id", r.id as i64).int("every", r.every as i64);
+            o = match r.times {
+                Some(t) => o.int("times", t as i64),
+                None => o.raw("times", "null"),
+            };
+            o = o
+                .raw("when", &string(&r.cond))
+                .raw("do", &shc_core::json::array(r.acts.iter().map(|(t, _)| string(t))))
+                .int("fired", r.fired as i64);
+            match r.last {
+                Some(t) => o.int("last", t as i64),
+                None => o.raw("last", "null"),
+            }
+            .finish()
+        });
+        Obj::new().bool("ok", true).bool("armed", p.armed).raw("rules", &shc_core::json::array(rows)).finish()
+    })
+}
+
+/// Fire the rules that are due and run one action of each firing in progress. Game thread only.
+fn run_rules(l: &'static Layout) {
+    let Some(tick) = Ty::I32.read(l.tick) else { return };
+    let tick = tick as u32;
+    with(|p| {
+        // (Between looks, only a firing in progress has anything to do.)
+        if !p.armed || p.rules.is_empty() || (tick % LOOK_EVERY != 0 && p.rules.iter().all(|r| r.at.is_none())) {
+            return;
+        }
+        let patience = p.patience.unwrap_or(PATIENCE);
+        let player = crate::server::local_player(l).ok();
+        let mut built = p.last_build.is_some_and(|t| tick < t + 2);
+        let Plan { rules, last_build, results, .. } = p;
+        // The popularity report, made once a tick for all the rules that read it.
+        let mut pop: Option<Option<String>> = None;
+        for r in rules.iter_mut() {
+            if r.at.is_none() {
+                if r.times.is_some_and(|t| r.fired >= t) {
+                    continue;
+                }
+                let ready = r.last.map_or(true, |t| tick >= t + r.every);
+                // (`still` keeps watching through the cool-down; the rest look only when ready.)
+                if !ready && !matches!(r.mode, Mode::Still) {
+                    continue;
+                }
+                // A rule looks every 8th tick, at the popularity report every 64th (a look costs:
+                // 4 rules reading the report every 8th tick slowed a 24,000-tick game by a fifth).
+                let report = report_line(r.what);
+                if tick % if report.is_some() { LOOK_REPORT_EVERY } else { LOOK_EVERY } != 0 {
+                    continue;
+                }
+                let v = match (player, report) {
+                    (Some(pl), Some(name)) => {
+                        let s = pop.get_or_insert_with(|| crate::server::popularity_json(l, pl).ok());
+                        s.as_deref().and_then(|s| report_value(s, name))
+                    }
+                    (Some(pl), None) => look(l, pl, r.what),
+                    (None, _) => None,
+                };
+                let Some(v) = v else { continue };
+                let base = *r.base.get_or_insert(v);
+                if r.same.map(|(old, _)| old) != Some(v) {
+                    r.same = Some((v, tick));
+                }
+                let yes = ready
+                    && match r.mode {
+                        Mode::AtLeast => v >= r.n,
+                        Mode::Below => v < r.n,
+                        Mode::Up => v - base >= r.n,
+                        Mode::Down => base - v >= r.n,
+                        Mode::Still => r.same.is_some_and(|(_, t)| (tick.saturating_sub(t) as i64) >= r.n),
+                    };
+                if !yes {
+                    continue;
+                }
+                r.fired += 1;
+                r.last = Some(tick);
+                r.base = Some(v);
+                r.same = Some((v, tick));
+                r.at = Some((0, tick));
+                results.push(
+                    Obj::new()
+                        .int("tick", tick as i64)
+                        .raw("cmd", &string(&format!("wait {}", r.cond)))
+                        .int("rule", r.id as i64)
+                        .int("fire", r.fired as i64)
+                        .bool("ok", true)
+                        .raw("reply", &format!("{{\"ok\":true,\"saw\":{v}}}"))
+                        .finish(),
+                );
+            }
+            let Some((i, since)) = r.at else { continue };
+            let (text, a) = &r.acts[i];
+            let build = matches!(a, Action::Build { .. });
+            let late = tick.saturating_sub(since) > patience;
+            let done = if build && built {
+                None
+            } else {
+                match a.apply(l) {
+                    Ok(out) => {
+                        if build {
+                            built = true;
+                            *last_build = Some(tick);
+                        }
+                        Some(Ok(out.json()))
+                    }
+                    Err(e) if e.starts_with("cannot afford") && !late => None,
+                    Err(e) => Some(Err(e)),
+                }
+            };
+            let Some(res) = done else { continue };
+            let o = Obj::new()
+                .int("tick", tick as i64)
+                .raw("cmd", &string(text))
+                .int("rule", r.id as i64)
+                .int("fire", r.fired as i64)
+                .int("waited", tick.saturating_sub(since) as i64);
+            results.push(match res {
+                Ok(reply) => o.bool("ok", true).raw("reply", &reply).finish(),
+                Err(err) => o.bool("ok", false).str("error", &err).finish(),
+            });
+            r.at = if i + 1 < r.acts.len() { Some((i + 1, tick + 1)) } else { None };
+        }
+    });
 }

@@ -1114,6 +1114,77 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
             let max = if req.args.len() > 1 { req.int(1, "max")?.clamp(1, 10_000) as usize } else { 1000 };
             done(schedule::results(from, max))
         }
+        "rule" => {
+            // rule [#ID] every TICKS [times N] when WHAT [below|up|down|still] N do ACTION [; ACTION...]
+            // rule: the rules; rule drop ID. (See `schedule::Rule`.)
+            layout()?;
+            let args = &req.args[..];
+            match args.first().copied() {
+                None => return done(schedule::rules()),
+                Some("drop") => {
+                    let id = req.int(1, "rule id")?;
+                    let gone = u32::try_from(id).is_ok_and(schedule::drop_rule);
+                    return done(ok().bool("dropped", gone).finish());
+                }
+                _ => {}
+            }
+            let usage = "rule [#ID] every TICKS [times N] when WHAT [below|up|down|still] N do ACTION [; ACTION...]";
+            let num = |i: usize, what: &str| -> Result<i64, String> {
+                let a = args.get(i).ok_or_else(|| format!("missing {what}: {usage}"))?;
+                shc_core::protocol::parse_int(a).ok_or_else(|| format!("not a number for {what}: {a:?}"))
+            };
+            let mut i = 0;
+            let mut id = None;
+            if let Some(n) = args[0].strip_prefix('#') {
+                id = Some(n.parse::<u32>().ok().filter(|&n| n < 1000).ok_or("a rule id is #0..=#999")?);
+                i = 1;
+            }
+            if args.get(i) != Some(&"every") {
+                return Err(usage.into());
+            }
+            let every = num(i + 1, "the cool-down")?;
+            if !(schedule::MIN_EVERY as i64..=1_000_000).contains(&every) {
+                return Err(format!("the cool-down is {}..=1000000 ticks", schedule::MIN_EVERY));
+            }
+            i += 2;
+            let mut times = None;
+            if args.get(i) == Some(&"times") {
+                let n = num(i + 1, "times")?;
+                if !(1..=1_000_000).contains(&n) {
+                    return Err("times is 1..=1000000".into());
+                }
+                times = Some(n as u32);
+                i += 2;
+            }
+            if args.get(i) != Some(&"when") {
+                return Err(usage.into());
+            }
+            let d = args[i..].iter().position(|a| *a == "do").map(|d| d + i).ok_or(usage)?;
+            let cond = args[i + 1..d].join(" ");
+            if cond.is_empty() || cond.starts_with("tick") {
+                return Err("a rule's condition is WHAT [below|up|down|still] N, as in `queue wait` (not tick)".into());
+            }
+            // The condition and the actions go through the `queue` command's own parser.
+            let line = format!("queue wait {cond}");
+            let (_, step) = schedule::capture(|| handle(&Request::parse(&line).ok_or(usage)?, store).map(|_| ()))?;
+            let schedule::Step::When { what, mode, n } = step else {
+                return Err("a rule's condition is WHAT [below|up|down|still] N (not tick)".into());
+            };
+            let joined = args[d + 1..].join(" ");
+            let mut acts = Vec::new();
+            for text in joined.split(';').map(str::trim).filter(|t| !t.is_empty()) {
+                if text.starts_with(['#']) || matches!(text.split_whitespace().next(), Some("wait" | "patience")) {
+                    return Err(format!("a rule's actions are actions, not {text:?}"));
+                }
+                let line = format!("queue {text}");
+                match schedule::capture(|| handle(&Request::parse(&line).ok_or(usage)?, store).map(|_| ()))? {
+                    (t, schedule::Step::Do(a)) => acts.push((t, a)),
+                    _ => return Err(format!("a rule's actions are actions, not {text:?}")),
+                }
+            }
+            let id = schedule::add_rule(id, every as u32, times, cond, (what, mode, n), acts)?;
+            done(ok().int("rule", id as i64).finish())
+        }
         "unload" => {
             // The game must not call into this DLL once it is gone: put the handlers back first.
             if let Ok(l) = layout() {
@@ -1179,6 +1250,7 @@ const HELP: &[&str] = &[
     "at TICK ACTION...             plan an action for right after TICK: build, delete, tax, rations, market, sleep KIND on|off, command, commandas, commandat KIND X Y ID ..., norush, aioff, pending, families, speed, snapshot [units] [buildings] [works] [detail] (offline only)",
     "commandas PLAYER ID [params]  queue a raw command as another player (replaying a recorded multiplayer game; offline only)",
     "plan [clear|arm]              the plan; clear drops it; arm runs it in this game (restart arms it from tick 0)",
+    "rule [#ID] every TICKS [times N] when WHAT [below|up|down|still] N do ACTION [; ACTION...]   a repeating rule of the plan: on every 8th tick (64th for a line of the popularity report) once its cool-down has passed (TICKS since it last fired, at least 20), if WHAT is as asked (as in queue wait; up / down / still count from its last firing or the start of the game) it fires: its actions run one a tick, in order, like a lane's (a building waits for its cost), at most N times if given. At most 16 rules of 1..=8 actions; the same #ID replaces a rule. Each firing is in the results with \"rule\": ID (the condition as a wait line, then each action with its tick). rule: list them; rule drop ID; plan clear drops them",
     "results [FROM [MAX]]          what planned actions did, in order: tick, cmd, ok, reply or error",
     "unload                        remove the agent from the game",
 ];
