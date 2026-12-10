@@ -107,6 +107,8 @@ struct Spec {
 struct State {
     spec: Option<Spec>,
     net: Option<Net>,
+    /// The action list's tree, with a tree weights file (`core::Tree`, `core::joint`).
+    tree: Option<core::Tree>,
     every: u32,
     until: u32,
     seed: u64,
@@ -231,6 +233,7 @@ impl State {
         State {
             spec: None,
             net: None,
+            tree: None,
             every: 100,
             until: 24_000,
             seed: 0,
@@ -1185,13 +1188,17 @@ fn decide(l: &'static Layout, s: &mut State, player: u32) -> Option<String> {
         s.stats.nowhere += n;
         s.stats.known_failed += n;
     }
-    let logits = net.forward(&obs);
+    let (logits, groups) = net.forward_all(&obs);
+    let scores = match &s.tree {
+        Some(tree) if net.groups > 0 => core::Scores::Tree { leaf: &logits, groups: &groups, tree, beta: net.beta as f64 },
+        _ => core::Scores::Flat(&logits),
+    };
     let mut rng = s.game.rng.take().unwrap_or(Rng(s.seed));
     let home = s.game.home.unwrap_or((200, 200));
     s.force_used |= s.force.is_some();
     let force = s.force.filter(|f| f.k == s.game.decisions);
     let mut tile = None;
-    let (a, dropped, flags) = core::draw(&logits, &mut mask, &mut rng, s.greedy, force.map(|f| f.a), |a, mask, remember_it| {
+    let (a, dropped, flags) = core::draw(&scores, &mut mask, &mut rng, s.greedy, force.map(|f| f.a), |a, mask, remember_it| {
         tile = None;
         let Act::Build { t, anchor } = spec.acts[a] else { return true };
         let ty = spec.space.types[t].0;
@@ -1233,7 +1240,7 @@ fn decide(l: &'static Layout, s: &mut State, player: u32) -> Option<String> {
     }
     s.game.decisions += 1;
     s.game.rng = Some(rng);
-    let lp = core::logp(&logits, &mask, a) as f32;
+    let lp = scores.logp(&mask, a) as f32;
     let mut rec = record(&town, obs, mask, a, lp, 0);
     rec.dropped = dropped;
     rec.flags = flags;
@@ -1521,8 +1528,21 @@ pub fn command(args: &[&str]) -> Result<String, String> {
             with(|s| {
                 let spec = s.spec.as_ref().ok_or("set the action list first (policy space ...)")?;
                 let net = Net::parse(&bytes, spec.names.len(), spec.acts.len(), spec.hash)?;
-                let r = Obj::new().bool("ok", true).int("n_obs", net.n_obs as i64).int("hash", net.hash as i64).int("h1", net.h1 as i64).int("h2", net.h2 as i64).int("params", net.p.len() as i64).finish();
+                let tree = if net.groups > 0 {
+                    let tree = core::Tree::of(&spec.texts);
+                    if tree.groups() != net.groups {
+                        return Err(format!("the weights have {} group outputs; this action list's tree has {} ({} kinds, {} groups)", net.groups, tree.groups(), tree.kinds.len(), tree.mids.len()));
+                    }
+                    Some(tree)
+                } else {
+                    None
+                };
+                let r = Obj::new().bool("ok", true).int("n_obs", net.n_obs as i64).int("hash", net.hash as i64).int("h1", net.h1 as i64).int("h2", net.h2 as i64).int("params", net.p.len() as i64);
+                // (A flat file's reply is as before trees.)
+                let r = if net.groups > 0 { r.str("net", "tree").int("groups", net.groups as i64).raw("beta", &format!("{}", net.beta)) } else { r };
+                let r = r.finish();
                 s.net = Some(net);
+                s.tree = tree;
                 Ok(r)
             })
         }
@@ -1753,6 +1773,7 @@ fn set_space(space: Space) {
     with(|s| {
         if s.spec.as_ref().is_some_and(|old| old.hash != hash) {
             s.net = None; // weights for another list
+            s.tree = None;
             s.on = false;
         }
         s.spec = Some(Spec { space, acts, texts, names, hash });
@@ -1788,6 +1809,12 @@ fn status() -> String {
             .bool("watching", s.watch.is_some())
             .bool("spec", s.spec.is_some())
             .bool("weights", s.net.is_some())
+            .str("net", match &s.net {
+                None => "none",
+                Some(n) if n.groups > 0 => "tree",
+                Some(_) => "flat",
+            })
+            .raw("beta", &s.net.as_ref().filter(|n| n.groups > 0).map_or("null".into(), |n| format!("{}", n.beta)))
             .int("every", s.every as i64)
             .int("until", s.until as i64)
             .int("seed", s.seed as i64)
