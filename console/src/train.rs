@@ -477,6 +477,9 @@ pub struct Board {
     pub insights: HashMap<String, Arc<Insights>>,
     /// Each run's rounds.jsonl (by name): only runs that learn by playing have one.
     pub rounds: HashMap<String, Arc<Vec<Round>>>,
+    /// Each run's openings by round (by name): (recorded by the trainer in openings.jsonl, else
+    /// worked out from its log; the rounds).
+    pub openings: HashMap<String, (bool, Arc<Vec<crate::openings::Round>>)>,
 }
 
 pub type Handle = Arc<Mutex<Arc<Board>>>;
@@ -759,6 +762,7 @@ pub fn poll(handle: Handle, catalog: runs::Handle, wake: impl Fn() + Send + 'sta
         let mut deep: HashMap<String, Arc<Deep>> = HashMap::new();
         let mut insights: HashMap<String, (Option<SystemTime>, Arc<Insights>)> = HashMap::new();
         let mut rounds: HashMap<String, (Option<(u64, Option<SystemTime>)>, Arc<Vec<Round>>)> = HashMap::new();
+        let mut openings: HashMap<String, (Option<(u64, Option<SystemTime>)>, (bool, Arc<Vec<crate::openings::Round>>))> = HashMap::new();
         let human = runs::runs_dir()
             .and_then(|r| r.parent().map(|p| p.join("bot").join("human-play-2-13017g.json")))
             .and_then(|p| std::fs::read(p).ok())
@@ -824,6 +828,17 @@ pub fn poll(handle: Handle, catalog: runs::Handle, wake: impl Fn() + Send + 'sta
                     }
                 }
             }
+            // openings.jsonl (a run that records its openings), read again when it grows or changes.
+            for r in &cat.runs {
+                let m = std::fs::metadata(r.dir.join("openings.jsonl")).ok();
+                let key = m.as_ref().map(|m| (m.len(), m.modified().ok()));
+                if key.is_some() && openings.get(&r.name).map(|x| x.0) != Some(key) {
+                    if let Ok(text) = std::fs::read_to_string(r.dir.join("openings.jsonl")) {
+                        openings.insert(r.name.clone(), (key, (true, Arc::new(crate::openings::read(&text)))));
+                        changed = true;
+                    }
+                }
+            }
             // The log charts: at most every few seconds a run (a live run adds a game a second),
             // and at once when a run is first seen or its index is done reading.
             for r in &cat.runs {
@@ -836,6 +851,13 @@ pub fn poll(handle: Handle, catalog: runs::Handle, wake: impl Fn() + Send + 'sta
                 if due && !r.games.is_empty() {
                     let rechecks = std::fs::read_to_string(r.dir.join("rechecks.jsonl")).map(|t| read_rechecks(&t)).unwrap_or_default();
                     deep.insert(r.name.clone(), Arc::new(deep_of(r.games.clone(), &rechecks)));
+                    // A run that does not record its openings: worked out from its log.
+                    if openings.get(&r.name).is_none_or(|o| !o.1 .0) {
+                        let worked = crate::openings::from_rows(&r.games);
+                        if !worked.is_empty() {
+                            openings.insert(r.name.clone(), (None, (false, Arc::new(worked))));
+                        }
+                    }
                     deep_seen.insert(r.name.clone(), (key, std::time::Instant::now()));
                     changed = true;
                 }
@@ -868,7 +890,7 @@ pub fn poll(handle: Handle, catalog: runs::Handle, wake: impl Fn() + Send + 'sta
                 // name up to its first '-') from the last name down, a family's runs by name.
                 let family = |n: &str| n.split('-').next().unwrap_or("").to_string();
                 all.sort_by(|a, b| family(&b.name).cmp(&family(&a.name)).then(a.name.cmp(&b.name)));
-                *handle.lock().unwrap() = Arc::new(Board { runs: all, deep: deep.clone(), human_act: human, insights: insights.iter().map(|(k, v)| (k.clone(), v.1.clone())).collect(), rounds: rounds.iter().map(|(k, v)| (k.clone(), v.1.clone())).collect() });
+                *handle.lock().unwrap() = Arc::new(Board { runs: all, deep: deep.clone(), human_act: human, insights: insights.iter().map(|(k, v)| (k.clone(), v.1.clone())).collect(), rounds: rounds.iter().map(|(k, v)| (k.clone(), v.1.clone())).collect(), openings: openings.iter().map(|(k, v)| (k.clone(), v.1.clone())).collect() });
                 wake();
             }
             std::thread::sleep(Duration::from_millis(3000));
@@ -906,7 +928,7 @@ mod tests {
                 checks[k] = [100 * p, *p];
             }
         }
-        runs::GameRow { id, off: 0, len: 0, score, gold: 0, people: 0, peak: 0, failed, parent: -1, ops: "".into(), steps, act, checks, extra: Box::new([]) }
+        runs::GameRow { id, off: 0, len: 0, score, gold: 0, people: 0, peak: 0, failed, parent: -1, ops: "".into(), steps, act, checks, extra: Box::new([]), opening: "".into() }
     }
 
     #[test]

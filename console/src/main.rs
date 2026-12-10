@@ -30,6 +30,7 @@ mod data;
 mod frames;
 mod man;
 mod names;
+mod openings;
 mod runs;
 mod score;
 mod story;
@@ -490,6 +491,17 @@ fn series_cli(run: &str) -> Result<String, String> {
     tail("kept%", &c.success, &mut out);
     tail("kept% slow", &c.success_slow, &mut out);
     let _ = writeln!(out, "bursts           {} covering {:.1}% of games, {} of {} new bests inside: {:?}", c.bursts.len(), c.burst_bests.1, c.burst_bests.0, c.bests.len(), c.bursts.iter().take(12).collect::<Vec<_>>());
+    // Openings: recorded (openings.jsonl), else worked out from the log; the latest round's.
+    let (recorded, rounds) = match std::fs::read_to_string(dir.join("openings.jsonl")) {
+        Ok(t) => (true, openings::read(&t)),
+        Err(_) => (false, openings::from_rows(&games)),
+    };
+    if let Some(r) = rounds.last() {
+        let _ = writeln!(out, "openings         {} rounds ({}); round {}: {} games, {} openings, mean {:.2}", rounds.len(), if recorded { "recorded" } else { "from the log" }, r.round, r.n(), r.distinct(), r.mean());
+        for f in &r.families {
+            let _ = writeln!(out, "  {:5.1}%  {:5}  mean {:6.2}  best {:6.2}  {}{}", 100.0 * f.share, f.n, f.mean, f.best, f.name, f.kinds.map(|k| format!(" ({k} openings)")).unwrap_or_default());
+        }
+    }
     if let Some(v) = std::fs::read(dir.join("insights.json")).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()) {
         let i = train::read_insights(&v);
         let _ = writeln!(out, "insights         {} games, top cut {:.2} ({} / {})", i.games, i.top_cut, i.top_n, i.rest_n);

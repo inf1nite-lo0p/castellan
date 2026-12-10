@@ -91,6 +91,8 @@ pub struct GameRow {
     pub checks: [[i32; 2]; CHECKS],
     /// The run's parts beyond gold and people (`Scale::extra_parts`), as text ("-": not in the line).
     pub extra: Box<[Box<str>]>,
+    /// A game a network played: its opening (openings.rs; "" for a plan search's game).
+    pub opening: Box<str>,
 }
 
 /// Checkpoints in a game (summary.checks): every 2,400 ticks of 24,000.
@@ -100,7 +102,7 @@ pub const CHECK_TICKS: i64 = 2400;
 impl GameRow {
     /// A line that did not read: kept so it is not read again.
     fn blank(off: u64, len: u32) -> GameRow {
-        GameRow { id: -1, off, len, score: 0.0, gold: 0, people: 0, peak: 0, failed: 0, parent: -1, ops: "".into(), steps: -1, act: [-1; 2], checks: [[-1; 2]; CHECKS], extra: Box::new([]) }
+        GameRow { id: -1, off, len, score: 0.0, gold: 0, people: 0, peak: 0, failed: 0, parent: -1, ops: "".into(), steps: -1, act: [-1; 2], checks: [[-1; 2]; CHECKS], extra: Box::new([]), opening: "".into() }
     }
 }
 
@@ -377,6 +379,7 @@ fn row_of(line: &[u8], off: u64, scale: &Scale) -> Option<GameRow> {
         act: act_of(&e["diag"]),
         checks: checks_of(sum),
         extra: scale.extra_parts().iter().map(|p| score::text_of(score::at(&e, &p.at)).replace(['\t', '\n', '\u{1f}'], " ").into_boxed_str()).collect(),
+        opening: if e["what"].is_string() { crate::openings::opening(&e["genome"]["timed"]).replace(['\t', '\n'], " ").into() } else { "".into() },
     })
 }
 
@@ -384,18 +387,23 @@ fn row_of(line: &[u8], off: u64, scale: &Scale) -> Option<GameRow> {
 const CACHE_VERSION: u32 = 3;
 
 /// A row as a line of the cache: its fields by tabs; a run with parts beyond gold and people has
-/// one field more before the last (them, split by \u{1f}).
-fn row_line(r: &GameRow, extras: usize) -> String {
+/// one field more before the last (them, split by \u{1f}), and a run that learns by playing one
+/// more (the game's opening).
+fn row_line(r: &GameRow, extras: usize, openings: bool) -> String {
     let checks = r.checks.iter().map(|c| format!("{},{}", c[0], c[1])).collect::<Vec<_>>().join(",");
-    let extra = if extras > 0 { format!("{}\t", r.extra.join("\u{1f}")) } else { String::new() };
+    let mut extra = if extras > 0 { format!("{}\t", r.extra.join("\u{1f}")) } else { String::new() };
+    if openings {
+        extra.push_str(&r.opening);
+        extra.push('\t');
+    }
     format!(
         "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{extra}{}\n",
         r.id, r.off, r.len, r.score, r.gold, r.people, r.peak, r.failed, r.parent, r.steps, r.act[0], r.act[1], checks, r.ops
     )
 }
 
-fn parse_row_line(l: &str, extras: usize) -> Option<GameRow> {
-    let n = if extras > 0 { 15 } else { 14 };
+fn parse_row_line(l: &str, extras: usize, openings: bool) -> Option<GameRow> {
+    let n = 14 + (extras > 0) as usize + openings as usize;
     let f: Vec<&str> = l.splitn(n, '\t').collect();
     if f.len() < n {
         return None;
@@ -427,6 +435,7 @@ fn parse_row_line(l: &str, extras: usize) -> Option<GameRow> {
         checks,
         ops: f[n - 1].trim_end().into(),
         extra,
+        opening: if openings { f[n - 2].into() } else { "".into() },
     })
 }
 
@@ -440,17 +449,21 @@ pub struct Index {
     fingerprint: u64,
     /// The run's scale the rows were read on (its parts beyond gold and people are in the rows).
     pub scale: Arc<Scale>,
+    /// A run that learns by playing (rounds.jsonl beside its log): its rows keep each game's opening.
+    openings: bool,
 }
 
 impl Index {
     pub fn open(log: PathBuf, cache: PathBuf, scale: Arc<Scale>) -> Index {
         let fingerprint = Self::fingerprint_of(&log);
-        let mut ix = Index { log, cache, rows: Vec::new(), indexed: 0, fingerprint, scale };
+        let openings = log.parent().is_some_and(|d| d.join("rounds.jsonl").is_file());
+        let mut ix = Index { log, cache, rows: Vec::new(), indexed: 0, fingerprint, scale, openings };
         if let Ok(text) = std::fs::read_to_string(&ix.cache) {
             let mut lines = text.lines();
             if lines.next() == Some(&ix.header()) {
                 let n = ix.extras();
-                ix.rows = lines.filter_map(|l| parse_row_line(l, n)).collect();
+                let o = ix.openings;
+                ix.rows = lines.filter_map(|l| parse_row_line(l, n, o)).collect();
                 ix.indexed = ix.rows.last().map(|r| r.off + r.len as u64 + 1).unwrap_or(0);
             }
         }
@@ -466,7 +479,7 @@ impl Index {
     fn header(&self) -> String {
         let at: Vec<&str> = self.scale.extra_parts().iter().map(|p| p.at.as_str()).collect();
         let parts = if at.is_empty() { String::new() } else { format!(" parts {:016x}", fnv(at.join(" ").as_bytes())) };
-        format!("shc-console-index {CACHE_VERSION} {:016x}{parts}", self.fingerprint)
+        format!("shc-console-index {CACHE_VERSION} {:016x}{parts}{}", self.fingerprint, if self.openings { " openings" } else { "" })
     }
 
     fn fingerprint_of(log: &Path) -> u64 {
@@ -517,7 +530,7 @@ impl Index {
             let body = body.strip_suffix(b"\r").unwrap_or(body);
             // A line that does not read is kept as a row of no game, so it is not read again.
             let row = row_of(body, off, &self.scale).unwrap_or_else(|| GameRow::blank(off, body.len() as u32));
-            pending.push_str(&row_line(&row, self.extras()));
+            pending.push_str(&row_line(&row, self.extras(), self.openings));
             self.rows.push(row);
             added += 1;
             if added % 4000 == 0 {

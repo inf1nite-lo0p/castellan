@@ -538,6 +538,9 @@ pub fn from_log_on(e: &Value, run: &str, setup: Option<&Setup>, scale: std::sync
         let pid = i(&sum["pid"]).map(|p| format!(" in game window {p}")).unwrap_or_default();
         fact("played", format!("in {secs:.1} s{pid}"));
     }
+    if e["what"].is_string() {
+        fact("opening", format!("{} (the kinds built most in the first {} ticks)", crate::openings::opening(&e["genome"]["timed"]), commas(crate::openings::UNTIL)));
+    }
     if let Some(t) = e["t"].as_f64() {
         fact("logged", format!("{} into the session", hours(t)));
     }

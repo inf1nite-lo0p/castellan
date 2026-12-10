@@ -62,6 +62,8 @@ struct Item {
     score: Option<f32>,
     scale: Arc<Scale>,
     extra: Box<[Box<str>]>,
+    /// A game a network played: its opening ("" else).
+    opening: Box<str>,
     gold: i64,
     people: i64,
     peak: Option<i64>,
@@ -210,6 +212,7 @@ impl Browser {
                     score: f.score.map(|v| v as f32),
                     scale: cat.scale(&f.run),
                     extra: Box::new([]),
+                    opening: "".into(),
                     gold: f.gold,
                     people: f.people,
                     peak: f.peak,
@@ -248,6 +251,7 @@ impl Browser {
                     score: Some(g.score),
                     scale: scale.clone(),
                     extra: g.extra.clone(),
+                    opening: g.opening.clone(),
                     gold: g.gold as i64,
                     people: g.people as i64,
                     peak: Some(g.peak as i64),
@@ -261,7 +265,7 @@ impl Browser {
         if !q.is_empty() {
             let words: Vec<&str> = q.split_whitespace().collect();
             list.retain(|it| {
-                let hay = format!("{} {} g{} {} {}", it.title.to_lowercase(), it.run, it.game.map(|g| g.to_string()).unwrap_or_default(), it.kind.label(), key_name(&it.key));
+                let hay = format!("{} {} g{} {} {} {}", it.title.to_lowercase(), it.run, it.game.map(|g| g.to_string()).unwrap_or_default(), it.kind.label(), key_name(&it.key), it.opening.to_lowercase());
                 words.iter().all(|w| match w.parse::<i64>() {
                     Ok(n) => it.game == Some(n) || hay.contains(w),
                     Err(_) => hay.contains(w),
@@ -444,7 +448,7 @@ impl Browser {
             ui.label(RichText::new("The trainer's runs folder was not found (set SHC_RUNS or --runs): only saved replays are listed.").color(DIM).small());
         }
         ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Search: game number, 'most gold', 'bread', 'aim_food'...").desired_width(ui.available_width() - 150.0));
+            ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Search: game number, 'most gold', 'bread', 'aim_food', an opening...").desired_width(ui.available_width() - 150.0));
             ui.label(RichText::new("score ≥").color(DIM)).on_hover_text("On each run's own scale");
             ui.add(egui::DragValue::new(&mut self.min_score).range(0.0..=100_000.0).speed(0.5).max_decimals(1));
         });
@@ -535,6 +539,7 @@ impl Browser {
                 let it = &self.list[k];
                 let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), row), Sense::click());
                 let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                let resp = if it.opening.is_empty() { resp } else { resp.on_hover_text(format!("opening: {}", it.opening)) };
                 let p = ui.painter_at(rect);
                 let on = Some(k) == at;
                 if on {
@@ -1090,6 +1095,9 @@ mod tests {
             std::fs::write(dir.join("settings.json"), s.to_string()).unwrap();
         }
         std::fs::write(dir.join("games.jsonl"), lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+        if lines.iter().any(|l| l["what"].is_string()) {
+            std::fs::write(dir.join("rounds.jsonl"), "").unwrap();
+        }
         let scale = Arc::new(crate::score::of_dir(&dir));
         let mut ix = runs::Index::open(dir.join("games.jsonl"), root.join("index").join(format!("{name}.tsv")), scale.clone());
         ix.update(|_| {}).unwrap();
@@ -1111,8 +1119,8 @@ mod tests {
         (run, scale)
     }
 
-    fn rows(b: &Browser, run: &str) -> Vec<(i64, Option<f32>, i64, i64, Vec<String>)> {
-        b.list.iter().filter(|it| it.run == run).map(|it| (it.game.unwrap(), it.score, it.gold, it.people, it.extra.iter().map(|t| t.to_string()).collect())).collect()
+    fn rows(b: &Browser, run: &str) -> Vec<(i64, Option<f32>, i64, i64, Vec<String>, String)> {
+        b.list.iter().filter(|it| it.run == run).map(|it| (it.game.unwrap(), it.score, it.gold, it.people, it.extra.iter().map(|t| t.to_string()).collect(), it.opening.to_string())).collect()
     }
 
     #[test]
@@ -1124,7 +1132,10 @@ mod tests {
             fixture(&root, "old2", None, &[json!({"id": 0, "score": [13017, 304]}), json!({"id": 1, "score": [5000, 120]})]),
             // A plan search with its own scores and search settings (no goal).
             fixture(&root, "gp3", Some(json!({"near_all": 40})), &[json!({"id": 0, "score": [30.02, 5866, 60]}), json!({"id": 1, "score": [44.5, 9000, 100]})]),
-            fixture(&root, "ppl", Some(json!({"goal": "people", "army": false})), &[json!({"id": 0, "score": [32.24, 59, 98]}), json!({"id": 1, "score": [50.0, 3000, 152]})]),
+            fixture(&root, "ppl", Some(json!({"goal": "people", "army": false})), &[
+                json!({"id": 0, "score": [32.24, 59, 98], "what": "round 0 · 2 moves", "genome": {"timed": [[10, ["build", 54, 1, 1]], [20, ["build", 51, 1, 1]]]}}),
+                json!({"id": 1, "score": [50.0, 3000, 152], "what": "round 0 · 1 moves", "genome": {"timed": [[10, ["build", 56, 1, 1]]]}}),
+            ]),
             fixture(&root, "arm", Some(json!({"army": true, "score": block("army")})), &[
                 json!({"id": 0, "score": [16.0, 1280, 26], "army": {"archers": 16, "post": 1, "short": "gold"}}),
                 json!({"id": 1, "score": [0.0, 24, 4], "army": {"archers": 0, "post": 0, "short": "post"}}),
@@ -1155,6 +1166,8 @@ mod tests {
         assert!((s[0].1.unwrap() - 100.0).abs() < 0.01 && (s[1].1.unwrap() - 39.19).abs() < 0.01, "{s:?}");
         assert_eq!(one("gp3").iter().map(|r| (r.0, r.1)).collect::<Vec<_>>(), vec![(1, Some(44.5)), (0, Some(30.02))]);
         assert_eq!(one("ppl").iter().map(|r| (r.0, r.1)).collect::<Vec<_>>(), vec![(1, Some(50.0)), (0, Some(32.24))]);
+        assert_eq!(one("ppl").into_iter().map(|r| r.5).collect::<Vec<_>>(), vec!["Quarry".to_string(), "Hovel + Woodcutter's Hut".to_string()]);
+        assert_eq!(crate::openings::from_rows(&cat.run("ppl").unwrap().games)[0].distinct(), 2);
         let a = one("arm");
         assert_eq!(a.iter().map(|r| (r.0, r.1, r.4.clone())).collect::<Vec<_>>(), vec![(0, Some(16.0), vec!["1".into(), "gold".into()]), (1, Some(0.0), vec!["0".into(), "post".into()])]);
         let w = one("wlth");
