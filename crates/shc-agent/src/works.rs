@@ -95,6 +95,10 @@ pub struct Work {
     pub loaded: i64,
     /// Looks that found a worker at a store.
     pub at_store: i64,
+    /// Goods a worker brought to a store that did not fit (the pile full, or holding another
+    /// good): carried in less what the store took.
+    pub dropped: i64,
+    pub dropped_good: &'static str,
 }
 
 struct Book {
@@ -228,6 +232,10 @@ pub fn tick(l: &Layout, tick: i64) {
                         r
                     };
                     got = if kind == OX { d * each } else { fits(d * each) };
+                    if kind != OX && got < d * each {
+                        w.dropped_good = good;
+                        w.dropped += d * each - got.max(0);
+                    }
                 }
                 if got > 0 {
                     w.good = good;
@@ -379,6 +387,22 @@ pub fn by_kind() -> Vec<(i64, [i64; 4])> {
         e[3] += w.delivered;
     }
     out.into_iter().collect()
+}
+
+/// Goods thrown away at full stores so far this game, by good name.
+pub fn dropped() -> Vec<(&'static str, i64)> {
+    let Ok(book) = BOOK.lock() else { return Vec::new() };
+    let Some(b) = book.as_ref() else { return Vec::new() };
+    let mut out: std::collections::BTreeMap<&'static str, i64> = Default::default();
+    for w in b.works.values().filter(|w| w.dropped > 0) {
+        *out.entry(w.dropped_good).or_insert(0) += w.dropped;
+    }
+    out.into_iter().collect()
+}
+
+/// The tick of the last delivery of the building with this stamp (0: none yet).
+pub fn last(stamp: i32) -> i64 {
+    BOOK.lock().ok().and_then(|b| b.as_ref().and_then(|b| b.works.get(&stamp).map(|w| w.last))).unwrap_or(0)
 }
 
 /// The tick of the first delivery of the building with this stamp (0: none yet).

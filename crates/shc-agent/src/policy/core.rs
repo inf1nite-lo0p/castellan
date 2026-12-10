@@ -122,8 +122,14 @@ pub struct Space {
     pub layout: bool,
     /// `policy wealth on`: the input `wealth:goods` (appended last, after the layout's).
     pub wealth: bool,
-    /// `policy info on`: the info inputs (`INFO`; appended last, after `wealth:goods`).
+    /// `policy info on`: the info inputs (`info_names`, `info::names`; appended last, after
+    /// `wealth:goods`), and the older inputs that carry nothing left out (`info::keep_legacy`).
     pub info: bool,
+    /// Per type, read from the game when the space is set (used with `info` only): whether it
+    /// takes workers, its footprint's side, its cost (wood, stone, iron, pitch, gold).
+    pub workers: Vec<bool>,
+    pub sizes: Vec<i32>,
+    pub costs: Vec<[i64; 5]>,
 }
 
 impl Space {
@@ -384,6 +390,8 @@ pub struct Town {
     pub moves: [Option<(&'static str, i64)>; 4],
     /// Decisions since the last build, tax, rations, market move, and since people changed.
     pub since: [Option<i64>; 5],
+    /// The second part (`info::More`).
+    pub more: super::info::More,
 }
 
 /// The window of the info flows, in ticks.
@@ -657,7 +665,10 @@ pub fn obs_names(s: &Space) -> Vec<String> {
         v.push("wealth:goods".to_string());
     }
     if s.info {
+        let s0 = Space { info: false, ..s.clone() };
+        v.retain(|n| super::info::keep_legacy(&s0, n));
         v.extend(info_names(s));
+        v.extend(super::info::names(s));
     }
     v
 }
@@ -682,7 +693,7 @@ pub fn walk_slot(anchor: usize) -> usize {
 }
 
 /// ln(1 + |x|) / ln(1 + cap), with x's sign: 0..1 for 0..cap, growing slowly past it.
-fn slog(x: i64, cap: f64) -> f32 {
+pub fn slog(x: i64, cap: f64) -> f32 {
     let v = (x.unsigned_abs() as f64).ln_1p() / cap.ln_1p();
     (if x < 0 { -v } else { v }) as f32
 }
@@ -822,7 +833,11 @@ pub fn observe(s: &Space, t: &Town) -> Vec<f32> {
         v.push((t.wealth_goods / 100000.0) as f32);
     }
     if s.info {
+        let keep: Vec<bool> = obs_names(&Space { info: false, ..s.clone() }).iter().map(|n| super::info::keep_legacy(s, n)).collect();
+        let mut k = keep.iter();
+        v.retain(|_| *k.next().unwrap_or(&true));
         v.extend(info_values(s, t));
+        v.extend(super::info::values(s, t));
     }
     v
 }
@@ -1594,6 +1609,9 @@ mod tests {
             layout: false,
             wealth: false,
             info: false,
+            workers: vec![],
+            sizes: vec![],
+            costs: vec![],
         }
     }
 
@@ -2031,6 +2049,9 @@ mod tests {
             layout: false,
             wealth: false,
             info: false,
+            workers: vec![],
+            sizes: vec![],
+            costs: vec![],
         }
     }
 
@@ -2208,10 +2229,15 @@ mod tests {
         let (n1, a1, h1) = spec_of(&all);
         assert_eq!(a1, a0);
         assert_ne!(h0, h1);
-        assert_eq!(&n1[..n0.len()], &n0[..]);
-        assert_eq!(n0.last().map(|x| x.as_str()), Some("wealth:goods"));
-        let new = &n1[n0.len()..];
-        assert_eq!(new, &info_names(&all)[..]);
+        // The older inputs that stay, in their order; then the info inputs, then the second part.
+        let kept: Vec<String> = n0.iter().filter(|n| super::super::info::keep_legacy(&all, n)).cloned().collect();
+        assert_eq!(&n1[..kept.len()], &kept[..]);
+        assert_eq!(kept.last().map(|x| x.as_str()), Some("wealth:goods"));
+        let both = &n1[kept.len()..];
+        let first = info_names(&all);
+        assert_eq!(&both[..first.len()], &first[..]);
+        assert_eq!(&both[first.len()..], &super::super::info::names(&all)[..]);
+        let new = &both[..first.len()];
         let g = all.goods.len();
         let special: Vec<i32> = special_types(&all).iter().map(|&i| all.types[i].0).collect();
         assert!(!special.is_empty() && special.iter().all(|t| [56, 90, 70, 71, 72, 73].contains(t)));

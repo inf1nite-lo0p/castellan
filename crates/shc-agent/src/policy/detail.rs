@@ -111,6 +111,7 @@ pub(super) struct Snap {
     /// standing trees in the home box.
     ledger: Vec<[i64; 5]>,
     trees: i64,
+    dropped: Vec<(&'static str, i64)>,
 }
 
 /// Standing trees in the box of radius `r` round `home`.
@@ -121,11 +122,11 @@ pub(super) fn trees_in(home: (i32, i32), r: i32) -> i64 {
 fn snap(l: &Layout, player: Option<u32>, info: Option<((i32, i32), i32)>) -> Snap {
     let (arrived, left, lost, lost_by) = crate::people::comings();
     let (people, gold) = player.map_or((0, 0), |p| (crate::schedule::look(l, p, crate::schedule::What::People).unwrap_or(0), crate::server::stock(l, p, l.good_gold).0));
-    let (ledger, trees) = match info {
-        Some((home, r)) => (crate::ledger::lines(), trees_in(home, r)),
-        None => (Vec::new(), 0),
+    let (ledger, trees, dropped) = match info {
+        Some((home, r)) => (crate::ledger::lines(), trees_in(home, r), crate::works::dropped()),
+        None => (Vec::new(), 0, Vec::new()),
     };
-    Snap { works: crate::works::by_kind(), arrived, left, lost, lost_by, people, gold, ledger, trees }
+    Snap { works: crate::works::by_kind(), arrived, left, lost, lost_by, people, gold, ledger, trees, dropped }
 }
 
 /// Keep the totals at this tick if it is a window step. Tick hook.
@@ -140,7 +141,7 @@ pub(super) fn keep_totals(l: &Layout, game: &mut Game, tick: i64, info: Option<i
         // as at the first step. The ledger's counts start at 0.)
         let first = snap(l, crate::server::local_player(l).ok(), info);
         let ledger = vec![[0; 5]; first.ledger.len()];
-        game.start = Some(Snap { works: Vec::new(), arrived: 0, left: 0, lost: 0, lost_by: Vec::new(), ledger, ..first });
+        game.start = Some(Snap { works: Vec::new(), arrived: 0, left: 0, lost: 0, lost_by: Vec::new(), ledger, dropped: Vec::new(), ..first });
     }
     game.totals.push_back((tick, snap(l, crate::server::local_player(l).ok(), info)));
     // (Kept: everything a reading may still need, the newest at or before now - WINDOW, and
@@ -281,6 +282,9 @@ pub(super) fn read(l: &Layout, player: u32, sp: &Space, game: &mut Game, r_home:
         t.gold_win = [d(gold, 0), d(gold, 1), d(gold, 2), d(gold, 3), d(gold, 4)];
         t.trees_reach = now_all.trees;
         t.trees_change = now_all.trees - btrees;
+        let bd = base.as_ref().filter(|b| !b.ledger.is_empty()).map(|b| b.dropped.clone()).unwrap_or_default();
+        let by = |v: &[(&'static str, i64)], name: &str| v.iter().find(|e| e.0 == name).map_or(0, |e| e.1);
+        t.more.dropped = sp.goods.iter().map(|g| by(&now_all.dropped, &g.0) - by(&bd, &g.0)).collect();
     }
     let total = |v: &[(i64, [i64; 4])], k: i64| v.iter().find(|e| e.0 == k).map_or([0; 4], |e| e.1);
     let stores: Vec<Vec<(i64, i64, i64)>> = STORES

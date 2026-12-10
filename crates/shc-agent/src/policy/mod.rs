@@ -47,6 +47,7 @@
 pub mod core;
 mod detail;
 mod layout;
+pub mod info;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io::Write;
@@ -182,6 +183,9 @@ struct Game {
     people_seen: Option<i64>,
     people_changed: Option<i64>,
     sites: Option<(u64, Vec<i64>)>,
+    /// `policy until`, and the tick each of his buildings (by stamp) was first seen.
+    until: i64,
+    seen_at: BTreeMap<i32, i64>,
     last: Option<(i32, i32)>,
     out: VecDeque<(Record, Option<Check>)>,
     /// Teacher: the "nothing" record of the last decision tick, written if the plan does nothing
@@ -518,6 +522,7 @@ fn read_town(l: &Layout, player: u32, spec: &Spec, game: &mut Game, r_home: i32,
     if sp.info {
         let t0 = Instant::now();
         read_info(l, player, sp, game, r_home, &b, &mut t, stats);
+        read_more(l, player, sp, game, r_home, &anchors, &mut t);
         stats.info_ns += t0.elapsed().as_nanos() as u64;
         stats.info_reads += 1;
     }
@@ -530,6 +535,15 @@ fn read_town(l: &Layout, player: u32, spec: &Spec, game: &mut Game, r_home: i32,
     }
     stats.reads += 1;
     (t, anchors, b)
+}
+
+/// The observation, made after the mask: with `policy info` on, what the mask allows is an input
+/// (`info::note_mask`). Neither depends on the other otherwise.
+fn observe_masked(sp: &Space, acts: &[Act], mask: &[bool], town: &mut Town) -> Vec<f32> {
+    if sp.info {
+        info::note_mask(sp, acts, mask, town);
+    }
+    core::observe(sp, town)
 }
 
 /// A move made at `tick` (policy or plan; not `nothing`): the info memory.
@@ -586,6 +600,103 @@ fn read_info(l: &Layout, player: u32, sp: &Space, game: &mut Game, r_home: i32, 
         stats.info_sites += 1;
     }
     t.sites = game.sites.as_ref().map(|c| c.1.clone()).unwrap_or_default();
+}
+
+/// The second part of the info inputs (`info::More`) but the mask's (`info::note_mask`) and the
+/// window's (`detail::read`). Game thread.
+fn read_more(l: &Layout, player: u32, sp: &Space, game: &mut Game, r_home: i32, anchors: &Anchors, t: &mut Town) {
+    use crate::building::{read as field, Field};
+    let m = &mut t.more;
+    let goods: Vec<u32> = sp.goods.iter().map(|g| g.1).collect();
+    let (room, _) = pile_room(l, player);
+    m.store_room = goods.iter().map(|&g| room.get(g as usize).map_or(0, |&r| r % 1_000_000)).collect();
+    (m.piles_empty, m.granary_room, m.armory_room) = (game.empty_piles, t.granary_room, t.armory_room);
+    m.pending = goods.iter().map(|&g| l.addr(player, l.goods_pending + 4 * g).and_then(|a| Ty::I32.read(a)).unwrap_or(0)).collect();
+    let pf = l.popularity;
+    let read = |off: u32| l.addr(player, off).and_then(|a| Ty::I32.read(a)).unwrap_or(0);
+    (m.religion, m.inns, m.good_things, m.bad_things) = (read(pf.religion), read(pf.inns), read(pf.good_things), read(pf.bad_things));
+    (m.housing, m.jobs, m.until) = (t.housing, t.jobs, game.until);
+    m.animals = crate::nature::animal_count(l);
+    m.norush_left = Ty::I32.read(l.norush_left).unwrap_or(0);
+    m.idle_longest = t.idle_longest;
+    m.own10 = t.own10;
+    let name_id = |n: &str| l.goods.iter().find(|g| g.name == n).map(|g| g.id);
+    for (k, n) in ["wood", "stone", "iron", "pitch"].iter().enumerate() {
+        m.have[k] = name_id(n).map_or(0, |g| crate::server::stock(l, player, g).1);
+    }
+    m.have[4] = t.gold;
+    // His buildings: what lies at them, who works, crops, drink, sleepers.
+    let wt = info::work_types(sp);
+    m.works = vec![info::Works::default(); wt.len()];
+    m.at_sites = vec![0; goods.len()];
+    let (mut inns_dry, mut drink, mut asleep_jobs) = (0, 0, 0);
+    let mut crops = [(0f32, 0f32, 0i64); 2];
+    let mut lasts: Vec<i64> = vec![0; wt.len()];
+    let stone = name_id("stone");
+    let now = t.tick;
+    let last = Ty::I32.read(l.buildings).unwrap_or(0).clamp(0, 10_000) as u32;
+    for id in 1..=last {
+        let r = l.buildings + id * l.building_stride;
+        if w16(r + l.building.owner) != player as i64 {
+            continue;
+        }
+        let (kind, need, have) = (w16(r + l.building.kind), w16(r + l.building.workers_need), w16(r + l.building.workers_have));
+        if need <= 0 {
+            continue;
+        }
+        let stamp = Ty::I32.read(r + l.building.stamp).unwrap_or(0) as i32;
+        for (g, &gid) in goods.iter().enumerate() {
+            m.at_sites[g] += field(l, id, Field::Held(gid)).max(0);
+        }
+        if kind == 20 {
+            if let Some(g) = stone.and_then(|s| goods.iter().position(|&x| x == s)) {
+                m.at_sites[g] += field(l, id, Field::Waiting).max(0);
+            }
+        }
+        let sleeping = field(l, id, Field::Asleep) != 0;
+        if sleeping {
+            asleep_jobs += need;
+        }
+        if kind == 22 {
+            let d = field(l, id, Field::Drink);
+            drink += d.max(0);
+            inns_dry += (d <= 1) as i64;
+        }
+        if let Some(k) = info::CROPS.iter().position(|c| c.0 == kind) {
+            crops[k].0 += field(l, id, Field::Crop) as f32 / info::CROPS[k].1;
+            crops[k].1 += (field(l, id, Field::Phase) == 2) as u8 as f32;
+            crops[k].2 += 1;
+        }
+        let Some(j) = wt.iter().position(|&i| sp.types[i].1 == kind) else { continue };
+        let seen = *game.seen_at.entry(stamp).or_insert(now);
+        let w = &mut m.works[j];
+        let working = field(l, id, Field::Working) != 0;
+        w.n += 1;
+        w.working += working as i64;
+        w.starved += (have > 0 && !working && !sleeping && field(l, id, Field::Waiting) == 0) as i64;
+        let (delivered, _) = crate::works::done(stamp);
+        w.delivered += delivered;
+        w.age += now - seen;
+        w.never += (delivered == 0) as i64;
+        w.youngest = if w.n == 1 { now - seen } else { w.youngest.min(now - seen) };
+        lasts[j] = lasts[j].max(crate::works::last(stamp));
+    }
+    for (j, w) in m.works.iter_mut().enumerate() {
+        w.since = (lasts[j] > 0).then(|| now - lasts[j]);
+    }
+    (m.inns_dry, m.drink, m.jobs_asleep) = (inns_dry, drink, asleep_jobs);
+    for k in 0..2 {
+        let n = crops[k].2.max(1) as f32;
+        m.crops[k] = (crops[k].0 / n, crops[k].1 / n);
+    }
+    // The largest free square near each anchor with a point.
+    let home = game.home.unwrap_or((200, 200));
+    let points: Vec<Option<(i32, i32)>> = anchors[..core::PLACE_ANCHORS].to_vec();
+    let free = |x: i32, y: i32| crate::land::on_map(x, y) && crate::land::building_at(x, y) == 0 && crate::land::walk(x, y) != 0;
+    let rooms = info::rooms(home, r_home, NEAR, &points, free);
+    for (a, r) in rooms.into_iter().enumerate() {
+        m.room[a] = r;
+    }
 }
 
 /// How many more buildings of special-ground type `ty` could stand at home now: its ground's
@@ -1263,6 +1374,7 @@ pub fn tick(l: &'static Layout, tick: i64) {
         s.game.seen = tick;
         let info = s.spec.as_ref().is_some_and(|sp| sp.space.info).then_some(s.home);
         s.game.every = s.every.max(1) as i64;
+        s.game.until = s.until as i64;
         detail::keep_totals(l, &mut s.game, tick, info);
         if !s.game.out.is_empty() {
             flush(l, s, tick, false);
@@ -1285,8 +1397,7 @@ pub fn tick(l: &'static Layout, tick: i64) {
             }
             s.game.acted = false;
             if let Some(spec) = s.spec.as_ref() {
-                let (town, anchors, b) = read_town(l, player, spec, &mut s.game, s.home, &mut s.stats);
-                let obs = core::observe(&spec.space, &town);
+                let (mut town, anchors, b) = read_town(l, player, spec, &mut s.game, s.home, &mut s.stats);
                 let mut mask = core::mask(&spec.acts, &town);
                 s.stats.known_failed += drop_known(spec, &mut s.game, &anchors, &b, s.home, town.tick, &mut mask);
                 if s.prefilter {
@@ -1294,6 +1405,7 @@ pub fn tick(l: &'static Layout, tick: i64) {
                     s.stats.nowhere += n;
                     s.stats.known_failed += n;
                 }
+                let obs = observe_masked(&spec.space, &spec.acts, &mask, &mut town);
                 s.game.noop = Some(record(&town, obs, mask, 0, 0.0, 2));
             }
             return Vec::new();
@@ -1367,8 +1479,7 @@ fn check_of(l: &Layout, a: &Action, out: &Outcome, tick: i64) -> Option<Check> {
 fn decide(l: &'static Layout, s: &mut State, player: u32) -> Option<String> {
     let t0 = Instant::now();
     let (Some(spec), Some(net)) = (s.spec.as_ref(), s.net.as_ref()) else { return None };
-    let (town, anchors, b) = read_town(l, player, spec, &mut s.game, s.home, &mut s.stats);
-    let obs = core::observe(&spec.space, &town);
+    let (mut town, anchors, b) = read_town(l, player, spec, &mut s.game, s.home, &mut s.stats);
     let mut mask = core::mask(&spec.acts, &town);
     s.stats.known_failed += drop_known(spec, &mut s.game, &anchors, &b, s.home, town.tick, &mut mask);
     if s.prefilter {
@@ -1377,6 +1488,7 @@ fn decide(l: &'static Layout, s: &mut State, player: u32) -> Option<String> {
         s.stats.nowhere += n;
         s.stats.known_failed += n;
     }
+    let obs = observe_masked(&spec.space, &spec.acts, &mask, &mut town);
     let (logits, groups) = net.forward_all(&obs);
     let scores = match &s.tree {
         Some(tree) if net.groups > 0 => core::Scores::Tree { leaf: &logits, groups: &groups, tree, beta: net.beta as f64 },
@@ -1536,8 +1648,7 @@ pub fn before(l: &'static Layout, a: &Action) -> Option<Box<Watched>> {
             Action::Tax(_) | Action::Rations(_) | Action::Sleep { .. } | Action::Gap(_) => {}
             _ => return None,
         }
-        let (town, anchors, b) = read_town(l, player, spec, &mut s.game, s.home, &mut s.stats);
-        let obs = core::observe(&spec.space, &town);
+        let (mut town, anchors, b) = read_town(l, player, spec, &mut s.game, s.home, &mut s.stats);
         let mut mask = core::mask(&spec.acts, &town);
         s.stats.known_failed += drop_known(spec, &mut s.game, &anchors, &b, s.home, town.tick, &mut mask);
         if s.prefilter {
@@ -1545,6 +1656,7 @@ pub fn before(l: &'static Layout, a: &Action) -> Option<Box<Watched>> {
             s.stats.nowhere += n;
             s.stats.known_failed += n;
         }
+        let obs = observe_masked(&spec.space, &spec.acts, &mask, &mut town);
         let home = s.game.home.unwrap_or((200, 200));
         if (s.prefilter || spec.space.has_high()) && t_index.is_some() && s.game.grounds.is_none() {
             s.game.grounds = Some(Grounds::read());
@@ -1720,6 +1832,24 @@ pub fn command(args: &[&str]) -> Result<String, String> {
                 if let Some(bad) = got.iter().find(|g| g.1 != g.2) {
                     return Err(format!("type {} makes kind {}, not {}", bad.0, bad.2, bad.1));
                 }
+                // (Read for the info inputs; the lists do not depend on them unless info is on.)
+                let kinds: Vec<(i32, i64)> = space.types.clone();
+                let facts = crate::gamethread::run(move || {
+                    kinds
+                        .iter()
+                        .map(|&(ty, kind)| {
+                            let size = unsafe {
+                                let f: unsafe extern "thiscall" fn(u32, i32) -> i32 = std::mem::transmute(l.fn_building_size as usize);
+                                f(l.map, ty).max(1)
+                            };
+                            let cost: [i64; 5] = std::array::from_fn(|i| Ty::I32.read(l.building_costs + kind as u32 * 20 + 4 * i as u32).unwrap_or(0));
+                            (crate::actions::takes_workers(l, kind as u32) != Some(false), size, cost)
+                        })
+                        .collect::<Vec<_>>()
+                })?;
+                space.workers = facts.iter().map(|f| f.0).collect();
+                space.sizes = facts.iter().map(|f| f.1).collect();
+                space.costs = facts.iter().map(|f| f.2).collect();
                 set_space(space);
             }
             spec_json()
