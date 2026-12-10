@@ -381,6 +381,9 @@ def clone_any(policy, opt, obs, mask, ok, size=2048):
 HALVINGS = 4            # how often a round may halve its pace after a step that went past the limit
 
 
+PIECE, KL_ROWS = 8192, 65536
+
+
 def improve(policy, critic, opt, b, epochs=10, size=512, clip=0.2, entropy=0.01, target_kl=0.03, vopt=None):
     """PPO on one batch of fresh games: many small steps over it (epochs passes in pieces of
     `size` decisions). The distance from the policy that played (measured over the whole
@@ -414,17 +417,30 @@ def improve(policy, critic, opt, b, epochs=10, size=512, clip=0.2, entropy=0.01,
     # at the old (which catches a rare action, never chosen in these games, becoming likely:
     # a chance that goes from 0.001% to 0.4% is nothing by the first measure and a great deal
     # by the second). The larger of the two is the distance.
+    # Measured over the round's decisions a piece at a time (PIECE rows: the whole round at once
+    # does not fit a graphics card's memory once a round has 100,000 decisions of 1,000 moves),
+    # and over at most KL_ROWS of them, drawn once (as many as a round used to have).
+    if n > KL_ROWS:
+        ref = torch.randperm(n, generator=torch.Generator().manual_seed(n))[:KL_ROWS].sort().values.to(b["obs"].device)
+    else:
+        ref = torch.arange(n, device=b["obs"].device)
+    pieces = ref.split(PIECE)
+
+    def logs(idx):
+        return torch.log_softmax(policy.dist(b["obs"][idx], b["mask"][idx], at(idx)).logits, -1)
+
     with torch.no_grad():
-        old = torch.log_softmax(policy.dist(b["obs"], b["mask"], at(everything)).logits, -1)
-        old_p = old.exp()
+        old = [logs(idx) for idx in pieces]
 
     def kl():
+        fwd = rev = 0.0
         with torch.no_grad():
-            new = torch.log_softmax(policy.dist(b["obs"], b["mask"], at(everything)).logits, -1)
-            diff = (old - new).masked_fill(b["mask"] < 0.5, 0.0)
-            fwd = (old_p * diff).sum(-1).mean().item()
-            rev = (new.exp() * -diff).sum(-1).mean().item()
-            return max(fwd, rev)
+            for idx, o in zip(pieces, old):
+                new = logs(idx)
+                diff = (o - new).masked_fill(b["mask"][idx] < 0.5, 0.0)
+                fwd += (o.exp() * diff).sum(-1).sum().item()
+                rev += (new.exp() * -diff).sum(-1).sum().item()
+        return max(fwd, rev) / len(ref)
 
     def value_step(idx):
         vloss = ((critic(b["obs"][idx], seen(idx)) - b["ret"][idx]) ** 2).mean()
@@ -478,7 +494,8 @@ def improve(policy, critic, opt, b, epochs=10, size=512, clip=0.2, entropy=0.01,
         if over and not vopt:
             break
     with torch.no_grad():       # how many decisions ended outside the clip, and the last step's gradient size
-        r = torch.exp(policy.dist(b["obs"], b["mask"], at(everything)).log_prob(b["action"]) - b["logp"])
+        r = torch.cat([torch.exp(policy.dist(b["obs"][idx], b["mask"][idx], at(idx)).log_prob(b["action"][idx]) - b["logp"][idx])
+                       for idx in torch.arange(n, device=b["obs"].device).split(PIECE)])
         info["clipped"] = ((r - 1).abs() > clip).float().mean().item()
     info["grad"] = float(sum((p.grad ** 2).sum() for p in policy.parameters() if p.grad is not None) ** 0.5)
     for g, lr in zip(opt.param_groups, pace):       # (the pace is the round's own again)
