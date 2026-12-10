@@ -46,7 +46,12 @@ DEFAULTS = {"every": 100, "home": 100, "hidden": 256, "games": 128, "lr": 3e-4, 
             # goal: "" gold and people (search.value); "people": the people in his town at the end.
             # warm: for a run's first rounds only the value network learns (a network brought from
             # another goal: its sense of a town's worth must be learned again before it steers him)
-            "goal": "", "warm": 0}
+            # "wealth": people and wealth (his gold and the goods in his stores at the game's selling
+            # prices) by the old rule (search.value with wealth for gold).
+            # rest: ticks the game is played on after his last decision, with nothing acting, before
+            # the count (a town that cannot keep itself loses people there).
+            # layout: he may set the gap his buildings keep (the agent's `policy layout`).
+            "goal": "", "warm": 0, "rest": 0, "layout": False}
 POST = 86               # the mercenary post (kind 8, 10 wood; trainer/atlas/mechanics/troops.md)
 BUILD_ANCHORS = 8
 
@@ -102,6 +107,8 @@ def what_it_did(spec, g):
             out.append([int(t), ["market", w[1], w[2], int(w[3])]])
         elif w[0] == "sleep":
             out.append([int(t), ["sleep", int(w[1]), 1 if w[2] == "on" else 0]])
+        elif w[0] == "gap":
+            out.append([int(t), ["gap", int(w[1])]])
     return out
 
 
@@ -136,7 +143,8 @@ class Run:
         self.windows = [E.Window(p) for p in pids]
         self.spec = None
         for w in self.windows:
-            self.spec = PP.setup(w, self.space, every=self.st["every"], home=self.st["home"], army=bool(self.st.get("army")), high=self.high)
+            self.spec = PP.setup(w, self.space, every=self.st["every"], home=self.st["home"], army=bool(self.st.get("army")), high=self.high,
+                                 layout=bool(self.st.get("layout")), **({"wealth": True} if self.st.get("goal") == "wealth" else {}))
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
         sj = os.path.join(self.dir, "spec.json")
         self.was = json.load(open(sj)) if os.path.exists(sj) else None      # the lists the saved network was made for
@@ -306,7 +314,7 @@ class Run:
                     try:
                         mood = self.mood_of(seed) if kind == "play" else None
                         file = self.weights if mood is None else self.mood_weights(mood, os.path.join(self.dir, f"weights-{w.pid}.bin"))
-                        res, _ = PP.play_policy(w, file, rec, seed=seed, greedy=kind == "greedy")
+                        res, _ = PP.play_policy(w, file, rec, seed=seed, greedy=kind == "greedy", **({"end": E.END + self.st["rest"]} if self.st.get("rest") else {}))
                         got.append((kind, seed, rec, res))
                         if self.progress:       # (a sign of life for the console: a round's rows are written at its end)
                             try:
@@ -338,6 +346,8 @@ class Run:
     def score(self, res):
         if self.st.get("goal") == "people":
             return people_score(res.people)
+        if self.st.get("goal") == "wealth":
+            return S.value(res.gold + (res.wealth or {}).get("goods", 0), res.people)
         return army_score(res.army) if self.st.get("army") else S.value(res.gold, res.people)
 
     def exam(self):
@@ -416,6 +426,11 @@ class Run:
             if self.st.get("goal") == "people":
                 # (He is rewarded in people, as counted at each decision and at the end.)
                 g = {**g, "scores": np.append(g["people"].astype(np.float32), float(res.people))}
+            if self.st.get("goal") == "wealth":
+                # His score at each decision, by the same rule, from what he was shown there.
+                goods = g["obs"][:, self.spec["obs"].index("wealth:goods")] * 100000.0
+                at = [S.value(float(a) + float(b), int(c)) for a, b, c in zip(g["gold"], goods, g["people"])]
+                g = {**g, "scores": np.append(np.array(at, dtype=np.float32), score)}
             mood = self.mood_of(seed) if kind == "play" else None
             if kind == "play":
                 games.append({**g, "end": (res.gold, res.people), "mood": mood})
@@ -435,7 +450,8 @@ class Run:
                              # dropped: builds he chose that had no ground and were chosen again
                              "dropped": int(g["dropped"].sum()),
                              "decisions": int(g["n"]), "did": int((g["action"] > 0).sum()), "refused": int(((g["action"] > 0) & (g["accepted"] == 0)).sum()),
-                             "genome": {"lanes": [], "timed": did}, "ops": ["policy"], "parent": None, **({"mood": True} if mood is not None else {}), **army, **extra})
+                             "genome": {"lanes": [], "timed": did}, "ops": ["policy"], "parent": None, **({"mood": True} if mood is not None else {}), **army,
+                             **({"wealth": res.wealth} if self.st.get("goal") == "wealth" else {}), **extra})
                 self.games += 1
             else:
                 rows.append({"round": self.round, "greedy": True, "score": [score, res.gold, res.people],

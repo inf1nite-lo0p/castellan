@@ -65,7 +65,7 @@ def groups(actions):
         p = a.split()
         market = p[0] == "market"
         k = " ".join(p[:2]) if market else p[0]
-        m = None if k in ("nothing", "tax", "rations") else f"{k} {p[2] if market else p[1]}"
+        m = None if k in ("nothing", "tax", "rations", "gap") else f"{k} {p[2] if market else p[1]}"
         if k not in kinds:
             kinds.append(k)
         if m is not None and m not in mids:
