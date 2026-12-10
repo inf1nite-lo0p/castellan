@@ -456,11 +456,14 @@ impl Browser {
         if cat.runs_dir.is_none() {
             ui.label(RichText::new("The trainer's runs folder was not found (set SHC_RUNS or --runs): only saved replays are listed.").color(DIM).small());
         }
-        ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Search: game number, 'most gold', 'bread', 'aim_food', an opening...").desired_width(ui.available_width() - 150.0));
-            ui.checkbox(&mut self.practice, RichText::new("practice").color(DIM)).on_hover_text("Also list practice games: his games played again with one decision forced (not his own play; marked [practice])");
-            ui.label(RichText::new("score ≥").color(DIM)).on_hover_text("On each run's own scale");
+        // From the right: the small controls take what they need and the search box the rest. (A row
+        // wider than the panel makes the panel wider than its limit, and its edge can then not be
+        // dragged.)
+        ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 22.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.add(egui::DragValue::new(&mut self.min_score).range(0.0..=100_000.0).speed(0.5).max_decimals(1));
+            ui.label(RichText::new("score ≥").color(DIM)).on_hover_text("On each run's own scale");
+            ui.checkbox(&mut self.practice, RichText::new("practice").color(DIM)).on_hover_text("Also list practice games: his games played again with one decision forced (not his own play; marked [practice])");
+            ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Search: game number, 'most gold', 'bread', 'aim_food', an opening...").desired_width(ui.available_width()));
         });
         ui.add_space(4.0);
 
