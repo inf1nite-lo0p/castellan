@@ -43,10 +43,13 @@ pub fn people_goal(run: &str) -> bool {
     g
 }
 
-/// A game's score as its run counts it: the people at the end for a run with that goal, else
-/// `score`.
+/// The people in the human's game: 100 on the people goal's scale.
+const HUMAN_PEOPLE: f64 = 304.0;
+
+/// A game's score as its run counts it: for a run with the people goal its people as a share of
+/// the human's game's (100 = 304 people), else `score`.
 pub fn score_in(run: Option<&str>, gold: i64, people: i64) -> f64 {
-    if run.is_some_and(people_goal) { people.max(0) as f64 } else { score(gold, people) }
+    if run.is_some_and(people_goal) { 100.0 * people.max(0) as f64 / HUMAN_PEOPLE } else { score(gold, people) }
 }
 
 pub use crate::names::commas;

@@ -61,6 +61,14 @@ def the_space(army=False):
     return sp
 
 
+HUMAN_PEOPLE = 304      # the people in the human's game: 100 on the people goal's scale
+
+
+def people_score(people):
+    """The people goal's score: his people as a share of the human's game's (100 = 304 people)."""
+    return round(100.0 * people / HUMAN_PEOPLE, 2)
+
+
 def army_score(army):
     """The army goal's score: the horse archers he could hire (0 without a post)."""
     return float((army or {}).get("archers") or 0)
@@ -329,7 +337,7 @@ class Run:
 
     def score(self, res):
         if self.st.get("goal") == "people":
-            return float(res.people)
+            return people_score(res.people)
         return army_score(res.army) if self.st.get("army") else S.value(res.gold, res.people)
 
     def exam(self):
@@ -406,7 +414,8 @@ class Run:
                                  # what held it back: no post, his gold, or his people
                                  "short": "post" if not a.get("post") else ("gold" if can < (a.get("people") or 0) else "people")}}
             if self.st.get("goal") == "people":
-                g = {**g, "scores": np.append(g["people"].astype(np.float32), score)}
+                # (He is rewarded in people, as counted at each decision and at the end.)
+                g = {**g, "scores": np.append(g["people"].astype(np.float32), float(res.people))}
             mood = self.mood_of(seed) if kind == "play" else None
             if kind == "play":
                 games.append({**g, "end": (res.gold, res.people), "mood": mood})
@@ -451,7 +460,7 @@ class Run:
                 "mean": round(float(np.mean(scores)), 2), "median": scores[len(scores) // 2], "top": top["score"], "greedy": greedy[0] if greedy else None,
                 "best": self.best, "value_fit": round(fit, 3),
                 # of all decisions, how many were "nothing"; and what a game that does nothing at all scores
-                "nothing": round(float((b["action"] == 0).float().mean()), 3), "idle_score": 4.0 if self.st.get("goal") == "people" else 0.0 if self.st.get("army") else S.value(2999, 4),
+                "nothing": round(float((b["action"] == 0).float().mean()), 3), "idle_score": people_score(4) if self.st.get("goal") == "people" else 0.0 if self.st.get("army") else S.value(2999, 4),
                 # a game's moves: made, chosen but impossible (no ground: dropped and chosen again), refused by the game
                 "moves": round(float(np.mean([r["did"] for r in rows if "id" in r])), 1),
                 "dropped": round(float(np.mean([r["dropped"] for r in rows if "id" in r])), 1),
