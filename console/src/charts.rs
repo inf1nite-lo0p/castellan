@@ -5,12 +5,18 @@
 //! Every chart shows all of its data until you zoom (Ctrl+wheel, or a box dragged with the right
 //! button); the charts over games share their x axis and cursor, so zooming one zooms them all,
 //! and a read-out above them gives each shown run's game under the cursor in figures. Double-click
-//! a chart or press "Whole runs" to see everything again. A chart's title makes it the only one.
+//! a chart or press "Whole runs" (in "View ⏷") to see everything again. A chart's title makes it
+//! the only one; its "?" says what it shows, and a legend too long for one line ends in "+N more".
 //!
-//! The charts sit on a grid of tiles, chosen with the chips: drag a chart by its title onto
-//! another to put it in that place; ↔ makes it 1, 2 or 3 columns wide, ↕ one or two rows tall, ✕
-//! takes it off. The arrangement is kept in %LOCALAPPDATA%\shc-console\training-layout.json (a
-//! file that does not read gives the default layout); "Reset layout" brings the default back.
+//! One row on top: a chip per listed run (click: draw it or not), "Runs ⏷" (which runs are listed
+//! at all, shown.rs), "Charts ⏷" (the charts by heading, with one-click sets) and "View ⏷" (your
+//! game's lines, the range, whole runs, reset layout). A chart with no data for the runs chosen is
+//! greyed in "Charts ⏷" and not drawn.
+//!
+//! The charts sit on a grid of tiles: drag a chart by its title onto another to put it in that
+//! place; ↔ makes it 1, 2 or 3 columns wide, ↕ one or two rows tall, ❌ takes it off. The
+//! arrangement is kept in %LOCALAPPDATA%\shc-console\training-layout.json (a file that does not
+//! read gives the default layout); "Reset layout" brings the default back.
 //! Some charts are drawn from the run's insights.json, written by tools/insights.py (in WSL).
 
 use std::collections::BTreeSet;
@@ -93,11 +99,29 @@ const ALL_ALIKE: f64 = 6.376_726_947_898_627;
 const IDLE: Color32 = Color32::from_rgb(0xc8, 0xc8, 0xc8);
 /// Charts drawn from a run's insights.json (tools/insights.py).
 const INSIGHTS: [usize; 6] = [22, 23, 24, 25, 26, 27];
-/// Score, its log scale, best against kinds, people inside a game, when plans act, unspent gold,
-/// kinds of town found.
-const DEFAULT: [usize; 7] = [0, 10, 18, 11, 13, 14, 6];
-/// The order of the chips (related charts side by side).
+/// The first and the "Reset layout" charts, with their widths: score, people, gold, how often he
+/// does nothing (a run that learns by playing) and the openings table, two columns wide. A chart
+/// with no data for the runs chosen is left off, so a plan search gets the first three.
+const DEFAULT: [(usize, usize); 5] = [(0, 1), (2, 1), (1, 1), (30, 1), (35, 2)];
+/// The order of "Everything for these runs" (related charts side by side).
 const ORDER: [usize; 36] = [0, 28, 10, 21, 1, 2, 17, 11, 12, 13, 14, 22, 23, 24, 3, 4, 15, 25, 16, 26, 27, 6, 18, 19, 20, 5, 7, 8, 9, 29, 30, 31, 32, 33, 34, 35];
+/// "Charts ⏷": the charts under plain headings, in three columns (the groups of each column).
+const GROUPS: [(&str, &[usize]); 7] = [
+    ("Score", &[0, 10, 21, 28]),
+    ("Town and people", &[2, 17, 3, 4, 20]),
+    ("Gold and goods", &[1, 14, 22]),
+    ("Inside a game", &[11, 12, 13, 23, 24, 27]),
+    ("Learning", &[29, 30, 31, 32]),
+    ("Openings", &[33, 34, 35]),
+    ("Search (plan runs)", &[5, 6, 18, 19, 8, 9, 15, 25, 16, 26, 7]),
+];
+const GROUP_COLS: [std::ops::Range<usize>; 3] = [0..3, 3..6, 6..7];
+/// The one-click sets of "Charts ⏷" besides the default and everything: (name, what, charts).
+const SETS: [(&str, &str, &[usize]); 3] = [
+    ("Learning", "A run that learns by playing: score per round, doing nothing, under the hood, how undecided, openings", &[29, 30, 31, 32, 33, 34]),
+    ("Openings", "The openings: share per round, how many per round, the table", &[33, 34, 35]),
+    ("Plan search", "A plan search: score, bursts, log scale, progress, kept share, kinds of town, when plans act, refused steps", &[0, 28, 10, 21, 5, 6, 18, 13, 15]),
+];
 
 /// A chart's place on the grid: which chart, how many columns wide (1 to 3), and tall (two rows).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -108,7 +132,82 @@ pub struct Tile {
 }
 
 fn default_tiles() -> Vec<Tile> {
-    DEFAULT.iter().map(|&chart| Tile { chart, span: 1, tall: false }).collect()
+    DEFAULT.iter().map(|&(chart, span)| Tile { chart, span, tall: false }).collect()
+}
+
+/// Whether chart `k` has anything to draw for the runs chosen. One that has not is left off the
+/// grid (it stays in the layout, and comes back with a run that has it) and greyed in "Charts ⏷".
+/// A run whose log is not read yet has no log charts until it is.
+fn has_data(k: usize, runs: &[Arc<Charts>], board: &Board) -> bool {
+    let Some(first) = runs.first() else { return false };
+    let deep = |f: &dyn Fn(&Deep) -> bool| runs.iter().any(|c| board.deep.get(&c.name).is_some_and(|d| f(d)));
+    let ins = runs.iter().find_map(|c| board.insights.get(&c.name));
+    let focus = runs.iter().find(|c| c.full).unwrap_or(first);
+    match k {
+        5 | 6 | 18 | 19 | 28 => runs.iter().any(|c| c.archive),
+        7 => runs.iter().any(|c| c.full),
+        8 => focus.archive && !focus.ops.is_empty(),
+        9 => !focus.best_ops.is_empty(),
+        11 => deep(&|d| !d.in_best_people.is_empty() || !d.in_avg_people.is_empty()),
+        12 => deep(&|d| !d.in_best_gold.is_empty() || !d.in_avg_gold.is_empty()),
+        13 => deep(&|d| !d.act_half.is_empty()),
+        // (A run that learns by playing logs its moves as steps, none ever refused: a flat 0.)
+        15 => deep(&|d| d.refused.iter().any(|p| p[1] > 0.0)),
+        16 => deep(&|d| !d.recheck.is_empty()),
+        22 => ins.is_some_and(|i| i.gold.as_ref().is_some_and(|g| !g.0.is_empty())),
+        23 => ins.is_some_and(|i| i.caps.is_some()),
+        24 => ins.is_some_and(|i| i.popularity.is_some()),
+        25 => ins.is_some_and(|i| !i.refusals.is_empty()),
+        26 => ins.is_some_and(|i| !i.first_change.is_empty()),
+        27 => ins.is_some_and(|i| i.buildings.as_ref().is_some_and(|b| !b.0.is_empty())),
+        29..=32 => runs.iter().any(|c| board.rounds.get(&c.name).is_some_and(|r| !r.is_empty())),
+        33 | 35 => openings_run(runs, board).is_some(),
+        34 => runs.iter().any(|c| board.openings.get(&c.name).is_some_and(|o| !o.1.is_empty())),
+        _ => true,
+    }
+}
+
+/// The legend on one line: the items that fit, then "+N more" with every item in its hover.
+fn legend_row(ui: &mut egui::Ui, items: &[(String, Color32, bool)]) {
+    if items.is_empty() {
+        return;
+    }
+    let gap = 10.0;
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    let text = |it: &(String, Color32, bool)| format!("{} {}", if it.2 { "- -" } else { "——" }, it.0);
+    let wide = |s: String| ui.painter().layout_no_wrap(s, font.clone(), FG).size().x + gap;
+    let width = ui.available_width();
+    let more = wide("+99 more".into());
+    let mut fit = 0;
+    let mut used = 0.0;
+    for (i, it) in items.iter().enumerate() {
+        let room = if i + 1 < items.len() { width - more } else { width };
+        used += wide(text(it));
+        if used > room {
+            break;
+        }
+        fit += 1;
+    }
+    let all = items.iter().map(text).collect::<Vec<_>>().join("\n");
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
+        if fit == 0 {
+            // Not even the first fits: it, cut short.
+            let it = &items[0];
+            let room = if items.len() > 1 { width - more } else { width };
+            ui.allocate_ui(egui::vec2(room.max(40.0), 16.0), |ui| {
+                ui.add(egui::Label::new(RichText::new(text(it)).color(it.1).small()).truncate()).on_hover_text(&all);
+            });
+            fit = 1;
+        } else {
+            for it in &items[..fit] {
+                ui.label(RichText::new(text(it)).color(it.1).small());
+            }
+        }
+        if fit < items.len() {
+            ui.label(RichText::new(format!("+{} more", items.len() - fit)).color(DIM).small()).on_hover_text(&all);
+        }
+    });
 }
 
 /// Where each tile goes, from the top left of the grid: left to right, a new row when a tile does
@@ -238,6 +337,10 @@ pub struct ChartsTab {
     hover: Option<f64>,
     /// The openings table's window: the last this many rounds (0: all).
     open_window: usize,
+    /// Which of "Runs ⏷", "Charts ⏷" and "View ⏷" is open.
+    menu_runs: bool,
+    menu_charts: bool,
+    menu_view: bool,
 }
 
 /// A run's colour: fixed by its name (a hash of it picks the colour), so a run keeps its colour
@@ -687,7 +790,121 @@ fn readout(c: &Charts, r: &Rec, board: &Board) -> String {
 impl ChartsTab {
     pub fn new() -> ChartsTab {
         let tiles = std::fs::read_to_string(layout_path()).ok().and_then(|t| parse_layout(&t)).unwrap_or_else(default_tiles);
-        ChartsTab { open_why: None, shown: None, human: true, tiles, drag: None, only: None, newest_range: false, fit: 0, hover: None, open_window: 1 }
+        ChartsTab {
+            open_why: None,
+            shown: None,
+            human: true,
+            tiles,
+            drag: None,
+            only: None,
+            newest_range: false,
+            fit: 0,
+            hover: None,
+            open_window: 1,
+            menu_runs: crate::shown::opened("runs"),
+            menu_charts: crate::shown::opened("charts"),
+            menu_view: crate::shown::opened("view"),
+        }
+    }
+
+    /// "Charts ⏷": the one-click sets, then every chart under its heading with a tick; a chart with
+    /// no data for the runs chosen is greyed.
+    fn charts_menu(&mut self, ui: &mut egui::Ui, runs: &[Arc<Charts>], board: &Board) {
+        let mut open = self.menu_charts;
+        let mut changed = false;
+        let on_grid = self.tiles.iter().filter(|t| has_data(t.chart, runs, board)).count();
+        let label = format!("Charts ({on_grid})");
+        crate::shown::dropdown(ui, "charts-menu", &label, &mut open, "Which charts are on the grid", |ui| {
+            ui.set_max_width(3.0 * 300.0 + 2.0 * ui.spacing().item_spacing.x);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Sets").color(DIM));
+                if ui.button("Overview").on_hover_text("Score, people, gold, how often he does nothing (a run that learns by playing) and the openings table: the default").clicked() {
+                    self.tiles = default_tiles();
+                    changed = true;
+                }
+                for (name, what, set) in SETS {
+                    let any = set.iter().any(|&k| has_data(k, runs, board));
+                    if ui.add_enabled(any, egui::Button::new(name)).on_hover_text(what).on_disabled_hover_text(format!("{what}. None of them has data for the runs chosen.")).clicked() {
+                        self.tiles = set.iter().map(|&chart| Tile { chart, span: 1, tall: false }).collect();
+                        changed = true;
+                    }
+                }
+                if ui.button("Everything for these runs").on_hover_text("Every chart that has data for the runs chosen").clicked() {
+                    self.tiles = ORDER.iter().filter(|&&k| has_data(k, runs, board)).map(|&chart| Tile { chart, span: 1, tall: false }).collect();
+                    changed = true;
+                }
+            });
+            ui.separator();
+            ui.horizontal_top(|ui| {
+                for cols in GROUP_COLS {
+                    ui.vertical(|ui| {
+                        ui.set_width(300.0);
+                        for (head, charts) in &GROUPS[cols] {
+                            ui.label(RichText::new(*head).color(ACCENT).strong());
+                            for &k in charts.iter() {
+                                let data = has_data(k, runs, board);
+                                let at = self.tiles.iter().position(|t| t.chart == k);
+                                let mut on = at.is_some();
+                                let text = RichText::new(CHARTS[k].0).color(if data { FG } else { DIM });
+                                let hover = if data { CHARTS[k].1.to_string() } else { format!("{}\n\nNo data for the runs chosen: not drawn.", CHARTS[k].1) };
+                                ui.horizontal(|ui| {
+                                    if ui.checkbox(&mut on, text).on_hover_text(hover).changed() {
+                                        match at {
+                                            Some(i) if self.tiles.len() > 1 => {
+                                                self.tiles.remove(i);
+                                            }
+                                            Some(_) => {}
+                                            None => self.tiles.push(Tile { chart: k, span: 1, tall: false }),
+                                        }
+                                        changed = true;
+                                    }
+                                    if !data {
+                                        ui.label(RichText::new("no data").color(DIM).small());
+                                    }
+                                });
+                            }
+                            ui.add_space(4.0);
+                        }
+                    });
+                }
+            });
+            ui.separator();
+            ui.label(RichText::new("Greyed: no data for the runs chosen. Ticked, they stay picked and come back with a run that has them.").color(DIM).small());
+        });
+        self.menu_charts = open;
+        if changed {
+            self.only = None;
+            self.drag = None;
+            self.save_layout();
+        }
+    }
+
+    /// "View ⏷": your game's lines, the range, whole runs, the default layout.
+    fn view_menu(&mut self, ui: &mut egui::Ui, runs: &[Arc<Charts>], reset: &mut bool) {
+        let mut open = self.menu_view;
+        let many = runs.len() > 1;
+        crate::shown::dropdown(ui, "view-menu", "View", &mut open, "Your game's lines, how much of the runs, the layout", |ui| {
+            ui.set_min_width(330.0);
+            ui.set_max_width(380.0);
+            let yours = you_lines(runs).into_iter().map(|y| y.1).collect::<Vec<_>>().join("; ");
+            ui.checkbox(&mut self.human, "Human line").on_hover_text(format!(
+                "Your game: on the score charts where the run's scale has it ({}), and your 13,017 gold and 304 people",
+                if yours.is_empty() { "none of the runs shown has it".to_string() } else { yours }
+            ));
+            ui.add_enabled(many, egui::Checkbox::new(&mut self.newest_range, "Only as far as the newest run"))
+                .on_hover_text("Cut the other runs to the newest run's games, so a young run is not squeezed against an old one")
+                .on_disabled_hover_text("With two runs or more chosen");
+            ui.separator();
+            if ui.button("Whole runs").on_hover_text("Every chart shows all of its data again (also: double-click a chart)").clicked() {
+                self.fit += 1;
+            }
+            if ui.button("Reset layout").on_hover_text("The default charts, in their default places and sizes").clicked() {
+                *reset = true;
+            }
+            ui.separator();
+            ui.add(egui::Label::new(RichText::new("Point at a chart for the figures there. Drag: move · Ctrl+wheel or a right-button box: zoom (the charts over games follow) · double-click: whole again · a title: only that chart · drag a title onto another chart: put it there").color(DIM).small()).wrap());
+        });
+        self.menu_view = open;
     }
 
     fn save_layout(&self) {
@@ -698,27 +915,37 @@ impl ChartsTab {
         let _ = std::fs::write(p, layout_json(&self.tiles));
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, board: &Arc<Board>) {
+    pub fn ui(&mut self, ui: &mut egui::Ui, board: &Arc<Board>, listed: &mut crate::shown::Shown) {
         let area = ui.available_rect_before_wrap().shrink(10.0);
         if board.runs.is_empty() {
             ui.painter().text(area.center(), Align2::CENTER_CENTER, "No training run has written its progress yet.", FontId::proportional(18.0), DIM);
             return;
         }
-        let shown = self.shown.get_or_insert_with(|| board.runs.iter().take(2).map(|c| c.name.clone()).collect());
-        if !board.runs.iter().any(|c| shown.contains(&c.name)) {
-            shown.insert(board.runs[0].name.clone());
-        }
-        let runs: Vec<Arc<Charts>> = board.runs.iter().filter(|c| shown.contains(&c.name)).cloned().collect();
-        let many = runs.len() > 1;
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(egui::Layout::top_down(egui::Align::LEFT)));
         let ui = &mut child;
+        // The runs listed ("Runs ⏷"), and of them the ones chosen (the chips).
+        let visible: Vec<&Arc<Charts>> = board.runs.iter().filter(|c| listed.shows(&c.name)).collect();
+        let menu_list: Vec<(String, Color32, String)> = board.runs.iter().map(|c| (c.name.clone(), colour(board, &c.name), format!("{} games{}", commas(c.games as i64), if c.live { ", live" } else { "" }))).collect();
+        if visible.is_empty() {
+            ui.horizontal(|ui| {
+                listed.menu(ui, &mut self.menu_runs, &menu_list);
+                ui.label(RichText::new("Every run is hidden: tick one in Runs ⏷ to list it again.").color(DIM));
+            });
+            return;
+        }
+        let chosen = self.shown.get_or_insert_with(|| visible.iter().take(2).map(|c| c.name.clone()).collect());
+        if !visible.iter().any(|c| chosen.contains(&c.name)) {
+            chosen.insert(visible[0].name.clone());
+        }
+        let runs: Vec<Arc<Charts>> = visible.iter().filter(|c| chosen.contains(&c.name)).map(|c| (*c).clone()).collect();
+        let many = runs.len() > 1;
 
-        // Which runs (a chip each, in the colour of its lines), the range, the human line.
+        // One row: a chip per listed run (in the colour of its lines), then the three menus.
         let mut reset = false;
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Runs").color(DIM));
-            for c in board.runs.iter() {
-                let on = shown.contains(&c.name);
+            for c in &visible {
+                let chosen = self.shown.get_or_insert_with(BTreeSet::new);
+                let on = chosen.contains(&c.name);
                 let col = colour(board, &c.name);
                 // (Only the name: a count or "live" here changes the chip's width as the run plays, and
                 // every chip after it jumps. Both are in the table below.)
@@ -730,27 +957,20 @@ impl ChartsTab {
                     .stroke(egui::Stroke::new(1.5_f32, if on { col } else { DIM.gamma_multiply(0.4) }));
                 let r = ui.add(chip).on_hover_text(tip);
                 if r.clicked() {
-                    if on && shown.len() > 1 {
-                        shown.remove(&c.name);
+                    let shown_here = visible.iter().filter(|v| chosen.contains(&v.name)).count();
+                    if on && shown_here > 1 {
+                        chosen.remove(&c.name);
                     } else {
-                        shown.insert(c.name.clone());
+                        chosen.insert(c.name.clone());
                     }
                 }
             }
             ui.separator();
-            let yours = you_lines(&runs).into_iter().map(|y| y.1).collect::<Vec<_>>().join("; ");
-            ui.checkbox(&mut self.human, "Human line").on_hover_text(format!(
-                "Your game: on the score charts where the run's scale has it ({}), and your 13,017 gold and 304 people",
-                if yours.is_empty() { "none of the runs shown has it".to_string() } else { yours }
-            ));
-            if many {
-                ui.checkbox(&mut self.newest_range, "Only as far as the newest run").on_hover_text("Cut the other runs to the newest run's games, so a young run is not squeezed against an old one");
-            }
-            if ui.button("Whole runs").on_hover_text("Every chart shows all of its data again (also: double-click a chart)").clicked() {
-                self.fit += 1;
-            }
-            if ui.button("Reset layout").on_hover_text("The default charts, in their default places and sizes").clicked() {
-                reset = true;
+            listed.menu(ui, &mut self.menu_runs, &menu_list);
+            self.charts_menu(ui, &runs, board);
+            self.view_menu(ui, &runs, &mut reset);
+            if self.only.is_some() && ui.button("◀ All charts").clicked() {
+                self.only = None;
             }
         });
         if reset {
@@ -759,29 +979,6 @@ impl ChartsTab {
             self.drag = None;
             self.save_layout();
         }
-        // Which charts.
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Charts").color(DIM));
-            for k in ORDER {
-                let title = CHARTS[k].0;
-                let at = self.tiles.iter().position(|t| t.chart == k);
-                if ui.selectable_label(at.is_some(), RichText::new(title).small()).on_hover_text(CHARTS[k].1).clicked() {
-                    match at {
-                        Some(i) if self.tiles.len() > 1 => {
-                            self.tiles.remove(i);
-                        }
-                        Some(_) => {}
-                        None => self.tiles.push(Tile { chart: k, span: 1, tall: false }),
-                    }
-                    self.only = None;
-                    self.drag = None;
-                    self.save_layout();
-                }
-            }
-            if self.only.is_some() && ui.button("◀ All charts").clicked() {
-                self.only = None;
-            }
-        });
         ui.add_space(2.0);
 
         // The figures: one row a run.
@@ -825,21 +1022,29 @@ impl ChartsTab {
             }
         });
         // (What is under the pointer is shown beside the pointer, tip(): a strip here that fills
-        // and empties moved every chart below it.)
-        ui.label(RichText::new("Point at a chart for the figures there.  Drag: move · Ctrl+wheel or a right-button box: zoom (the charts over games follow) · double-click: whole again").color(DIM).small());
+        // and empties moved every chart below it. How to point, drag and zoom: in "View ⏷".)
         ui.add_space(4.0);
 
         // The charts: tiles in rows, each 1 to 3 columns wide and one or two rows tall; a title
         // dragged onto another chart takes that chart's place.
-        let tiles: Vec<Tile> = match self.only {
-            Some(k) => vec![Tile { chart: k, span: 3, tall: false }],
-            None => self.tiles.clone(),
+        // (Each with its place in self.tiles; a chart with no data for these runs is left off.)
+        let vis: Vec<(usize, Tile)> = match self.only {
+            Some(k) => vec![(usize::MAX, Tile { chart: k, span: 3, tall: false })],
+            None => self.tiles.iter().copied().enumerate().filter(|(_, t)| has_data(t.chart, &runs, board)).collect(),
         };
+        if vis.is_empty() {
+            ui.add_space(20.0);
+            ui.label(RichText::new("None of the charts picked has data for the runs chosen: pick some in Charts ⏷ (greyed ones have none).").color(DIM));
+            return;
+        }
+        let tiles: Vec<Tile> = vis.iter().map(|v| v.1).collect();
         let room = Rect::from_min_max(ui.cursor().min, area.max);
         let n = tiles.len().max(1);
         let cols = if self.only.is_some() || n == 1 { 1 } else if room.width() >= 1250.0 { 3 } else { 2 };
         // A row is never squeezed below a readable height: the charts scroll instead.
-        let row_h = if self.only.is_some() { room.height() } else { (room.height() / 2.0).max(290.0) };
+        // Charts that fill one row only (few charts for these runs): that row takes the whole height.
+        let one_row = place(&tiles, cols, 1.0, 1.0).1 <= 1.0;
+        let row_h = if self.only.is_some() || one_row { room.height() } else { (room.height() / 2.0).max(290.0) };
         let (rects, grid_h) = place(&tiles, cols, room.width() - 4.0, row_h);
         let mut scroll = egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(room.height());
         let mut hover = None;
@@ -861,10 +1066,10 @@ impl ChartsTab {
         for (slot, tile) in tiles.iter().enumerate() {
             let k = tile.chart;
             let cell = screen[slot].shrink(6.0);
-            let ch = cell.height();
-            let roomy = ch >= 330.0;
+            // Its place in self.tiles (what a drag moves).
+            let place_of = vis[slot].0;
             if let (Some(from), Some(t)) = (self.drag, target) {
-                if t == slot && t != from {
+                if t == slot && place_of != from {
                     ui.painter().rect_stroke(cell.expand(3.0), 6.0, egui::Stroke::new(2.0_f32, ACCENT));
                 }
             }
@@ -890,9 +1095,9 @@ impl ChartsTab {
                 }
                 if self.only.is_none() {
                     if r.drag_started() {
-                        self.drag = Some(slot);
+                        self.drag = Some(place_of);
                     }
-                    if r.dragged() || self.drag == Some(slot) {
+                    if r.dragged() || self.drag == Some(place_of) {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::Move);
                         if let Some(p) = pointer {
                             // The title, following the pointer.
@@ -905,7 +1110,7 @@ impl ChartsTab {
                         }
                     }
                     if r.drag_stopped() {
-                        if let (Some(from), Some(t)) = (self.drag, target) {
+                        if let (Some(from), Some(t)) = (self.drag, target.map(|t| vis[t].0)) {
                             if from != t && from < self.tiles.len() && t < self.tiles.len() {
                                 let moved = self.tiles.remove(from);
                                 self.tiles.insert(t, moved);
@@ -916,10 +1121,11 @@ impl ChartsTab {
                     }
                 }
                 ui.label(RichText::new(if self.only.is_some() { "◀" } else { "⛶" }).color(DIM));
+                ui.label(RichText::new("?").color(DIM)).on_hover_text(about);
                 if self.only.is_none() {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
-                        if ui.small_button("✕").on_hover_text("Take this chart off").clicked() && self.tiles.len() > 1 {
+                        if ui.small_button("❌").on_hover_text("Take this chart off").clicked() && self.tiles.len() > 1 {
                             if let Some(i) = self.tiles.iter().position(|t| t.chart == k) {
                                 self.tiles.remove(i);
                                 layout_changed = true;
@@ -942,17 +1148,9 @@ impl ChartsTab {
                     });
                 }
             });
-            if roomy {
-                ui.add(egui::Label::new(RichText::new(about).color(DIM).size(12.0)).wrap());
-            }
             // A legend of our own, above the plot: it never covers the lines.
             let legend = legend_of(k, &runs, many, self.human, board, ins.as_deref());
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 10.0;
-                for (text, c, dashed) in &legend {
-                    ui.label(RichText::new(format!("{} {text}", if *dashed { "- -" } else { "——" })).color(*c).small());
-                }
-            });
+            legend_row(&mut ui, &legend);
             let h = ui.available_height().max(60.0);
             let id = ("chart", k, self.fit);
             let mut plot = Plot::new(id).height(h).show_background(false).allow_scroll(false).allow_boxed_zoom(true).allow_double_click_reset(true).y_axis_formatter(thousands).y_axis_min_width(40.0).label_formatter(|_, _| String::new());
@@ -1820,5 +2018,25 @@ mod tests {
         assert_eq!(parse_layout("{\"version\":1,\"tiles\":[[5,7,true],[5,1,false],[999,1,false],[6]]}"), Some(vec![t(5, 3, true), t(6, 1, false)]));
         assert!(default_tiles().iter().all(|t| t.chart < CHARTS.len()));
         assert!(ORDER.len() == CHARTS.len() && (0..CHARTS.len()).all(|k| ORDER.contains(&k)));
+    }
+
+    #[test]
+    fn every_chart_is_in_one_group_and_the_menu_greys_what_has_no_data() {
+        let mut all: Vec<usize> = GROUPS.iter().flat_map(|g| g.1.iter().copied()).collect();
+        all.sort_unstable();
+        assert_eq!(all, (0..CHARTS.len()).collect::<Vec<_>>());
+        assert_eq!(GROUP_COLS.iter().map(|c| c.len()).sum::<usize>(), GROUPS.len());
+        assert!(SETS.iter().all(|s| s.2.iter().all(|&k| k < CHARTS.len())));
+        // A plan search (an archive) and a run that learns by playing (rounds).
+        let plan = Arc::new(Charts { name: "econ2".into(), archive: true, full: true, ..Default::default() });
+        let learn = Arc::new(Charts { name: "econ5".into(), ..Default::default() });
+        let mut board = Board::default();
+        board.rounds.insert("econ5".into(), Arc::new(vec![Round { round: 0, games: 256.0, ..Default::default() }]));
+        let on = |runs: &[Arc<Charts>], k: usize| has_data(k, runs, &board);
+        assert!(on(&[plan.clone()], 0) && on(&[learn.clone()], 0));
+        assert!(on(&[plan.clone()], 28) && !on(&[learn.clone()], 28), "bursts: a plan search's");
+        assert!(!on(&[plan.clone()], 30) && on(&[learn.clone()], 30), "doing nothing: a learning run's");
+        assert!(on(&[plan.clone(), learn.clone()], 28) && on(&[plan, learn], 30), "either run has it");
+        assert!(!has_data(0, &[], &board));
     }
 }

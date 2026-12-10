@@ -17,6 +17,7 @@
 //! Options: --offline (touch no game and no manager: no pictures, no windows moved, no Play),
 //! --demo N (offline, with N made-up cameras), --tab cameras|replays|training|why, --why RUN:GAME, --title TEXT, --open FILE|RUN:ID,
 //! --no-hide, --runs DIR, --replays DIR, --play (play the opened game once the manager is up),
+//! --menu runs|charts|view (that menu drawn open from the start, for a picture),
 //! --shot FILE.bmp (save a picture of the window after a few seconds, then close: implies --offline),
 //! --story FILE|RUN:ID [--out FILE] (print one game in words and exit),
 //! --series RUN [--index DIR] [--out FILE] (index the run's log as the Training tab does, into its
@@ -33,6 +34,7 @@ mod names;
 mod openings;
 mod runs;
 mod score;
+mod shown;
 mod story;
 mod train;
 mod why;
@@ -93,6 +95,8 @@ struct Console {
     why_tab: why::WhyTab,
     board: train::Handle,
     catalog: runs::Handle,
+    /// Which runs are listed (both tabs and the top bar).
+    shown: shown::Shown,
     offline: bool,
     /// `--play`: play the opened game once it is read and the manager is up.
     autoplay: bool,
@@ -155,6 +159,7 @@ impl Console {
             why_tab: why::WhyTab::new(),
             board,
             catalog,
+            shown: shown::Shown::load(),
             offline,
             autoplay: flag("--play"),
             open: arg("--open").map(|k| key_of(&k)),
@@ -204,7 +209,8 @@ impl Console {
                 ("the game manager is not running".to_string(), RESEARCH)
             };
             ui.label(RichText::new(text).color(colour));
-            if let Some(c) = board.runs.first() {
+            // The run written to last of the runs listed.
+            if let Some(c) = board.runs.iter().find(|c| self.shown.shows(&c.name)) {
                 ui.separator();
                 let mut figure = |label: &str, value: String, colour: Color32| {
                     ui.add_space(4.0);
@@ -343,12 +349,12 @@ impl eframe::App for Console {
             .show(ctx, |ui| match self.tab {
                 Tab::Cameras => self.cams.ui(ui, &s),
                 Tab::Replays => {
-                    self.browser.ui(ui, ctx, cat.clone(), &s, &self.shared, self.offline);
+                    self.browser.ui(ui, ctx, cat.clone(), &s, &self.shared, self.offline, &mut self.shown);
                     Vec::new() // no camera is shown: every live picture is hidden
                 }
                 Tab::Training => {
                     let board = self.board.lock().unwrap().clone();
-                    self.charts_tab.ui(ui, &board);
+                    self.charts_tab.ui(ui, &board, &mut self.shown);
                     Vec::new()
                 }
                 Tab::Why => {

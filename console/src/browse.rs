@@ -14,6 +14,7 @@ use crate::names::{self, Act};
 use crate::runs::{self, Catalog, Kind};
 use crate::story::{self, Status, Story};
 use crate::score::{self, Scale};
+use crate::shown::Shown;
 use crate::{win, ACCENT, BAD, BG, DIM, FG, PANEL, RESEARCH, TRAIN};
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
@@ -86,7 +87,7 @@ pub struct Browser {
     list: Vec<Item>,
     /// The scales in the list, the most rows first (more than one: scores sort within each).
     scales: Vec<(Arc<Scale>, usize)>,
-    built: Option<(u64, Source, String, u64, (Col, bool))>,
+    built: Option<(u64, Source, String, u64, (Col, bool), u64)>,
     /// When the list was last made (new games of a running search: at most every few seconds).
     built_at: Option<std::time::Instant>,
     /// Where the chosen game is in the list, and for which list and choice that was worked out.
@@ -107,6 +108,8 @@ pub struct Browser {
     scroll_to: bool,
     /// "Why" asked for the opened log game: (run, game), taken by the console.
     pub open_why: Option<(String, i64)>,
+    /// "Runs ⏷" is open.
+    menu_runs: bool,
 }
 
 const ACT_GROUPS: [(&str, &[Act]); 6] = [
@@ -176,6 +179,7 @@ impl Browser {
             speed: 300,
             scroll_to: false,
             open_why: None,
+            menu_runs: crate::shown::opened("runs"),
         }
     }
 
@@ -183,13 +187,19 @@ impl Browser {
     /// Makes the list again when something changed. Returns true when new games are waiting
     /// (the list is made again at most every 4 s for them: it is tens of thousands of rows, and
     /// a running search logs a game about every second).
-    fn rebuild(&mut self, cat: &Catalog) -> bool {
-        let key = (cat.gen, self.source.clone(), self.query.clone(), self.min_score.to_bits() ^ self.practice as u64, self.sort);
+    fn rebuild(&mut self, cat: &Catalog, listed: &Shown) -> bool {
+        // A run hidden in "Runs ⏷" is not listed: not its own button, not in "All".
+        if let Source::Run(n) = &self.source {
+            if !listed.shows(n) {
+                self.source = Source::All;
+            }
+        }
+        let key = (cat.gen, self.source.clone(), self.query.clone(), self.min_score.to_bits() ^ self.practice as u64, self.sort, listed.gen);
         if self.built.as_ref() == Some(&key) {
             return false;
         }
         if let Some(b) = &self.built {
-            let only_new = (&b.1, &b.2, b.3, b.4) == (&key.1, &key.2, key.3, key.4);
+            let only_new = (&b.1, &b.2, b.3, b.4, b.5) == (&key.1, &key.2, key.3, key.4, key.5);
             if only_new && !self.list.is_empty() && self.built_at.is_some_and(|t| t.elapsed().as_secs_f32() < 4.0) {
                 return true;
             }
@@ -203,9 +213,14 @@ impl Browser {
             game.is_some_and(|g| cat.run(run).is_some_and(|r| r.games.last().is_some_and(|l| l.id >= g)))
         };
         let files = matches!(self.source, Source::All | Source::Saved);
+        let hidden_run = |run: &str| !run.is_empty() && cat.run(run).is_some() && !listed.shows(run);
         if files {
             for f in &cat.files {
                 if self.source == Source::All && f.kind == Kind::Milestone && in_runs(&f.run, f.game) {
+                    continue;
+                }
+                // "All": a hidden run's saved files are left out too ("Saved" lists every file).
+                if self.source == Source::All && hidden_run(&f.run) {
                     continue;
                 }
                 list.push(Item {
@@ -230,7 +245,7 @@ impl Browser {
         }
         for r in &cat.runs {
             let take = match &self.source {
-                Source::All => true,
+                Source::All => listed.shows(&r.name),
                 Source::Run(n) => *n == r.name,
                 Source::Saved => false,
             };
@@ -355,8 +370,8 @@ impl Browser {
         });
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, cat: Arc<Catalog>, s: &Shared, shared: &data::Handle, offline: bool) {
-        if self.rebuild(&cat) {
+    pub fn ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, cat: Arc<Catalog>, s: &Shared, shared: &data::Handle, offline: bool, listed: &mut Shown) {
+        if self.rebuild(&cat, listed) {
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }
         if self.loading.is_some() && self.loaded.lock().unwrap().as_ref().map(|l| &l.0) == self.loading.as_ref() {
@@ -392,7 +407,7 @@ impl Browser {
             .default_width(760.0)
             .width_range(460.0..=1100.0)
             .frame(egui::Frame::none().fill(PANEL).inner_margin(egui::Margin::symmetric(10.0, 8.0)))
-            .show_inside(ui, |ui| self.list_ui(ui, ctx, &cat));
+            .show_inside(ui, |ui| self.list_ui(ui, ctx, &cat, listed));
         egui::CentralPanel::default().frame(egui::Frame::none().fill(BG).inner_margin(egui::Margin::symmetric(16.0, 10.0))).show_inside(ui, |ui| {
             let loaded = self.loaded.lock().unwrap().clone();
             match (&self.chosen, loaded) {
@@ -416,18 +431,20 @@ impl Browser {
         });
     }
 
-    fn list_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, cat: &Arc<Catalog>) {
-        // Where from.
+    fn list_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, cat: &Arc<Catalog>, listed: &mut Shown) {
+        // Where from: the runs listed ("Runs ⏷" hides a run without touching its files).
         ui.horizontal_wrapped(|ui| {
             let saved = cat.files.len();
-            let total: usize = cat.runs.iter().map(|r| r.games.len()).sum::<usize>() + saved;
-            if ui.selectable_label(self.source == Source::All, format!("All {}", commas(total as i64))).on_hover_text("Saved replays and every game of every run").clicked() {
+            let hidden_run = |run: &str| !run.is_empty() && cat.run(run).is_some() && !listed.shows(run);
+            let files_all = cat.files.iter().filter(|f| !hidden_run(&f.run)).count();
+            let total: usize = cat.runs.iter().filter(|r| listed.shows(&r.name)).map(|r| r.games.len()).sum::<usize>() + files_all;
+            if ui.selectable_label(self.source == Source::All, format!("All {}", commas(total as i64))).on_hover_text("Saved replays and every game of every listed run").clicked() {
                 self.source = Source::All;
             }
             if ui.selectable_label(self.source == Source::Saved, format!("Saved {saved}")).on_hover_text("Replay files (the repo's replays folder) and benchmark records (runs/bot)").clicked() {
                 self.source = Source::Saved;
             }
-            for r in &cat.runs {
+            for r in cat.runs.iter().filter(|r| listed.shows(&r.name)) {
                 let on = self.source == Source::Run(r.name.clone());
                 let mut text = RichText::new(format!("{} {}", r.name, commas(r.games.len() as i64)));
                 if r.live() {
@@ -438,6 +455,8 @@ impl Browser {
                     self.source = Source::Run(r.name.clone());
                 }
             }
+            let menu: Vec<(String, Color32, String)> = cat.runs.iter().map(|r| (r.name.clone(), if r.live() { TRAIN } else { FG }, format!("{} games{}", commas(r.games.len() as i64), if r.live() { ", live" } else { "" }))).collect();
+            listed.menu(ui, &mut self.menu_runs, &menu);
         });
         // Runs still being read: the one being read, and the ones waiting for it.
         for r in cat.runs.iter().filter(|r| r.error.is_some()) {
@@ -1179,10 +1198,11 @@ mod tests {
             ..Default::default()
         });
         let mut b = Browser::new();
+        let mut listed = Shown::unsaved();
         let mut one = |name: &str| {
             b.source = Source::Run(name.into());
             b.built = None;
-            b.rebuild(&cat);
+            b.rebuild(&cat, &listed);
             rows(&b, name)
         };
         // Each run alone, best first, with the line's own score (never worked out again) and the run's parts.
@@ -1218,7 +1238,7 @@ mod tests {
         b.practice = true;
         b.source = Source::Run("ppl".into());
         b.built = None;
-        b.rebuild(&cat);
+        b.rebuild(&cat, &listed);
         assert_eq!(rows(&b, "ppl").iter().map(|r| (r.0, r.1)).collect::<Vec<_>>(), vec![(2, Some(80.0)), (1, Some(50.0)), (0, Some(32.24))]);
         assert!(b.list.iter().find(|it| it.game == Some(2)).unwrap().title.starts_with("practice, from game 1"));
         b.practice = false;
@@ -1226,7 +1246,7 @@ mod tests {
         // rows first), best first within it.
         b.source = Source::All;
         b.built = None;
-        b.rebuild(&cat);
+        b.rebuild(&cat, &listed);
         assert_eq!(b.scales.len(), 5, "{:?}", b.scales.iter().map(|s| &s.0.kind).collect::<Vec<_>>());
         assert_eq!((b.scales[0].0.kind.as_str(), b.scales[0].1), ("gold_people", 4));
         let order: Vec<(String, i64)> = b.list.iter().map(|it| (it.run.clone(), it.game.unwrap())).collect();
@@ -1238,6 +1258,21 @@ mod tests {
         let mut seen: Vec<&str> = kinds.clone();
         seen.dedup();
         assert_eq!(seen.len(), 5, "each scale's rows together: {kinds:?}");
+
+        // Hidden runs ("Runs ⏷"): not in "All", and a hidden run's own list falls back to "All".
+        // Their files are untouched; shown again, they are back.
+        listed.set("gp3", false);
+        listed.set("arm", false);
+        b.rebuild(&cat, &listed);
+        assert!(b.list.iter().all(|it| it.run != "gp3" && it.run != "arm"));
+        assert_eq!(b.list.len(), 2 + 2 + 2 + 2);
+        b.source = Source::Run("gp3".into());
+        b.rebuild(&cat, &listed);
+        assert!(b.source == Source::All && b.list.iter().all(|it| it.run != "gp3"));
+        listed.set("gp3", true);
+        b.rebuild(&cat, &listed);
+        assert_eq!(b.list.iter().filter(|it| it.run == "gp3").count(), 2);
+        listed.set("arm", true);
 
         // The charts: one scale named on its axis; several said so; your game where a scale has it.
         let charts = |names: &[&str]| -> Vec<Arc<Charts>> { names.iter().map(|n| Arc::new(Charts { name: n.to_string(), scale: cat.scale(n), ..Default::default() })).collect() };
