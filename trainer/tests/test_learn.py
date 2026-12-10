@@ -468,7 +468,7 @@ class MoodStepLeavesSpikesOut(MoodStep):
             m = rl.mood_vector(i, n, nk, spiky, 3)
             small = rl.mood_vector(i, n, nk, {**spiky, "mood_spikes": 0}, 3)
             if np.array_equal(m, small):        # a small lean: 6 points a logit
-                games.append((i, 44.0 + 6.0 * small[which], True))
+                games.append((i, float(44.0 + 6.0 * small[which]), True))
             else:                               # a spike game: a disaster whatever it leaned to
                 spiked += 1
                 games.append((i, 5.0, True))
