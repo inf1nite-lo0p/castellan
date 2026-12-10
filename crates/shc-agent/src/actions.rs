@@ -651,6 +651,10 @@ impl Action {
                 if crate::policy::army_on() {
                     o = o.raw("army", &crate::army::json(&crate::army::read(l, player)));
                 }
+                // The wealth figure (wealth.rs), with `policy wealth on` only.
+                if crate::policy::wealth_on() {
+                    o = o.raw("wealth", &crate::wealth::json(&crate::wealth::read(l, player)));
+                }
                 // The economy tables (econ.rs, people.rs, events.rs).
                 for (i, name) in ECON_OPTIONS.iter().enumerate() {
                     if econ & (1 << i) == 0 {

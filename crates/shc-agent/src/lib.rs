@@ -8,6 +8,7 @@
 
 mod actions;
 mod army;
+mod wealth;
 mod building;
 mod gamethread;
 mod ledger;

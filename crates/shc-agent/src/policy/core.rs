@@ -120,6 +120,8 @@ pub struct Space {
     /// `policy layout on`: the moves `gap 0`, `gap 1`, `gap 2` (appended last, after `high`'s
     /// builds) and the layout inputs (appended last, after the army's).
     pub layout: bool,
+    /// `policy wealth on`: the input `wealth:goods` (appended last, after the layout's).
+    pub wealth: bool,
 }
 
 impl Space {
@@ -346,6 +348,10 @@ pub struct Town {
     pub lay_unreached: i64,
     pub walk_pile: [i64; PLACE_ANCHORS + 1],
     pub walk_granary: [i64; PLACE_ANCHORS + 1],
+
+    // ---- appended last, with `Space::wealth` only ----
+    /// His goods at the game's selling prices now, in gold (wealth.rs).
+    pub wealth_goods: f64,
 }
 
 /// Horse archers the player could hire now: as many as there are people who could be made
@@ -477,6 +483,9 @@ pub fn obs_names(s: &Space) -> Vec<String> {
             v.push(format!("walk:{}:granary", ANCHORS[a]));
         }
     }
+    if s.wealth {
+        v.push("wealth:goods".to_string());
+    }
     v
 }
 
@@ -535,7 +544,9 @@ fn slog(x: i64, cap: f64) -> f32 {
 /// (`edges`) and the share touching none; his workplaces no worker can reach (`reached_beside`)
 /// / 10, at most 1; then per anchor with a point (keep, stockpile, granary, trees, stone, iron,
 /// last; then high when on) the walking steps to the nearest stockpile and to the nearest granary
-/// (`walk_input`: / 200, at most 1; 1 when there is none or no way).
+/// (`walk_input`: / 200, at most 1; 1 when there is none or no way). Last, with `Space::wealth`:
+/// his goods at the game's selling prices / 100000, linear and not capped (x 100000 gives the gold
+/// value back, to f32's precision).
 pub fn observe(s: &Space, t: &Town) -> Vec<f32> {
     let mut v = Vec::with_capacity(19 + 4 * s.goods.len() + 2 * s.types.len() + 2);
     let per = |x: i64, d: f64| (x as f64 / d) as f32;
@@ -632,6 +643,9 @@ pub fn observe(s: &Space, t: &Town) -> Vec<f32> {
             v.push(walk_input(t.walk_pile[walk_slot(a)]));
             v.push(walk_input(t.walk_granary[walk_slot(a)]));
         }
+    }
+    if s.wealth {
+        v.push((t.wealth_goods / 100000.0) as f32);
     }
     v
 }
@@ -1401,6 +1415,7 @@ mod tests {
             high: vec![],
             army: false,
             layout: false,
+            wealth: false,
         }
     }
 
@@ -1836,6 +1851,7 @@ mod tests {
             high: vec![],
             army: false,
             layout: false,
+            wealth: false,
         }
     }
 
@@ -1968,6 +1984,28 @@ mod tests {
         assert_eq!((n.len(), a.len()), (709 + 4 + 14, 591));
         assert_eq!(&a[588..], ["gap 0", "gap 1", "gap 2"]);
         assert!(!n.iter().any(|x| x.contains("high")));
+    }
+
+    #[test]
+    fn with_wealth_on_one_input_comes_last_and_reads_back_exactly() {
+        let off = econ5();
+        let mut t = town(&off);
+        t.wealth_goods = 12345.4;
+        assert_eq!(spec_of(&off).2, 2111560682);
+        assert_eq!(observe(&off, &t), observe(&off, &town(&off)));
+        let all = Space { army: true, high: vec![3], layout: true, wealth: true, ..econ5() };
+        let before = Space { wealth: false, ..all.clone() };
+        let (n0, a0, h0) = spec_of(&before);
+        let (n1, a1, h1) = spec_of(&all);
+        assert_eq!(a1, a0);
+        assert_eq!(&n1[..n0.len()], &n0[..]);
+        assert_eq!(&n1[n0.len()..], ["wealth:goods"]);
+        assert_ne!(h0, h1);
+        let o = observe(&all, &t);
+        assert_eq!(o.len(), n1.len());
+        assert!((o[o.len() - 1] as f64 * 100000.0 - 12345.4).abs() < 0.01);
+        t.wealth_goods = 250000.0; // (not capped)
+        assert_eq!(*observe(&all, &t).last().unwrap(), 2.5);
     }
 
     #[test]

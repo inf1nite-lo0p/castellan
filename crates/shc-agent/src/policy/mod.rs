@@ -91,6 +91,15 @@ static ACTIVE: AtomicBool = AtomicBool::new(false);
 /// (`army_on`). (An atomic: a snapshot runs while the policy's state may be locked.)
 static ARMY: AtomicBool = AtomicBool::new(false);
 
+/// `policy wealth on`: the `wealth:goods` input in the next spec, and a `wealth` block in every
+/// snapshot (`wealth_on`).
+static WEALTH: AtomicBool = AtomicBool::new(false);
+
+/// Whether snapshots carry the `wealth` block (wealth.rs): `policy wealth on`.
+pub fn wealth_on() -> bool {
+    WEALTH.load(Ordering::Acquire)
+}
+
 /// Whether snapshots carry the `army` block (army.rs): `policy army on`.
 pub fn army_on() -> bool {
     ARMY.load(Ordering::Acquire)
@@ -486,6 +495,9 @@ fn read_town(l: &Layout, player: u32, spec: &Spec, game: &mut Game, r_home: i32,
     if sp.army {
         let a = crate::army::read(l, player);
         (t.army_post, t.army_idle, t.army_people, t.army_archers) = (a.post, a.idle, a.people, a.archers);
+    }
+    if sp.wealth {
+        t.wealth_goods = crate::wealth::read(l, player).goods;
     }
     if sp.layout {
         let t0 = Instant::now();
@@ -1590,6 +1602,7 @@ pub fn command(args: &[&str]) -> Result<String, String> {
                 }
                 space.army = army_on();
                 space.layout = with(|s| s.layout);
+                space.wealth = wealth_on();
                 let kinds: Vec<(i32, i64)> = space.types.clone();
                 let got = crate::gamethread::run(move || kinds.iter().map(|t| (t.0, t.1, crate::why::kind_of(l, t.0))).collect::<Vec<_>>())?;
                 if let Some(bad) = got.iter().find(|g| g.1 != g.2) {
@@ -1731,6 +1744,15 @@ pub fn command(args: &[&str]) -> Result<String, String> {
             // (As `policy high`: a spec already set is made again.)
             ARMY.store(on, Ordering::Release);
             let space = with(|s| s.spec.as_ref().filter(|sp| sp.space.army != on).map(|sp| Space { army: on, ..sp.space.clone() }));
+            if let Some(space) = space {
+                set_space(space);
+            }
+            Ok(status())
+        }
+        Some("wealth") => {
+            let on = onoff(1)?;
+            WEALTH.store(on, Ordering::Release);
+            let space = with(|s| s.spec.as_ref().filter(|sp| sp.space.wealth != on).map(|sp| Space { wealth: on, ..sp.space.clone() }));
             if let Some(space) = space {
                 set_space(space);
             }
@@ -1930,7 +1952,7 @@ fn status() -> String {
             Some(types) if types.is_empty() => o.str("high", "all"),
             Some(types) => o.raw("high", &array(types.iter().map(|t| t.to_string()))),
         };
-        let o = o.bool("army", army_on()).bool("layout", s.layout);
+        let o = o.bool("army", army_on()).bool("layout", s.layout).bool("wealth", wealth_on());
         let o = match s.force {
             Some(f) => o.raw(
                 "force",

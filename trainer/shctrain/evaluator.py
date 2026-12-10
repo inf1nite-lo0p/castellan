@@ -87,6 +87,9 @@ class Result:
         # None without): {"post", "post_id", "posts", "idle", "people", "gold", "price", "price_table",
         # "troops", "on_way", "cap", "archers", "last"}.
         self.army = snaps[self.end].get("army")
+        # The wealth figure at the end (the agent's `wealth`, in every snapshot with `policy wealth
+        # on`; None without): {"goods": his goods at the game's selling prices, in gold, "gold"}.
+        self.wealth = snaps[self.end].get("wealth")
         self.stock = end["stock"]
         self.buildings = snaps[self.end].get("buildings", [])
         # Each building's workers over the game (the agent's `works`): [kind, x, y, good, delivered,
@@ -140,6 +143,7 @@ class Result:
         # "ledger": each good by cause so far (start, made, bought, sold, built, used): the agent's account.
         return {"gold": st["gold"], "people": st["people"], "housing": st["housing"], "stock": st["stock"], "idle": idle,
                 "ledger": snap.get("ledger") or {}, "work_speed": pop.get("work_speed"), "army": snap.get("army"),
+                "wealth": snap.get("wealth"),
                 "popularity": {k: pop.get(k) for k in ("food", "tax", "crowding", "fear", "religion", "ale")}}
 
     @property

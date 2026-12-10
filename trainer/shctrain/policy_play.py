@@ -20,7 +20,7 @@ def winpath(path):
     return subprocess.run(["wslpath", "-w", path], capture_output=True, text=True, check=True).stdout.strip()
 
 
-def setup(w, space, every=100, home=100, until=E.END, army=False, high=(), layout=False):
+def setup(w, space, every=100, home=100, until=E.END, army=False, high=(), layout=False, wealth=False):
     """Give the agent the action list (from a trainer Space) and the policy's settings; the spec."""
     w.a(P.space_command(space))
     w.a(f"policy every {every}")
@@ -30,6 +30,7 @@ def setup(w, space, every=100, home=100, until=E.END, army=False, high=(), layou
     w.a("policy high " + ("on " + " ".join(str(t) for t in high) if high else "off"))
     w.a("policy army " + ("on" if army else "off"))
     w.a("policy layout " + ("on" if layout else "off"))
+    w.a("policy wealth " + ("on" if wealth else "off"))
     return w.a("policy spec")
 
 
@@ -42,9 +43,11 @@ def _washed(w):
         w.wash()
 
 
-def play_policy(w, weights, record, seed=0, greedy=False, genome=None):
+def play_policy(w, weights, record, seed=0, greedy=False, genome=None, end=None):
     """One game the network drives from tick 0 (the plan `genome`, default none, still runs: the
-    tick-1 set-up lines always do). (Result, the agent's `policy stats`)."""
+    tick-1 set-up lines always do). (Result, the agent's `policy stats`). `end`: the tick the game
+    is played to and read at (default E.END); the policy acts only until its `policy until`
+    (setup's `until`), so a later end is a hands-off stretch."""
     _washed(w)
     w.a("policy watch off")
     w.a(f"policy load {winpath(weights)}")
@@ -53,7 +56,7 @@ def play_policy(w, weights, record, seed=0, greedy=False, genome=None):
     w.a(f"policy record {winpath(record)}")
     w.a("policy on")
     try:
-        res = w.play(genome or {"lanes": [], "timed": []})
+        res = w.play(genome or {"lanes": [], "timed": []}, end=end)
         return res, w.a("policy stats")
     finally:
         w.a("policy off")
