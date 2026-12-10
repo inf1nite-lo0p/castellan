@@ -52,7 +52,7 @@ pub mod view;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io::Write;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -102,6 +102,25 @@ static WEALTH: AtomicBool = AtomicBool::new(false);
 /// the sites counts, the free squares) is thrown away before each reading, so every input is
 /// computed afresh. A game played with it on and off must give the same records.
 static EXACT: AtomicBool = AtomicBool::new(false);
+
+/// `policy view every N` / `policy layout every N` (ticks; 0, the default: every reading): the
+/// view's inputs (`t.view`) and the layout's (`lay_*`, `walk_pile`, `walk_granary`) are made only at
+/// the first reading of each N-tick period (tick / N: with decisions every 50 and N 200, at ticks
+/// 0, 200, 400, ...) and between are those of that reading ("as of the last refresh"). Only these
+/// inputs are held: the mask, the placement and every other input are read at every decision.
+/// Neither is a cache: `policy exact on` keeps them (it throws away what they are made from).
+static VIEW_EVERY: AtomicI64 = AtomicI64::new(0);
+static LAYOUT_EVERY: AtomicI64 = AtomicI64::new(0);
+
+/// The layout's inputs held between refreshes: (n, boxed, free, unreached), the walks from the
+/// piles and the granaries per anchor slot.
+type LayoutInputs = ([i64; 4], [i64; core::PLACE_ANCHORS + 1], [i64; core::PLACE_ANCHORS + 1]);
+
+/// Whether inputs held every `n` ticks (`VIEW_EVERY`, `LAYOUT_EVERY`) are made again at `tick`:
+/// always with `n` 0; else when none is held or they were made in an earlier period.
+fn refresh_due(held: Option<i64>, n: i64, tick: i64) -> bool {
+    n <= 0 || held != Some(tick.div_euclid(n))
+}
 
 /// Whether snapshots carry the `wealth` block (wealth.rs): `policy wealth on`.
 pub fn wealth_on() -> bool {
@@ -198,6 +217,10 @@ struct Game {
     /// `policy view` or `layout on`: what both search (`land::Searched`), for the buildings and
     /// walk bits of the last reading.
     found: Option<crate::land::Searched>,
+    /// `policy view every N` / `layout every N`: the period (tick / N) the held inputs were made in,
+    /// and those inputs (`VIEW_EVERY`).
+    view_held: Option<(i64, Vec<f32>)>,
+    layout_held: Option<(i64, LayoutInputs)>,
     /// `policy info on`: the decision interval (`policy every`), his last four moves (tick, kind),
     /// the tick of his last build, tax, rations and market move, the people at the last reading and
     /// the tick they last changed, the sites left by special type (with the buildings' signature).
@@ -259,6 +282,8 @@ struct Stats {
     walks_ns: u64,
     /// `land::Searched` (the walks and scans the view and layout share).
     found_ns: u64,
+    /// Readings whose view or layout inputs were held (`policy view / layout every N`; one each).
+    held: u64,
     read_ns: u64,
     /// `policy layout on`: readings, the ones that searched again, their time.
     layout_reads: u64,
@@ -635,21 +660,31 @@ fn read_town_now(l: &Layout, player: u32, spec: &Spec, game: &mut Game, r_home: 
     }
     // The walk bits, read once for the view, info and layout (each keeps what it searched until
     // the buildings or these change).
+    // (`policy view / layout every N`: made at this reading, or held from an earlier one.)
+    let (view_every, layout_every) = (VIEW_EVERY.load(Ordering::Acquire), LAYOUT_EVERY.load(Ordering::Acquire));
+    let view_now = sp.view && refresh_due(game.view_held.as_ref().map(|h| h.0), view_every, t.tick);
+    let layout_now = sp.layout && refresh_due(game.layout_held.as_ref().map(|h| h.0), layout_every, t.tick);
     let t0 = Instant::now();
-    let walks = (sp.view || sp.info || sp.layout).then(crate::land::Walks::read);
+    let walks = (view_now || sp.info || layout_now).then(crate::land::Walks::read);
     stats.walks_ns += t0.elapsed().as_nanos() as u64;
     // (What the view and layout both search: made again when the buildings or walk bits change.)
-    let key = walks.as_ref().filter(|_| sp.view || sp.layout).map(|w| (layout::signature(l), w.key()));
+    let key = walks.as_ref().filter(|_| view_now || layout_now).map(|w| (layout::signature(l), w.key()));
     if let (Some(key), Some(walks)) = (key, &walks) {
         let t0 = Instant::now();
-        crate::land::Searched::refresh(&mut game.found, l, player as i64, key, walks, sp.layout, sp.view);
+        crate::land::Searched::refresh(&mut game.found, l, player as i64, key, walks, layout_now, view_now);
         stats.found_ns += t0.elapsed().as_nanos() as u64;
     }
-    if let (true, Some(walks), Some(key)) = (sp.view, &walks, key) {
+    if let (true, Some(walks), Some(key)) = (view_now, &walks, key) {
         let t0 = Instant::now();
         let found = game.found.as_ref().expect("made above");
         view::read(l, player, sp, &mut game.view, key, walks, found, &anchors, &trees, &mut t, &mut stats.view_parts);
         stats.view_ns += t0.elapsed().as_nanos() as u64;
+        if view_every > 0 {
+            game.view_held = Some((t.tick.div_euclid(view_every), t.view.clone()));
+        }
+    } else if sp.view {
+        t.view = game.view_held.as_ref().expect("made at an earlier reading").1.clone();
+        stats.held += 1;
     }
     if let (true, Some(walks)) = (sp.info, &walks) {
         let t0 = Instant::now();
@@ -658,13 +693,23 @@ fn read_town_now(l: &Layout, player: u32, spec: &Spec, game: &mut Game, r_home: 
         stats.info_ns += t0.elapsed().as_nanos() as u64;
         stats.info_reads += 1;
     }
-    if let (true, Some(walks)) = (sp.layout, &walks) {
-        let t0 = Instant::now();
+    if sp.layout {
         t.gap_now = game.gap as i64;
+    }
+    if let (true, Some(walks)) = (layout_now, &walks) {
+        let t0 = Instant::now();
         let found = game.found.as_ref().expect("made above");
         stats.layout_searches += layout::read(l, player, &anchors, &mut game.layout, &mut t, walks, found) as u64;
         stats.layout_ns += t0.elapsed().as_nanos() as u64;
         stats.layout_reads += 1;
+        if layout_every > 0 {
+            let held = ([t.lay_n, t.lay_boxed, t.lay_free, t.lay_unreached], t.walk_pile, t.walk_granary);
+            game.layout_held = Some((t.tick.div_euclid(layout_every), held));
+        }
+    } else if sp.layout {
+        let ([n, boxed, free, unreached], pile, granary) = game.layout_held.as_ref().expect("made at an earlier reading").1;
+        (t.lay_n, t.lay_boxed, t.lay_free, t.lay_unreached, t.walk_pile, t.walk_granary) = (n, boxed, free, unreached, pile, granary);
+        stats.held += 1;
     }
     stats.reads += 1;
     (t, anchors, b)
@@ -2185,6 +2230,13 @@ pub fn command(args: &[&str]) -> Result<String, String> {
             });
             Ok(status())
         }
+        Some("layout" | "view") if args.get(1) == Some(&"every") => {
+            let n: i64 = args.get(2).and_then(|v| v.parse().ok()).filter(|&n| n >= 0).ok_or_else(|| "policy view|layout every N: N ticks, 0 or more (0: every reading)".to_string())?;
+            (if args[0] == "view" { &VIEW_EVERY } else { &LAYOUT_EVERY }).store(n, Ordering::Release);
+            // (What is held was made at the old period: made again at the next reading.)
+            with(|s| (s.game.view_held, s.game.layout_held) = (None, None));
+            Ok(status())
+        }
         Some("layout") => {
             let on = onoff(1)?;
             // (As `policy army`: a spec already set is made again.)
@@ -2460,6 +2512,7 @@ fn status() -> String {
             Some(types) => o.raw("high", &array(types.iter().map(|t| t.to_string()))),
         };
         let o = o.bool("army", army_on()).bool("layout", s.layout).bool("wealth", wealth_on()).bool("info", s.info).bool("hands", s.hands).bool("view", s.view).raw("pictures", &array(s.pictures.iter().map(|&i| string(ANCHORS[i]))));
+        let o = o.int("view_every", VIEW_EVERY.load(Ordering::Acquire)).int("layout_every", LAYOUT_EVERY.load(Ordering::Acquire));
         let o = match s.force {
             Some(f) => o.raw(
                 "force",
@@ -2501,6 +2554,7 @@ fn stats_json() -> String {
             .int("view_us", (st.view_ns / 1000) as i64)
             .int("walks_us", (st.walks_ns / 1000) as i64)
             .int("found_us", (st.found_ns / 1000) as i64)
+            .int("held", st.held as i64)
             .raw("view_parts_us", &format!("[{}]", st.view_parts.iter().map(|n| (n / 1000).to_string()).collect::<Vec<_>>().join(",")))
             .int("max_decide_us", (st.max_decide_ns / 1000) as i64)
             .int("searches", st.searches as i64)
@@ -2582,6 +2636,29 @@ fn stats_json() -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::refresh_due;
+    #[test]
+    fn held_inputs_are_made_again_at_the_first_reading_of_each_period_and_always_with_the_setting_off() {
+        // Off: every reading.
+        assert!(refresh_due(Some(0), 0, 50));
+        // Every 200, decisions every 50: ticks 0, 200, 400 make them, the rest hold.
+        let mut held = None;
+        let made: Vec<i64> = (0..10)
+            .map(|k| k * 50)
+            .filter(|&t| {
+                let due = refresh_due(held, 200, t);
+                if due {
+                    held = Some(t.div_euclid(200));
+                }
+                due
+            })
+            .collect();
+        assert_eq!(made, vec![0, 200, 400]);
+        // A reading that skips a multiple (decisions every 150) makes them at the first one after.
+        assert!(refresh_due(Some(0), 200, 300));
+        assert!(!refresh_due(Some(1), 200, 350));
+    }
+
     use super::{gap_for, ring, ARMOURY, GRANARY, PILE};
     use crate::policy::core::gap_clear;
 

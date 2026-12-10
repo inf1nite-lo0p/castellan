@@ -21,8 +21,9 @@ def winpath(path):
     return subprocess.run(["wslpath", "-w", path], capture_output=True, text=True, check=True).stdout.strip()
 
 
-def setup(w, space, every=100, home=100, until=E.END, army=False, high=(), layout=False, wealth=False, info=False, hands=False, view=False):
-    """Give the agent the action list (from a trainer Space) and the policy's settings; the spec."""
+def setup(w, space, every=100, home=100, until=E.END, army=False, high=(), layout=False, wealth=False, info=False, hands=False, view=False, view_every=0, layout_every=0):
+    """Give the agent the action list (from a trainer Space) and the policy's settings; the spec.
+    view_every / layout_every: the agent's `policy view|layout every N` (ticks; 0 every reading)."""
     w.a(P.space_command(space))
     w.a(f"policy every {every}")
     w.a(f"policy home {home}")
@@ -36,6 +37,8 @@ def setup(w, space, every=100, home=100, until=E.END, army=False, high=(), layou
     w.a("policy hands " + ("on" if hands else "off"))
     # view: False off; True every picture; a list of anchor names: pictures for those only.
     w.a("policy view " + ("off" if not view else "on" if view is True else "on " + " ".join(view)))
+    _every(w, "view", view_every)
+    _every(w, "layout", layout_every)
     return w.a("policy spec")
 
 
@@ -46,6 +49,16 @@ def _switch(w, name, on):
         w.a(f"policy {name} {'on' if on else 'off'}")
     except E.WindowError as e:
         if on or "policy takes" not in str(e):
+            raise
+
+
+def _every(w, name, n):
+    # (`policy view|layout every N`: 0 is said only to an agent that has it; an older one makes
+    # them at every reading anyway. N above 0, to an agent without it, is an error.)
+    try:
+        w.a(f"policy {name} every {int(n)}")
+    except E.WindowError as e:
+        if int(n) or "on or off" not in str(e):
             raise
 
 

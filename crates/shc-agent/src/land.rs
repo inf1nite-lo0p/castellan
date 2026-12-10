@@ -168,15 +168,12 @@ impl Walks {
     /// the tiles at the grid's edge pointing off the grid (a walk never follows those).
     fn new(bits: Vec<u8>, on: Vec<bool>) -> Walks {
         let mut go = bits.clone();
-        for y in 0..SIZE {
-            for x in 0..SIZE {
-                if x == 0 || y == 0 || x == SIZE - 1 || y == SIZE - 1 {
-                    let i = (y * SIZE + x) as usize;
-                    for (k, (dx, dy)) in DIRS.iter().enumerate() {
-                        if !((0..SIZE).contains(&(x + dx)) && (0..SIZE).contains(&(y + dy))) {
-                            go[i] &= !(1u8 << k);
-                        }
-                    }
+        let edge = (0..SIZE).flat_map(|t| [(t, 0), (t, SIZE - 1), (0, t), (SIZE - 1, t)]);
+        for (x, y) in edge {
+            let i = (y * SIZE + x) as usize;
+            for (k, (dx, dy)) in DIRS.iter().enumerate() {
+                if !((0..SIZE).contains(&(x + dx)) && (0..SIZE).contains(&(y + dy))) {
+                    go[i] &= !(1u8 << k);
                 }
             }
         }

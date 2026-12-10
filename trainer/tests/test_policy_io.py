@@ -148,4 +148,24 @@ class TestSetupView(unittest.TestCase):
                            (["keep", "stockpile", "trees", "last"], "policy view on keep stockpile trees last")]:
             w = W()
             PP.setup(w, sp, view=view)
-            self.assertEqual([c for c in w.said if c.startswith("policy view")], [want])
+            self.assertEqual([c for c in w.said if c.startswith("policy view") and " every " not in c], [want])
+
+    def test_every_is_always_said_zero_by_default(self):
+        try:
+            from shctrain import policy_play as PP
+        except Exception as err:
+            self.skipTest(f"policy_play does not import here: {err}")
+
+        class W:
+            def __init__(self):
+                self.said = []
+
+            def a(self, cmd):
+                self.said.append(cmd)
+                return {"ok": True}
+
+        for kw, want in [({}, ["policy view every 0", "policy layout every 0"]),
+                         ({"view_every": 200, "layout_every": 100}, ["policy view every 200", "policy layout every 100"])]:
+            w = W()
+            PP.setup(w, space.Space(), **kw)
+            self.assertEqual([c for c in w.said if c.startswith(("policy view every", "policy layout every"))], want)
