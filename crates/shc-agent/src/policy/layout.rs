@@ -1,7 +1,7 @@
 //! `policy layout on`: how his buildings stand (packed in, standing free, out of a worker's
 //! reach) and how far the anchors are from a stockpile and a granary on foot. Read from the
 //! game's per-tile building records and its walk bits (`land`); the three walking searches are
-//! made again only when a building record changes (any player's), and kept otherwise.
+//! made again only when a building record (any player's) or a walk bit changes, and kept otherwise.
 
 use shc_core::addresses::Layout;
 
@@ -37,12 +37,13 @@ pub(super) fn signature(l: &Layout) -> u64 {
 }
 
 /// Fills `t`'s layout inputs (but `gap_now`). Returns whether the searches were made again.
-pub fn read(l: &Layout, player: u32, anchors: &Anchors, cache: &mut Option<Cache>, t: &mut Town) -> bool {
-    let sig = signature(l);
+pub fn read(l: &Layout, player: u32, anchors: &Anchors, cache: &mut Option<Cache>, t: &mut Town, walks: &land::Walks) -> bool {
+    // (The buildings and the walk bits: a tree that falls changes the walk bits, no record.)
+    let sig = signature(l) ^ walks.key().rotate_left(17);
     let fresh = cache.as_ref().is_none_or(|c| c.sig != sig);
     if fresh {
         let p = player as i64;
-        let [from_keep, from_pile, from_granary] = land::from_all(l, p);
+        let [from_keep, from_pile, from_granary] = land::from_all(l, p, walks);
         // His footprints, from the map's per-tile records.
         let mine: std::collections::BTreeMap<u32, (i64, i64)> =
             crate::server::records(l, Some(player)).into_iter().map(|r| (r.id, (r.need, r.have))).collect();

@@ -249,6 +249,9 @@ struct Stats {
     info_sites: u64,
     /// `policy view on`: its readings' time; every reading's time (`read_town`).
     view_ns: u64,
+    view_parts: [u64; view::PARTS],
+    /// Reading the walk bits (once a reading, for view, info and layout).
+    walks_ns: u64,
     read_ns: u64,
     /// `policy layout on`: readings, the ones that searched again, their time.
     layout_reads: u64,
@@ -622,23 +625,28 @@ fn read_town_now(l: &Layout, player: u32, spec: &Spec, game: &mut Game, r_home: 
     if sp.wealth {
         t.wealth_goods = crate::wealth::read(l, player).goods;
     }
-    if sp.view {
+    // The walk bits, read once for the view, info and layout (each keeps what it searched until
+    // the buildings or these change).
+    let t0 = Instant::now();
+    let walks = (sp.view || sp.info || sp.layout).then(crate::land::Walks::read);
+    stats.walks_ns += t0.elapsed().as_nanos() as u64;
+    if let (true, Some(walks)) = (sp.view, &walks) {
         let t0 = Instant::now();
         let sig = layout::signature(l);
-        view::read(l, player, sp, &mut game.view, sig, &anchors, &trees, &mut t);
+        view::read(l, player, sp, &mut game.view, sig, walks, &anchors, &trees, &mut t, &mut stats.view_parts);
         stats.view_ns += t0.elapsed().as_nanos() as u64;
     }
-    if sp.info {
+    if let (true, Some(walks)) = (sp.info, &walks) {
         let t0 = Instant::now();
         read_info(l, player, sp, game, r_home, &b, &mut t, stats);
-        read_more(l, player, sp, game, r_home, &anchors, &mut t);
+        read_more(l, player, sp, game, r_home, &anchors, &mut t, walks);
         stats.info_ns += t0.elapsed().as_nanos() as u64;
         stats.info_reads += 1;
     }
-    if sp.layout {
+    if let (true, Some(walks)) = (sp.layout, &walks) {
         let t0 = Instant::now();
         t.gap_now = game.gap as i64;
-        stats.layout_searches += layout::read(l, player, &anchors, &mut game.layout, &mut t) as u64;
+        stats.layout_searches += layout::read(l, player, &anchors, &mut game.layout, &mut t, walks) as u64;
         stats.layout_ns += t0.elapsed().as_nanos() as u64;
         stats.layout_reads += 1;
     }
@@ -714,7 +722,7 @@ fn read_info(l: &Layout, player: u32, sp: &Space, game: &mut Game, r_home: i32, 
 
 /// The second part of the info inputs (`info::More`) but the mask's (`info::note_mask`) and the
 /// window's (`detail::read`). Game thread.
-fn read_more(l: &Layout, player: u32, sp: &Space, game: &mut Game, r_home: i32, anchors: &Anchors, t: &mut Town) {
+fn read_more(l: &Layout, player: u32, sp: &Space, game: &mut Game, r_home: i32, anchors: &Anchors, t: &mut Town, walks: &crate::land::Walks) {
     use crate::building::{read as field, Field};
     let m = &mut t.more;
     let goods: Vec<u32> = sp.goods.iter().map(|g| g.1).collect();
@@ -811,9 +819,9 @@ fn read_more(l: &Layout, player: u32, sp: &Space, game: &mut Game, r_home: i32, 
         points.extend(MORE_ANCHORS.iter().map(|&a| anchors[a]));
     }
     // (Free: on the map, walkable, no building, no standing tree, not stone or iron ground. Made
-    // again only when one of those changes.)
+    // again only when one of those changes: the buildings, the walk bits, the trees.)
     let standing = crate::nature::standing();
-    let mut key = layout::signature(l) ^ ((home.0 as u64) << 40) ^ ((home.1 as u64) << 50) ^ r_home as u64;
+    let mut key = layout::signature(l) ^ walks.key().rotate_left(29) ^ ((home.0 as u64) << 40) ^ ((home.1 as u64) << 50) ^ r_home as u64;
     for &(x, y) in &standing {
         key = (key ^ (x as u64 * 400 + y as u64)).wrapping_mul(0x100000001b3);
     }
@@ -2456,6 +2464,8 @@ fn stats_json() -> String {
             .int("decide_us", (st.decide_ns / 1000) as i64)
             .int("read_us", (st.read_ns / 1000) as i64)
             .int("view_us", (st.view_ns / 1000) as i64)
+            .int("walks_us", (st.walks_ns / 1000) as i64)
+            .raw("view_parts_us", &format!("[{}]", st.view_parts.iter().map(|n| (n / 1000).to_string()).collect::<Vec<_>>().join(",")))
             .int("max_decide_us", (st.max_decide_ns / 1000) as i64)
             .int("searches", st.searches as i64)
             .int("search_us", (st.search_ns / 1000) as i64)

@@ -144,6 +144,7 @@ pub fn bfs(sources: &[(i32, i32)]) -> Vec<i32> {
 }
 
 /// The walk bits of every tile, by `y * 400 + x` (0 off the map), read once for several walks.
+#[derive(Clone, PartialEq)]
 pub struct Walks(Vec<u8>);
 
 impl Walks {
@@ -157,6 +158,17 @@ impl Walks {
             }
         }
         Walks(v)
+    }
+
+    /// A hash of every tile's walk bits (FNV-1a over 8-byte words), to tell when they changed.
+    pub fn key(&self) -> u64 {
+        let mut h: u64 = 0xcbf29ce484222325;
+        for c in self.0.chunks(8) {
+            let mut w = [0u8; 8];
+            w[..c.len()].copy_from_slice(c);
+            h = (h ^ u64::from_le_bytes(w)).wrapping_mul(0x100000001b3);
+        }
+        h
     }
 }
 
@@ -340,9 +352,8 @@ pub fn from_keep(l: &Layout, player: i64) -> Vec<i32> {
 
 /// `from_keep`, from the piles (`from_home`'s second) and `from_granaries` at once, over one read
 /// of the walk bits.
-pub fn from_all(l: &Layout, player: i64) -> [Vec<i32>; 3] {
-    let w = Walks::read();
-    [KEEP, PILE, GRANARY].map(|k| bfs_on(&w, &around(l, &all_of(l, player, k))))
+pub fn from_all(l: &Layout, player: i64, w: &Walks) -> [Vec<i32>; 3] {
+    [KEEP, PILE, GRANARY].map(|k| bfs_on(w, &around(l, &all_of(l, player, k))))
 }
 
 /// Steps from a player's granaries (all of them) to every tile.
@@ -509,4 +520,22 @@ pub fn dist_json(l: &Layout, player: u32, x: i32, y: i32) -> Result<String, Stri
         .int("ground", r8(GROUND + index(x, y)))
         .int("flags", flags(x, y))
         .finish())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_walk_key_changes_with_any_tile_s_bits_and_only_then() {
+        let mut v = vec![0u8; (SIZE * SIZE) as usize];
+        v[5] = 0xFF;
+        let a = Walks(v.clone());
+        assert_eq!(a.key(), Walks(v.clone()).key());
+        for i in [0usize, 5, 7, 8, 80_001, (SIZE * SIZE) as usize - 1] {
+            let mut w = v.clone();
+            w[i] ^= 0x10;
+            assert_ne!(a.key(), Walks(w).key(), "tile {i}");
+        }
+    }
 }
