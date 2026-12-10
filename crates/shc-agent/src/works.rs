@@ -106,6 +106,8 @@ struct Book {
     seen: HashMap<u32, Seen>,
     /// By the building's stamp (ids are used again after a deletion).
     works: HashMap<i32, Work>,
+    /// What each pile (by id) held at the last look (for `dropped`).
+    piles: HashMap<u32, i64>,
 }
 
 static BOOK: Mutex<Option<Book>> = Mutex::new(None);
@@ -159,11 +161,26 @@ fn room(l: &Layout, at: u32, good: &str, n: i64) -> i64 {
     }
 }
 
+/// Of `n` of `good` brought to pile `at`, what did not fit: only when the pile is full now, `n`
+/// less the room it had at the last look (`before`: what it held then). 0 when not known.
+fn lost(l: &Layout, at: u32, good: &str, n: i64, before: Option<i64>) -> i64 {
+    let rec = l.buildings + at * l.building_stride;
+    if w16(rec + l.building.kind) != PILE {
+        return 0;
+    }
+    let (held, holds, kind) = (w16(rec + HELD), w16(rec + HOLDS), w16(rec + HELD_GOOD));
+    let ours = l.goods.iter().any(|g| g.name == good && g.id as i64 == kind);
+    match before {
+        Some(before) if ours && held >= holds && holds > 0 => (n - (holds - before).max(0)).clamp(0, n),
+        _ => 0,
+    }
+}
+
 /// One look at every worker. Game thread; call on every tick (it acts on every `EVERY`-th).
 pub fn tick(l: &Layout, tick: i64) {
     let Ok(mut book) = BOOK.lock() else { return };
     if !matches!(book.as_ref(), Some(b) if tick >= b.tick) || tick <= 1 {
-        *book = Some(Book { tick, seen: HashMap::new(), works: HashMap::new() });
+        *book = Some(Book { tick, seen: HashMap::new(), works: HashMap::new(), piles: HashMap::new() });
     }
     if tick % EVERY != 0 {
         return;
@@ -232,9 +249,12 @@ pub fn tick(l: &Layout, tick: i64) {
                         r
                     };
                     got = if kind == OX { d * each } else { fits(d * each) };
-                    if kind != OX && got < d * each {
-                        w.dropped_good = good;
-                        w.dropped += d * each - got.max(0);
+                    if kind != OX && (s.store == 0 || s.store == at) {
+                        let lost = lost(l, at, good, d * each, b.piles.get(&at).copied());
+                        if lost > 0 {
+                            w.dropped_good = good;
+                            w.dropped += lost;
+                        }
                     }
                 }
                 if got > 0 {
@@ -257,6 +277,13 @@ pub fn tick(l: &Layout, tick: i64) {
         now.insert(id, s);
     }
     b.seen = now;
+    b.piles.clear();
+    for id in 1..=last as u32 {
+        let rec = l.buildings + id * l.building_stride;
+        if w16(rec + l.building.kind) == PILE {
+            b.piles.insert(id, w16(rec + HELD).max(0));
+        }
+    }
 }
 
 /// Rows `[kind, x, y, looks, walking, loaded, waiting, at_store, tiles]`: how each building's

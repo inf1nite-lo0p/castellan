@@ -386,9 +386,10 @@ pub struct Town {
     /// The real popularity (1/100 points) and the report's total (points a month).
     pub pop_exact: i64,
     pub pop_total: i64,
-    /// His last four moves (not `nothing`), newest first: its kind (`act_kind`) and decisions since.
+    /// His last four moves (not `nothing`), newest first: its kind (`act_kind`) and the time since
+    /// in 100s of ticks.
     pub moves: [Option<(&'static str, i64)>; 4],
-    /// Decisions since the last build, tax, rations, market move, and since people changed.
+    /// 100s of ticks since the last build, tax, rations, market move, and since people changed.
     pub since: [Option<i64>; 5],
     /// The second part (`info::More`).
     pub more: super::info::More,

@@ -18,6 +18,17 @@ const BANDS: [(i64, f32); 17] = [
 /// Kinds with a crop on the map (building.rs): wheat 30 (ripe from about 12), hops 31 (15).
 pub const CROPS: [(i64, f32); 2] = [(30, 12.0), (31, 15.0)];
 
+/// Buildings that work an input (work_states.md §3): (kind, the good id of their input slot, the
+/// amount one job needs). The mill (34) and the bakery (17) have no slot. Only these get `working`
+/// and `starved` (the game's working flag means nothing for the others).
+pub const PROCESSING: [(i64, Option<u32>, i64); 8] =
+    [(34, None, 1), (17, None, 1), (18, Some(3), 1), (16, Some(5), 1), (14, Some(2), 1), (13, Some(6), 1), (15, Some(6), 1), (12, Some(2), 2)];
+
+/// The work types that work an input (`PROCESSING`), as indices into `work_types`.
+fn processing(s: &Space) -> Vec<usize> {
+    work_types(s).iter().enumerate().filter(|(_, &i)| PROCESSING.iter().any(|p| p.0 == s.types[i].1)).map(|(j, _)| j).collect()
+}
+
 /// Per-type figures of the player's buildings that take workers (by `work_types`).
 #[derive(Clone, Debug, Default)]
 pub struct Works {
@@ -148,7 +159,11 @@ pub fn names(s: &Space) -> Vec<String> {
         v.extend(s.goods.iter().map(|g| format!("{what}:{}", g.0)));
     }
     let wt = work_types(s);
-    for what in ["working", "starved", "rate", "since_delivery", "not_yet", "youngest"] {
+    let pr = processing(s);
+    for what in ["working", "starved"] {
+        v.extend(pr.iter().map(|&j| format!("{what}:{}", s.types[wt[j]].0)));
+    }
+    for what in ["rate", "since_delivery", "not_yet", "youngest"] {
         v.extend(wt.iter().map(|&i| format!("{what}:{}", s.types[i].0)));
     }
     for &(kind, _) in &CROPS {
@@ -226,8 +241,9 @@ pub fn values(s: &Space, t: &Town) -> Vec<f32> {
     let wt = work_types(s);
     let w = |j: usize| m.works.get(j).cloned().unwrap_or_default();
     let share = |a: i64, b: i64| if b > 0 { a as f32 / b as f32 } else { 0.0 };
-    v.extend((0..wt.len()).map(|j| share(w(j).working, w(j).n)));
-    v.extend((0..wt.len()).map(|j| share(w(j).starved, w(j).n)));
+    let pr = processing(s);
+    v.extend(pr.iter().map(|&j| share(w(j).working, w(j).n)));
+    v.extend(pr.iter().map(|&j| share(w(j).starved, w(j).n)));
     // Goods delivered a building per 10,000 ticks of its age.
     v.extend((0..wt.len()).map(|j| {
         let x = w(j);
@@ -362,13 +378,13 @@ mod tests {
     use super::*;
     use crate::policy::core::{actions, mask, obs_names, observe};
 
-    /// Three types: hovel (no workers), woodcutter, and a second type of the woodcutter's kind;
+    /// Three types: hovel (no workers), a fletcher (works an input), and a second type of its kind;
     /// two goods: wood (stockpile) and bread (granary).
     fn small() -> Space {
         Space {
-            types: vec![(54, 1), (51, 3), (99, 3)],
+            types: vec![(54, 1), (51, 12), (99, 12)],
             goods: vec![("wood".into(), 2), ("bread".into(), 10)],
-            sleep: vec![3],
+            sleep: vec![12],
             info: true,
             workers: vec![false, true, true],
             sizes: vec![4, 3, 3],

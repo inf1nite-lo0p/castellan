@@ -574,8 +574,9 @@ fn read_info(l: &Layout, player: u32, sp: &Space, game: &mut Game, r_home: i32, 
     (t.info_people, t.food, t.food_kinds, t.pop_exact, t.pop_total) = (people, food, kinds, pop, total);
     t.tax_pop = (0..core::TAX_LEVELS as usize).map(crate::econ::tax_pop).collect();
     t.tax_gold10 = (0..core::TAX_LEVELS as usize).map(crate::econ::tax_gold10).collect();
-    // The memory, in decisions (`policy every` ticks).
-    let every = game.every.max(1);
+    // The memory, in units of 100 ticks (one decision at `policy every 100`; the same reading
+    // whatever `every` is).
+    let every = 100;
     let since = |at: Option<i64>| at.map(|x| (t.tick - x) / every);
     if game.people_seen != Some(t.people) {
         if game.people_seen.is_some() {
@@ -673,7 +674,12 @@ fn read_more(l: &Layout, player: u32, sp: &Space, game: &mut Game, r_home: i32, 
         let working = field(l, id, Field::Working) != 0;
         w.n += 1;
         w.working += working as i64;
-        w.starved += (have > 0 && !working && !sleeping && field(l, id, Field::Waiting) == 0) as i64;
+        // Short of input (work_states.md §3): staffed, awake, not working, nothing made waiting,
+        // and its input slot short of one job (the mill and bakery have no slot).
+        if let Some(&(_, slot, need)) = info::PROCESSING.iter().find(|p| p.0 == kind) {
+            let short = slot.map_or(true, |g| field(l, id, Field::Held(g)) < need);
+            w.starved += (have > 0 && !working && !sleeping && short && field(l, id, Field::Waiting) == 0) as i64;
+        }
         let (delivered, _) = crate::works::done(stamp);
         w.delivered += delivered;
         w.age += now - seen;
@@ -692,7 +698,16 @@ fn read_more(l: &Layout, player: u32, sp: &Space, game: &mut Game, r_home: i32, 
     // The largest free square near each anchor with a point.
     let home = game.home.unwrap_or((200, 200));
     let points: Vec<Option<(i32, i32)>> = anchors[..core::PLACE_ANCHORS].to_vec();
-    let free = |x: i32, y: i32| crate::land::on_map(x, y) && crate::land::building_at(x, y) == 0 && crate::land::walk(x, y) != 0;
+    // (Free: on the map, walkable, no building, no standing tree, not stone or iron ground.)
+    let trees: std::collections::HashSet<(i64, i64)> = crate::nature::standing().into_iter().collect();
+    let rock = crate::land::F_STONE | crate::land::F_IRON;
+    let free = |x: i32, y: i32| {
+        crate::land::on_map(x, y)
+            && crate::land::building_at(x, y) == 0
+            && crate::land::walk(x, y) != 0
+            && crate::land::flags(x, y) as u32 & rock == 0
+            && !trees.contains(&(x as i64, y as i64))
+    };
     let rooms = info::rooms(home, r_home, NEAR, &points, free);
     for (a, r) in rooms.into_iter().enumerate() {
         m.room[a] = r;
