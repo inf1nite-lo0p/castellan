@@ -38,6 +38,12 @@ def rewards(gold, people, end_gold, end_people):
     return (v[1:] - v[:-1]) / SCALE
 
 
+def rewards_of(scores):
+    """The same from a game's own scores: one per decision and the end's last ([T + 1] values)."""
+    v = torch.as_tensor(scores, dtype=torch.float32)
+    return (v[1:] - v[:-1]) / SCALE
+
+
 def advantages(rew, val, gamma=1.0, lam=0.95):
     """GAE over one whole game (it always ends: nothing is expected after the last decision).
     Returns (advantage, return) per decision."""
@@ -185,7 +191,8 @@ class Curiosity(nn.Module):
 
 def batch(games, critic, device="cpu", curiosity=None, weight=0.0, lam=0.95):
     """Decisions of many games as one set of tensors. games: [{obs [T, D], mask [T, N], action [T],
-    logp [T], gold [T], people [T], end: (gold, people)}] (arrays or tensors).
+    logp [T], gold [T], people [T], end: (gold, people)}] (arrays or tensors); or, in place of
+    gold, people and end, scores [T + 1].
     curiosity, weight: each decision's reward also gets weight x the bonus of the town it led to
     (the next decision's; the last decision gets none)."""
     f = lambda a: torch.as_tensor(a, dtype=torch.float32)
@@ -194,7 +201,9 @@ def batch(games, critic, device="cpu", curiosity=None, weight=0.0, lam=0.95):
         obs = f(g["obs"])
         with torch.no_grad():
             val = critic(obs.to(device)).cpu()
-        rew = rewards(g["gold"], g["people"], *g["end"])
+        # (A game that brings its own scores, one per decision and the end's, is rewarded by
+        # those: another goal than gold and people.)
+        rew = rewards_of(g["scores"]) if "scores" in g else rewards(g["gold"], g["people"], *g["end"])
         if curiosity is not None and weight and len(obs) > 1:
             rew[:-1] += weight * curiosity.bonus(obs[1:].to(device)).cpu()
         adv, ret = advantages(rew, val, lam=lam)

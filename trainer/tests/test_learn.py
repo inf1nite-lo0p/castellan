@@ -234,3 +234,15 @@ class Tree(unittest.TestCase):
         tree.dist(obs, mask).log_prob(torch.full((40,), 7)).sum().backward()
         self.assertGreater(tree.kind.bias.grad.abs().sum().item(), 0)
 
+
+@unittest.skipIf(torch is None, "torch is not installed")
+class OwnScores(unittest.TestCase):
+    def test_a_game_with_its_own_scores_is_rewarded_by_their_changes(self):
+        r = L.rewards_of([0.0, 10.0, 10.0, 40.0])
+        self.assertEqual([round(x, 4) for x in r.tolist()], [1.0, 0.0, 3.0])
+        torch.manual_seed(0)
+        critic = L.Critic(5, 8)
+        g = {"obs": torch.randn(3, 5), "mask": torch.ones(3, 4), "action": [0, 1, 2], "logp": [0.0, 0.0, 0.0], "scores": [0.0, 10.0, 10.0, 40.0]}
+        b = L.batch([g], critic, lam=1.0)
+        self.assertEqual([round(x, 4) for x in b["ret"].tolist()], [4.0, 3.0, 3.0])       # (what is still to come, from each decision)
+
