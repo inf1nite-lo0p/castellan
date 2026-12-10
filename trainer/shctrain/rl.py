@@ -737,6 +737,11 @@ def play(a):
         if run.round % run.EXAM_EVERY == 0:
             run.exam()
         played = run.play_round(run.st["games"])
+        done = sum(1 for kind, _, _, res in played if kind == "play" and res is not None)
+        if done < run.st["games"] / 2:      # (the windows are not playing: nothing to learn from, and nothing is saved)
+            print(f"round {run.round}: only {done} of {run.st['games']} games were played. Stopped before learning; the round is not counted.", flush=True)
+            run.now(phase="stopped", played=done, of=run.st["games"])
+            sys.exit(2)
         run.now(phase="learning", played=0, of=0)
         line = run.learn_round(played)
         went, safe = run.safety(line.get("mean_plain") or line["mean"])
