@@ -117,6 +117,9 @@ pub struct Space {
     /// The army inputs (`policy army on`): `army:post`, `army:idle`, `army:archers`, appended
     /// last (after `high`'s when both are on).
     pub army: bool,
+    /// `policy layout on`: the moves `gap 0`, `gap 1`, `gap 2` (appended last, after `high`'s
+    /// builds) and the layout inputs (appended last, after the army's).
+    pub layout: bool,
 }
 
 impl Space {
@@ -153,7 +156,12 @@ pub enum Act {
     Market { sell: bool, g: usize, n: i64 },
     /// `k`: index into `Space::sleep`.
     Sleep { k: usize, on: bool },
+    /// The gap the policy's later builds keep from other buildings (`Space::layout`; `gap_clear`).
+    Gap(i32),
 }
+
+/// The gaps `Act::Gap` may set.
+pub const GAPS: i32 = 3;
 
 /// The action list: nothing; every type with every anchor but `high`; tax 0..=11; rations 0..=4;
 /// market buy then sell for every good in 1, 5, 20 batches; sleep on, off for every kind; then,
@@ -181,6 +189,9 @@ pub fn actions(s: &Space) -> Vec<Act> {
         }
     }
     v.extend(s.high.iter().map(|&t| Act::Build { t, anchor: A_HIGH }));
+    if s.layout {
+        v.extend((0..GAPS).map(Act::Gap));
+    }
     v
 }
 
@@ -206,6 +217,7 @@ pub fn text(s: &Space, a: Act) -> String {
         Act::Rations(l) => format!("rations {l}"),
         Act::Market { sell, g, n } => format!("market {} {} {n}", if sell { "sell" } else { "buy" }, s.goods[g].0),
         Act::Sleep { k, on } => format!("sleep {} {}", s.sleep[k], if on { "on" } else { "off" }),
+        Act::Gap(n) => format!("gap {n}"),
     }
 }
 
@@ -321,6 +333,19 @@ pub struct Town {
     pub army_idle: i64,
     pub army_people: i64,
     pub army_archers: i64,
+
+    // ---- appended last, with `Space::layout` only ----
+    /// The gap in force (0..=2); his buildings (records on the map), how many have 3/4 or more of
+    /// their footprint's edge against other buildings, how many touch none; his workplaces no worker
+    /// can reach (`reached_beside` false); per anchor with a point (`PLACE_ANCHORS`, then `high`)
+    /// the walking steps from it to the nearest stockpile and granary (-1: none or unreachable).
+    pub gap_now: i64,
+    pub lay_n: i64,
+    pub lay_boxed: i64,
+    pub lay_free: i64,
+    pub lay_unreached: i64,
+    pub walk_pile: [i64; PLACE_ANCHORS + 1],
+    pub walk_granary: [i64; PLACE_ANCHORS + 1],
 }
 
 /// Horse archers the player could hire now: as many as there are people who could be made
@@ -401,6 +426,7 @@ pub fn mask(acts: &[Act], t: &Town) -> Vec<bool> {
                     && t.sleep_have.get(k).copied().unwrap_or(false)
                     && t.sleep_on.get(k).copied().unwrap_or(false) != on
             }
+            Act::Gap(n) => n as i64 != t.gap_now,
         })
         .collect()
 }
@@ -444,7 +470,33 @@ pub fn obs_names(s: &Space) -> Vec<String> {
     if s.army {
         v.extend(["army:post", "army:idle", "army:people", "army:archers"].iter().map(|n| n.to_string()));
     }
+    if s.layout {
+        v.extend(["gap:now", "layout:boxed", "layout:free", "layout:unreached"].iter().map(|n| n.to_string()));
+        for a in layout_anchors(s) {
+            v.push(format!("walk:{}:stockpile", ANCHORS[a]));
+            v.push(format!("walk:{}:granary", ANCHORS[a]));
+        }
+    }
     v
+}
+
+/// The anchors the layout's walking inputs are for: those with a point of their own
+/// (`PLACE_ANCHORS`: not `same`), then `high` when it is on.
+pub fn layout_anchors(s: &Space) -> Vec<usize> {
+    let mut v: Vec<usize> = (0..PLACE_ANCHORS).collect();
+    if s.has_high() {
+        v.push(A_HIGH);
+    }
+    v
+}
+
+/// The slot of an anchor in `Town::walk_pile` / `walk_granary` (`high`: the last).
+pub fn walk_slot(anchor: usize) -> usize {
+    if anchor == A_HIGH {
+        PLACE_ANCHORS
+    } else {
+        anchor
+    }
 }
 
 /// ln(1 + |x|) / ln(1 + cap), with x's sign: 0..1 for 0..cap, growing slowly past it.
@@ -478,7 +530,12 @@ fn slog(x: i64, cap: f64) -> f32 {
 /// spots within 10 / 441 and 40 / 6561, own buildings within 10 / 50). After them, with
 /// `Space::army`: a mercenary post stands 0 / 1, the peasants the recruit command would take / 1000,
 /// the people counter (peasants and workers) / 1000, the horse archers the player could hire / 1000
-/// (linear: x 1000 gives the counts back).
+/// (linear: x 1000 gives the counts back). After them, with `Space::layout`: the gap in force / 2
+/// (0, 0.5, 1); the share of his buildings with 3/4 or more of their edge against other buildings
+/// (`edges`) and the share touching none; his workplaces no worker can reach (`reached_beside`)
+/// / 10, at most 1; then per anchor with a point (keep, stockpile, granary, trees, stone, iron,
+/// last; then high when on) the walking steps to the nearest stockpile and to the nearest granary
+/// (`walk_input`: / 200, at most 1; 1 when there is none or no way).
 pub fn observe(s: &Space, t: &Town) -> Vec<f32> {
     let mut v = Vec::with_capacity(19 + 4 * s.goods.len() + 2 * s.types.len() + 2);
     let per = |x: i64, d: f64| (x as f64 / d) as f32;
@@ -564,6 +621,17 @@ pub fn observe(s: &Space, t: &Town) -> Vec<f32> {
         v.push(per(t.army_idle, 1000.0));
         v.push(per(t.army_people, 1000.0));
         v.push(per(t.army_archers, 1000.0));
+    }
+    if s.layout {
+        let share = |a: i64| if t.lay_n > 0 { (a as f64 / t.lay_n as f64) as f32 } else { 0.0 };
+        v.push(per(t.gap_now, 2.0));
+        v.push(share(t.lay_boxed));
+        v.push(share(t.lay_free));
+        v.push(per(t.lay_unreached, 10.0).min(1.0));
+        for a in layout_anchors(s) {
+            v.push(walk_input(t.walk_pile[walk_slot(a)]));
+            v.push(walk_input(t.walk_granary[walk_slot(a)]));
+        }
     }
     v
 }
@@ -740,9 +808,9 @@ impl Net {
 
 /// The tree over an action list, as the trainer's `learn.groups` (and `tree.groups`) builds it
 /// from the action texts: each action's kind (nothing, build, tax, rations, market buy, market
-/// sell, sleep) and its middle group (a build's type with all its anchors, a good bought, a good
-/// sold, a building kind put to sleep; none for nothing, tax and rations, which hang straight
-/// under their kind). Kinds and groups are numbered in the order they first appear.
+/// sell, sleep, gap) and its middle group (a build's type with all its anchors, a good bought, a
+/// good sold, a building kind put to sleep; none for nothing, tax, rations and gap, which hang
+/// straight under their kind). Kinds and groups are numbered in the order they first appear.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tree {
     pub kinds: Vec<String>,
@@ -763,7 +831,7 @@ impl Tree {
             let p: Vec<&str> = a.split_whitespace().collect();
             let market = p.first() == Some(&"market");
             let k = if market { p[..2.min(p.len())].join(" ") } else { p.first().copied().unwrap_or("").to_string() };
-            let m = if ["nothing", "tax", "rations"].contains(&k.as_str()) {
+            let m = if ["nothing", "tax", "rations", "gap"].contains(&k.as_str()) {
                 None
             } else {
                 Some(format!("{k} {}", p.get(if market { 2 } else { 1 }).copied().unwrap_or("")))
@@ -1043,6 +1111,61 @@ pub fn draw(scores: &Scores, mask: &mut [bool], rng: &mut Rng, greedy: bool, for
     }
 }
 
+// ---- the gap round a policy build ----
+
+/// `policy gap N`: whether a footprint of `size` x `size` tiles with its top-left tile at (x, y)
+/// keeps `gap` tiles from every building: no tile within `gap` tiles of it (on either axis, its
+/// own tiles included) holds a building of any player. `at(x, y)`: the building record standing on
+/// a tile (0 none), None off the map (the map's edge does not count, nor trees, rocks or water:
+/// only the buildings layer is read). Gap 0: always true.
+pub fn gap_clear(x: i32, y: i32, size: i32, gap: i32, at: impl Fn(i32, i32) -> Option<i64>) -> bool {
+    gap <= 0 || (y - gap..y + size + gap).all(|v| (x - gap..x + size + gap).all(|u| at(u, v).is_none_or(|id| id == 0)))
+}
+
+/// Of a footprint (`tiles`, record `id`): its unit edges (a side of one of its tiles not shared
+/// with another of its tiles) and how many of them face a tile of another building (`at`: the
+/// record on a tile, 0 none, as the map's buildings layer). The map's edge faces nothing.
+pub fn edges(tiles: &[(i32, i32)], id: i64, at: impl Fn(i32, i32) -> i64) -> (u32, u32) {
+    let (mut n, mut touch) = (0, 0);
+    for &(x, y) in tiles {
+        for (dx, dy) in [(0, -1), (1, 0), (0, 1), (-1, 0)] {
+            let o = at(x + dx, y + dy);
+            if o == id {
+                continue;
+            }
+            n += 1;
+            touch += (o != 0) as u32;
+        }
+    }
+    (n, touch)
+}
+
+/// Whether a worker can reach a building: a tile next to its footprint (on an edge or at a
+/// corner) holds no building and is `reached` (walked to from the keep). Measured 2026-12-10 on
+/// three of the champion's towns (175 + 171 + 160 workplaces): every workplace this calls
+/// unreachable had no worker, or one shut in with it since before it was closed off; a
+/// worker's door is the free tile in front, else any free tile next to it (map.md).
+pub fn reached_beside(tiles: &[(i32, i32)], id: i64, at: impl Fn(i32, i32) -> i64, reached: impl Fn(i32, i32) -> bool) -> bool {
+    tiles.iter().any(|&(x, y)| {
+        (-1..=1).any(|dy| {
+            (-1..=1).any(|dx| {
+                let (u, v) = (x + dx, y + dy);
+                let o = at(u, v);
+                o != id && o == 0 && reached(u, v)
+            })
+        })
+    })
+}
+
+/// A walking distance as an input: steps / 200, at most 1; 1 when there is no way (-1).
+pub fn walk_input(steps: i64) -> f32 {
+    if steps < 0 {
+        1.0
+    } else {
+        (steps as f32 / 200.0).min(1.0)
+    }
+}
+
 // ---- the high ground ----
 
 /// The least tiles a walking region needs to count as high ground: the insides of keeps (a keep
@@ -1277,6 +1400,7 @@ mod tests {
             sleep: vec![1, 19],
             high: vec![],
             army: false,
+            layout: false,
         }
     }
 
@@ -1711,6 +1835,7 @@ mod tests {
             sleep: vec![1, 3, 4, 5, 7, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 26, 27, 30, 31, 32, 33, 34, 36, 37, 38, 62, 63, 65, 66, 70],
             high: vec![],
             army: false,
+            layout: false,
         }
     }
 
@@ -1807,6 +1932,91 @@ mod tests {
         assert_eq!(&n[709..], ["anchor:high", "dist:high", "free10:high", "free40:high", "own10:high", "army:post", "army:idle", "army:people", "army:archers"]);
         assert_eq!(a.len(), 590);
         assert_eq!(observe(&both, &t).len(), 718);
+    }
+
+    #[test]
+    fn with_layout_off_the_lists_hash_and_observation_are_the_live_runs() {
+        let off = econ5();
+        assert_eq!(spec_of(&off).2, 2111560682);
+        let mut t = town(&off);
+        (t.gap_now, t.lay_n, t.lay_boxed, t.lay_free, t.lay_unreached) = (2, 10, 3, 4, 5);
+        t.walk_pile = [7; PLACE_ANCHORS + 1];
+        assert_eq!(observe(&off, &t), observe(&off, &town(&off)));
+        assert_eq!(mask(&actions(&off), &t), mask(&actions(&off), &town(&off)));
+        assert!(!spec_of(&off).1.iter().chain(&spec_of(&off).0).any(|x| x.starts_with("gap") || x.starts_with("layout") || x.starts_with("walk:keep")));
+    }
+
+    #[test]
+    fn with_layout_on_three_gap_moves_and_the_layout_inputs_come_after_everything_else() {
+        let all = Space { army: true, high: vec![3, 20], layout: true, ..econ5() };
+        let before = Space { layout: false, ..all.clone() };
+        let (n0, a0, h0) = spec_of(&before);
+        let (n1, a1, h1) = spec_of(&all);
+        assert_eq!(&a1[..a0.len()], &a0[..]);
+        assert_eq!(&a1[a0.len()..], ["gap 0", "gap 1", "gap 2"]);
+        assert_eq!(&n1[..n0.len()], &n0[..]);
+        let mut want: Vec<String> = ["gap:now", "layout:boxed", "layout:free", "layout:unreached"].iter().map(|x| x.to_string()).collect();
+        for a in ["keep", "stockpile", "granary", "trees", "stone", "iron", "last", "high"] {
+            want.push(format!("walk:{a}:stockpile"));
+            want.push(format!("walk:{a}:granary"));
+        }
+        assert_eq!(&n1[n0.len()..], &want[..]);
+        assert_ne!(h0, h1);
+        // Without high: no walk:high inputs.
+        let plain = Space { layout: true, ..econ5() };
+        let (n, a, _) = spec_of(&plain);
+        assert_eq!((n.len(), a.len()), (709 + 4 + 14, 591));
+        assert_eq!(&a[588..], ["gap 0", "gap 1", "gap 2"]);
+        assert!(!n.iter().any(|x| x.contains("high")));
+    }
+
+    #[test]
+    fn the_gap_in_force_is_masked_and_the_layout_inputs_read_back() {
+        let s = Space { layout: true, high: vec![0], ..econ5() };
+        let acts = actions(&s);
+        let mut t = town(&s);
+        let gaps = |t: &Town| mask(&acts, t)[acts.len() - 3..].to_vec();
+        assert_eq!(gaps(&t), [false, true, true]);
+        t.gap_now = 2;
+        assert_eq!(gaps(&t), [true, true, false]);
+        (t.lay_n, t.lay_boxed, t.lay_free, t.lay_unreached) = (20, 5, 10, 25);
+        t.walk_pile = [0, 50, -1, 400, 100, 100, 100, 100];
+        t.walk_granary = [-1; PLACE_ANCHORS + 1];
+        t.walk_granary[PLACE_ANCHORS] = 20;
+        let o = observe(&s, &t);
+        let n = obs_names(&s);
+        let at = |name: &str| o[n.iter().position(|x| x == name).unwrap()];
+        assert_eq!(o.len(), n.len());
+        assert_eq!((at("gap:now"), at("layout:boxed"), at("layout:free"), at("layout:unreached")), (1.0, 0.25, 0.5, 1.0));
+        assert_eq!((at("walk:keep:stockpile"), at("walk:stockpile:stockpile"), at("walk:granary:stockpile"), at("walk:trees:stockpile")), (0.0, 0.25, 1.0, 1.0));
+        assert_eq!((at("walk:keep:granary"), at("walk:high:granary")), (1.0, 0.1));
+        // No buildings: shares 0.
+        t.lay_n = 0;
+        let o = observe(&s, &t);
+        assert_eq!((o[n.iter().position(|x| x == "layout:boxed").unwrap()], o[n.iter().position(|x| x == "layout:free").unwrap()]), (0.0, 0.0));
+    }
+
+    #[test]
+    fn a_footprint_s_edge_against_others_counts_sides_not_corners() {
+        // A 2x2 hut (id 1) at (2,2); id 2 fills the row above it; id 3 touches only its corner.
+        let at = |x: i32, y: i32| match (x, y) {
+            (2..=3, 2..=3) => 1,
+            (0..=5, 1) => 2,
+            (4, 4) => 3,
+            _ => 0,
+        };
+        let hut = [(2, 2), (3, 2), (2, 3), (3, 3)];
+        assert_eq!(edges(&hut, 1, at), (8, 2));
+        assert_eq!(edges(&hut, 1, |x, y| if (2..=3).contains(&x) && (2..=3).contains(&y) { 1 } else { 0 }), (8, 0));
+        // Walled in on every side and corner: no free tile beside it is reached.
+        let shut = |x: i32, y: i32| if (2..=3).contains(&x) && (2..=3).contains(&y) { 1 } else if (1..=4).contains(&x) && (1..=4).contains(&y) { 2 } else { 0 };
+        assert!(!reached_beside(&hut, 1, shut, |_, _| true));
+        assert_eq!(edges(&hut, 1, shut), (8, 8));
+        // One free corner tile, reached: reachable; not reached: not.
+        let corner = |x: i32, y: i32| if (x, y) == (4, 4) { 0 } else { shut(x, y) };
+        assert!(reached_beside(&hut, 1, corner, |x, y| (x, y) == (4, 4)));
+        assert!(!reached_beside(&hut, 1, corner, |_, _| false));
+        assert_eq!((walk_input(-1), walk_input(0), walk_input(100), walk_input(999)), (1.0, 0.0, 0.5, 1.0));
     }
 
     #[test]
@@ -2015,7 +2225,16 @@ mod tests {
         let t2 = Tree::of(&texts);
         assert_eq!(t2.groups(), t.groups());
         let a = texts.iter().position(|x| x == "build 54 near high").unwrap();
-        assert_eq!(t2.mids[t2.mid_of[a].unwrap()], "build 54");
+        assert_eq!(t2.mids[t2.mid_of[a].unwrap()], "build 54");        // With layout on, `gap` is a kind with its three moves straight under it.
+        let sp = Space { layout: true, ..econ5() };
+        let texts = spec_of(&sp).1;
+        let t3 = Tree::of(&texts);
+        assert_eq!(t3.kinds.last().map(|k| k.as_str()), Some("gap"));
+        assert_eq!(t3.mids.len(), t.mids.len());
+        let n = texts.len();
+        assert_eq!(&t3.kind_of[n - 3..], [7, 7, 7]);
+        assert_eq!(&t3.mid_of[n - 3..], [None, None, None]);
+        assert_eq!(t3.groups(), t.groups() + 1);
     }
 
     #[test]

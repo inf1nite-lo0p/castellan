@@ -46,6 +46,7 @@
 
 pub mod core;
 mod detail;
+mod layout;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io::Write;
@@ -120,6 +121,10 @@ struct State {
     /// Skip tiles with no ground of the kind a type needs near them (`Grounds`); off only to
     /// check that it changes nothing.
     prefilter: bool,
+    /// `policy layout on|off` (`Space::layout`).
+    layout: bool,
+    /// `policy gap N` (0..=2): a policy build keeps N free tiles from every building (`gap_ok`).
+    gap: i32,
     /// `policy high off | on [TYPE...]`: None off; Some(types) on, for those build types (empty:
     /// every type): `Space::high` of the next spec.
     high: Option<Vec<i32>>,
@@ -152,6 +157,11 @@ struct Game {
     high: Option<High>,
     /// Decisions made this game (policy mode): the next one's number for `policy force`.
     decisions: u64,
+    /// The gap the policy's builds keep (`core::gap_clear`): `policy gap` at the game's start,
+    /// then what a `gap N` move (or plan step) set.
+    gap: i32,
+    /// `policy layout on`: the walking searches, kept while no building record changes.
+    layout: Option<layout::Cache>,
     last: Option<(i32, i32)>,
     out: VecDeque<(Record, Option<Check>)>,
     /// Teacher: the "nothing" record of the last decision tick, written if the plan does nothing
@@ -187,6 +197,10 @@ impl Check {
 #[derive(Default)]
 struct Stats {
     decisions: u64,
+    /// `policy layout on`: readings, the ones that searched again, their time.
+    layout_reads: u64,
+    layout_searches: u64,
+    layout_ns: u64,
     decide_ns: u64,
     max_decide_ns: u64,
     placements: u64,
@@ -243,6 +257,8 @@ impl State {
             record: None,
             watch: None,
             prefilter: true,
+            layout: false,
+            gap: 0,
             high: None,
             force: None,
             force_used: false,
@@ -265,7 +281,22 @@ fn kind_name(a: Act) -> &'static str {
         Act::Rations(_) => "rations",
         Act::Market { .. } => "market",
         Act::Sleep { .. } => "sleep",
+        Act::Gap(_) => "gap",
     }
+}
+
+/// The game's gap from now (a `gap` move, a plan's `gap` step, `policy gap`). Builds remembered
+/// to find no tile under another gap are forgotten (a smaller gap may find one).
+fn set_gap(game: &mut Game, n: i32) {
+    if game.gap != n {
+        game.gap = n;
+        game.fails = core::Failures::default();
+    }
+}
+
+/// A plan's `gap N` step (game thread).
+pub fn plan_gap(n: i32) {
+    with(|s| set_gap(&mut s.game, n));
 }
 
 /// A new game: forget the last one (its records are written and closed). A `policy force` that a
@@ -276,7 +307,7 @@ pub fn new_game() {
         if s.force_used {
             (s.force, s.force_used) = (None, false);
         }
-        s.game = Game::default();
+        s.game = Game { gap: s.gap, ..Game::default() };
         s.stats = Stats { error: s.stats.error.take(), ..Stats::default() };
     });
 }
@@ -456,6 +487,13 @@ fn read_town(l: &Layout, player: u32, spec: &Spec, game: &mut Game, r_home: i32,
         let a = crate::army::read(l, player);
         (t.army_post, t.army_idle, t.army_people, t.army_archers) = (a.post, a.idle, a.people, a.archers);
     }
+    if sp.layout {
+        let t0 = Instant::now();
+        t.gap_now = game.gap as i64;
+        stats.layout_searches += layout::read(l, player, &anchors, &mut game.layout, &mut t) as u64;
+        stats.layout_ns += t0.elapsed().as_nanos() as u64;
+        stats.layout_reads += 1;
+    }
     stats.reads += 1;
     (t, anchors, b)
 }
@@ -504,6 +542,31 @@ fn need(ty: i32) -> Option<usize> {
         90 => Some(1),
         70..=73 => Some(2),
         _ => None,
+    }
+}
+
+/// The gap a policy build of `ty` keeps: none for a type placed beside its own kind (`BESIDE`:
+/// it must touch one), else `gap`.
+fn gap_for(ty: i32, b: &[(i64, i32, i32)], gap: i32) -> i32 {
+    if beside_kind(ty, b).is_some() {
+        0
+    } else {
+        gap
+    }
+}
+
+/// `core::gap_clear` on the game's buildings layer. Game thread.
+fn gap_ok(x: i32, y: i32, size: i32, gap: i32) -> bool {
+    core::gap_clear(x, y, size, gap, |u, v| crate::land::on_map(u, v).then(|| crate::land::building_at(u, v)))
+}
+
+/// A build ordered in the last few ticks (not on the map yet) on the footprint or, with a gap,
+/// within it.
+fn taken_near(now: i64, x: i32, y: i32, size: i32, gap: i32) -> bool {
+    if gap > 0 {
+        crate::actions::taken(now, x - gap, y - gap, size + 2 * gap)
+    } else {
+        crate::actions::taken(now, x, y, size)
     }
 }
 
@@ -612,7 +675,7 @@ impl High {
 /// that lie on high ground), on its special ground when it needs some (`Grounds::fits`), else any
 /// free tile; nearest to home first. Not limited to home nor to `NEAR`. Game thread.
 #[allow(clippy::too_many_arguments)]
-fn search_high(l: &Layout, player: u32, ty: i32, high: &High, grounds: &Grounds, home: (i32, i32), b: &[(i64, i32, i32)], stats: &mut Stats) -> Option<(i32, i32)> {
+fn search_high(l: &Layout, player: u32, ty: i32, high: &High, grounds: &Grounds, home: (i32, i32), b: &[(i64, i32, i32)], gap: i32, stats: &mut Stats) -> Option<(i32, i32)> {
     let t0 = Instant::now();
     let size = unsafe {
         let size_of: unsafe extern "thiscall" fn(u32, i32) -> i32 = std::mem::transmute(l.fn_building_size as usize);
@@ -627,7 +690,7 @@ fn search_high(l: &Layout, player: u32, ty: i32, high: &High, grounds: &Grounds,
         let mut asked = 0u64;
         let mut found = None;
         for &(x, y) in &high.tiles {
-            if (special && !grounds.fits(ty, size, x, y)) || !free(x, y) {
+            if (special && !grounds.fits(ty, size, x, y)) || !free(x, y) || !gap_ok(x, y, size, gap) {
                 stats.skipped += 1;
                 continue;
             }
@@ -637,7 +700,7 @@ fn search_high(l: &Layout, player: u32, ty: i32, high: &High, grounds: &Grounds,
             asked += 1;
             stats.placements += 1;
             if let Ok(Placement::Allowed(size)) = unsafe { placement(l, player as i32, ty, x, y) } {
-                if !crate::actions::taken(now, x, y, size) {
+                if !taken_near(now, x, y, size, gap) {
                     found = Some((x, y));
                     break;
                 }
@@ -684,9 +747,9 @@ fn ring(r: i32, mut f: impl FnMut(i32, i32) -> bool) -> bool {
 /// (for checking; a type placed beside its own kind may then find nothing where the search beside
 /// it finds a tile further off).
 #[allow(clippy::too_many_arguments)]
-fn resolve(l: &Layout, player: u32, ty: i32, from: (i32, i32), home: (i32, i32), r_home: i32, grounds: Option<&Grounds>, b: &[(i64, i32, i32)], stats: &mut Stats) -> Option<(i32, i32)> {
+fn resolve(l: &Layout, player: u32, ty: i32, from: (i32, i32), home: (i32, i32), r_home: i32, grounds: Option<&Grounds>, b: &[(i64, i32, i32)], gap: i32, stats: &mut Stats) -> Option<(i32, i32)> {
     let t0 = Instant::now();
-    let r = search(l, player, ty, from, home, r_home, grounds, b, stats);
+    let r = search(l, player, ty, from, home, r_home, grounds, b, gap, stats);
     stats.searches += 1;
     stats.search_ns += t0.elapsed().as_nanos() as u64;
     if r.is_none() {
@@ -696,7 +759,7 @@ fn resolve(l: &Layout, player: u32, ty: i32, from: (i32, i32), home: (i32, i32),
 }
 
 #[allow(clippy::too_many_arguments)]
-fn search(l: &Layout, player: u32, ty: i32, from: (i32, i32), home: (i32, i32), r_home: i32, grounds: Option<&Grounds>, b: &[(i64, i32, i32)], stats: &mut Stats) -> Option<(i32, i32)> {
+fn search(l: &Layout, player: u32, ty: i32, from: (i32, i32), home: (i32, i32), r_home: i32, grounds: Option<&Grounds>, b: &[(i64, i32, i32)], gap: i32, stats: &mut Stats) -> Option<(i32, i32)> {
     let filter = grounds.is_some();
     let special = grounds.and_then(|g| need(ty).map(|k| (g, k)));
     let size = unsafe {
@@ -710,6 +773,7 @@ fn search(l: &Layout, player: u32, ty: i32, from: (i32, i32), home: (i32, i32), 
             return search_beside(l, player, ty, kind, size, start(from, home, r_home), &inside, b, stats);
         }
     }
+    let gap = gap_for(ty, b, gap);
     let (x0, x1) = ((home.0 - r_home).max(0), (home.0 + r_home).min(400));
     let (y0, y1) = ((home.1 - r_home).max(0), (home.1 + r_home).min(400));
     if x0 > x1 || y0 > y1 {
@@ -733,13 +797,13 @@ fn search(l: &Layout, player: u32, ty: i32, from: (i32, i32), home: (i32, i32), 
             order.sort_unstable();
             stats.skipped += (((x1 - x0 + 1) * (y1 - y0 + 1)) as usize - sites.len()) as u64;
             for (_, y, x) in order {
-                if !free(x, y) {
+                if !free(x, y) || !gap_ok(x, y, size, gap) {
                     stats.skipped += 1;
                     continue;
                 }
                 stats.placements += 1;
                 if let Ok(Placement::Allowed(size)) = unsafe { placement(l, player as i32, ty, x, y) } {
-                    if !crate::actions::taken(now, x, y, size) {
+                    if !taken_near(now, x, y, size, gap) {
                         return Some((x, y));
                     }
                 }
@@ -763,9 +827,13 @@ fn search(l: &Layout, player: u32, ty: i32, from: (i32, i32), home: (i32, i32), 
                 stats.skipped += 1;
                 return false;
             }
+            if !gap_ok(x, y, size, gap) {
+                stats.skipped += 1;
+                return false;
+            }
             stats.placements += 1;
             if let Ok(Placement::Allowed(size)) = unsafe { placement(l, player as i32, ty, x, y) } {
-                if !crate::actions::taken(now, x, y, size) {
+                if !taken_near(now, x, y, size, gap) {
                     found = Some((x, y));
                     return true;
                 }
@@ -912,7 +980,7 @@ fn drop_known(spec: &Spec, game: &mut Game, anchors: &Anchors, b: &[(i64, i32, i
 /// The same for such a type's `high` build, on its own: no tile on the high ground (whatever there
 /// is in home) takes out that build only, and no tile in home leaves it in.
 #[allow(clippy::too_many_arguments)]
-fn drop_nowhere(l: &Layout, player: u32, spec: &Spec, game: &mut Game, b: &[(i64, i32, i32)], r_home: i32, tick: i64, mask: &mut [bool], stats: &mut Stats) -> u64 {
+fn drop_nowhere(l: &Layout, player: u32, spec: &Spec, game: &mut Game, b: &[(i64, i32, i32)], r_home: i32, tick: i64, gap: i32, mask: &mut [bool], stats: &mut Stats) -> u64 {
     let t0 = Instant::now();
     let home = game.home.unwrap_or((200, 200));
     let mut n = 0;
@@ -924,7 +992,7 @@ fn drop_nowhere(l: &Layout, player: u32, spec: &Spec, game: &mut Game, b: &[(i64
         if !at.is_empty() {
             let grounds = game.grounds.get_or_insert_with(Grounds::read);
             stats.nowhere_checks += 1;
-            if search(l, player, ty, home, home, r_home, Some(grounds), b, stats).is_none() {
+            if search(l, player, ty, home, home, r_home, Some(grounds), b, gap, stats).is_none() {
                 let (_, key) = fail_key(game, ty, b, 0, home, home, r_home, true);
                 game.fails.remember(t, None, key, tick);
                 for i in at {
@@ -937,7 +1005,7 @@ fn drop_nowhere(l: &Layout, player: u32, spec: &Spec, game: &mut Game, b: &[(i64
         let grounds = game.grounds.get_or_insert_with(Grounds::read);
         let Some(high) = game.high.as_ref() else { continue };
         stats.nowhere_checks += 1;
-        if search_high(l, player, ty, high, grounds, home, b, stats).is_none() {
+        if search_high(l, player, ty, high, grounds, home, b, gap, stats).is_none() {
             let (_, key) = fail_key(game, ty, b, A_HIGH, home, home, r_home, true);
             game.fails.remember(t, Some(A_HIGH), key, tick);
             mask[hi] = false;
@@ -1104,7 +1172,7 @@ pub fn tick(l: &'static Layout, tick: i64) {
                 let mut mask = core::mask(&spec.acts, &town);
                 s.stats.known_failed += drop_known(spec, &mut s.game, &anchors, &b, s.home, town.tick, &mut mask);
                 if s.prefilter {
-                    let n = drop_nowhere(l, player, spec, &mut s.game, &b, s.home, town.tick, &mut mask, &mut s.stats);
+                    let n = drop_nowhere(l, player, spec, &mut s.game, &b, s.home, town.tick, 0, &mut mask, &mut s.stats);
                     s.stats.nowhere += n;
                     s.stats.known_failed += n;
                 }
@@ -1158,6 +1226,8 @@ fn action_of(l: &'static Layout, sp: &Space, a: Act, tile: Option<(i32, i32)>) -
             (Action::Market { side: sell as i32, good, batches: n }, format!("market {} {} {n}", if sell { "sell" } else { "buy" }, good.name))
         }
         Act::Sleep { k, on } => (Action::Sleep { kind: sp.sleep[k], on }, format!("sleep {} {}", sp.sleep[k], if on { "on" } else { "off" })),
+        // (Not the game's: `decide` sets it.)
+        Act::Gap(_) => return None,
     })
 }
 
@@ -1184,7 +1254,8 @@ fn decide(l: &'static Layout, s: &mut State, player: u32) -> Option<String> {
     let mut mask = core::mask(&spec.acts, &town);
     s.stats.known_failed += drop_known(spec, &mut s.game, &anchors, &b, s.home, town.tick, &mut mask);
     if s.prefilter {
-        let n = drop_nowhere(l, player, spec, &mut s.game, &b, s.home, town.tick, &mut mask, &mut s.stats);
+        let gap = s.game.gap;
+        let n = drop_nowhere(l, player, spec, &mut s.game, &b, s.home, town.tick, gap, &mut mask, &mut s.stats);
         s.stats.nowhere += n;
         s.stats.known_failed += n;
     }
@@ -1198,6 +1269,7 @@ fn decide(l: &'static Layout, s: &mut State, player: u32) -> Option<String> {
     s.force_used |= s.force.is_some();
     let force = s.force.filter(|f| f.k == s.game.decisions);
     let mut tile = None;
+    let gap = s.game.gap;
     let (a, dropped, flags) = core::draw(&scores, &mut mask, &mut rng, s.greedy, force.map(|f| f.a), |a, mask, remember_it| {
         tile = None;
         let Act::Build { t, anchor } = spec.acts[a] else { return true };
@@ -1206,7 +1278,7 @@ fn decide(l: &'static Layout, s: &mut State, player: u32) -> Option<String> {
         let found = if anchor == A_HIGH {
             let grounds = s.game.grounds.get_or_insert_with(Grounds::read);
             match (from, s.game.high.as_ref()) {
-                (Some(_), Some(high)) => search_high(l, player, ty, high, grounds, home, &b, &mut s.stats),
+                (Some(_), Some(high)) => search_high(l, player, ty, high, grounds, home, &b, gap, &mut s.stats),
                 _ => None,
             }
         } else {
@@ -1214,7 +1286,7 @@ fn decide(l: &'static Layout, s: &mut State, player: u32) -> Option<String> {
                 s.game.grounds = Some(Grounds::read());
             }
             let grounds = if s.prefilter { s.game.grounds.as_ref() } else { None };
-            from.and_then(|from| resolve(l, player, ty, from, home, s.home, grounds, &b, &mut s.stats))
+            from.and_then(|from| resolve(l, player, ty, from, home, s.home, grounds, &b, gap, &mut s.stats))
         };
         tile = found;
         if found.is_none() && remember_it {
@@ -1240,6 +1312,9 @@ fn decide(l: &'static Layout, s: &mut State, player: u32) -> Option<String> {
     }
     s.game.decisions += 1;
     s.game.rng = Some(rng);
+    if let Act::Gap(n) = spec.acts[a] {
+        set_gap(&mut s.game, n);
+    }
     let lp = scores.logp(&mask, a) as f32;
     let mut rec = record(&town, obs, mask, a, lp, 0);
     rec.dropped = dropped;
@@ -1344,7 +1419,7 @@ pub fn before(l: &'static Layout, a: &Action) -> Option<Box<Watched>> {
         let mut mask = core::mask(&spec.acts, &town);
         s.stats.known_failed += drop_known(spec, &mut s.game, &anchors, &b, s.home, town.tick, &mut mask);
         if s.prefilter {
-            let n = drop_nowhere(l, player, spec, &mut s.game, &b, s.home, town.tick, &mut mask, &mut s.stats);
+            let n = drop_nowhere(l, player, spec, &mut s.game, &b, s.home, town.tick, 0, &mut mask, &mut s.stats);
             s.stats.nowhere += n;
             s.stats.known_failed += n;
         }
@@ -1367,11 +1442,11 @@ pub fn before(l: &'static Layout, a: &Action) -> Option<Box<Watched>> {
                 let from = anchor_at(&spec.space, &anchors, &b, home, t, anchor);
                 tiles[anchor] = if anchor == A_HIGH {
                     match (from, s.game.high.as_ref(), kept.as_ref()) {
-                        (Some(_), Some(high), Some(g)) => search_high(l, player, spec.space.types[t].0, high, g, home, &b, &mut s.stats),
+                        (Some(_), Some(high), Some(g)) => search_high(l, player, spec.space.types[t].0, high, g, home, &b, 0, &mut s.stats),
                         _ => None,
                     }
                 } else {
-                    from.and_then(|from| resolve(l, player, spec.space.types[t].0, from, home, s.home, grounds, &b, &mut s.stats))
+                    from.and_then(|from| resolve(l, player, spec.space.types[t].0, from, home, s.home, grounds, &b, 0, &mut s.stats))
                 };
                 if let (None, Some(from)) = (tiles[anchor], from) {
                     mask[i] = false;
@@ -1473,6 +1548,7 @@ pub fn after(l: &'static Layout, a: &Action, w: Option<Box<Watched>>, r: &Result
                 };
                 find(Act::Sleep { k, on: *on })
             }
+            (Action::Gap(n), _) => find(Act::Gap(*n)),
             _ => None,
         };
         let Some(index) = index else {
@@ -1513,6 +1589,7 @@ pub fn command(args: &[&str]) -> Result<String, String> {
                     space.high = space.high_of(&types)?;
                 }
                 space.army = army_on();
+                space.layout = with(|s| s.layout);
                 let kinds: Vec<(i32, i64)> = space.types.clone();
                 let got = crate::gamethread::run(move || kinds.iter().map(|t| (t.0, t.1, crate::why::kind_of(l, t.0))).collect::<Vec<_>>())?;
                 if let Some(bad) = got.iter().find(|g| g.1 != g.2) {
@@ -1623,6 +1700,32 @@ pub fn command(args: &[&str]) -> Result<String, String> {
             with(|s| s.prefilter = on);
             Ok(status())
         }
+        Some("gap") => {
+            // (The setting, and the game's gap from now: a game starts at the setting.)
+            let n = match args.get(1).copied() {
+                Some("0") => 0,
+                Some("1") => 1,
+                Some("2") => 2,
+                _ => return Err("policy gap 0|1|2".into()),
+            };
+            with(|s| {
+                s.gap = n;
+                set_gap(&mut s.game, n);
+            });
+            Ok(status())
+        }
+        Some("layout") => {
+            let on = onoff(1)?;
+            // (As `policy army`: a spec already set is made again.)
+            let space = with(|s| {
+                s.layout = on;
+                s.spec.as_ref().filter(|sp| sp.space.layout != on).map(|sp| Space { layout: on, ..sp.space.clone() })
+            });
+            if let Some(space) = space {
+                set_space(space);
+            }
+            Ok(status())
+        }
         Some("army") => {
             let on = onoff(1)?;
             // (As `policy high`: a spec already set is made again.)
@@ -1697,7 +1800,7 @@ pub fn command(args: &[&str]) -> Result<String, String> {
                 Ok(detail::spotcheck(l, player, home, r_home, ty, step))
             })?
         }
-        Some(o) => Err(format!("policy takes space, spec, load, every, until, seed, greedy, home, record, watch, on, off, prefilter, high, army, force, stats or spotcheck, not {o:?}")),
+        Some(o) => Err(format!("policy takes space, spec, load, every, until, seed, greedy, home, record, watch, on, off, prefilter, gap, high, army, force, stats or spotcheck, not {o:?}")),
     }
 }
 
@@ -1820,13 +1923,14 @@ fn status() -> String {
             .int("seed", s.seed as i64)
             .bool("greedy", s.greedy)
             .bool("prefilter", s.prefilter)
+            .int("gap", s.gap as i64)
             .int("home", s.home as i64);
         let o = match &s.high {
             None => o.bool("high", false),
             Some(types) if types.is_empty() => o.str("high", "all"),
             Some(types) => o.raw("high", &array(types.iter().map(|t| t.to_string()))),
         };
-        let o = o.bool("army", army_on());
+        let o = o.bool("army", army_on()).bool("layout", s.layout);
         let o = match s.force {
             Some(f) => o.raw(
                 "force",
@@ -1916,6 +2020,19 @@ fn stats_json() -> String {
         } else {
             o
         };
+        let o = if s.spec.as_ref().is_some_and(|sp| sp.space.layout) {
+            o.raw(
+                "layout",
+                &Obj::new()
+                    .int("gap", s.game.gap as i64)
+                    .int("reads", st.layout_reads as i64)
+                    .int("searches", st.layout_searches as i64)
+                    .int("us", (st.layout_ns / 1000) as i64)
+                    .finish(),
+            )
+        } else {
+            o
+        };
         let o = if st.forced + st.force_not_possible > 0 { o.int("forced", st.forced as i64).int("force_not_possible", st.force_not_possible as i64) } else { o };
         match &st.error {
             Some(e) => o.str("error", e).finish(),
@@ -1926,7 +2043,94 @@ fn stats_json() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::ring;
+    use super::{gap_for, ring, ARMOURY, GRANARY, PILE};
+    use crate::policy::core::gap_clear;
+
+    /// A toy buildings layer: 12 x 12, record ids on tiles, off the map past the edge.
+    fn layer(buildings: &[(i64, i32, i32, i32)]) -> impl Fn(i32, i32) -> Option<i64> + '_ {
+        move |x, y| {
+            if !(0..12).contains(&x) || !(0..12).contains(&y) {
+                return None;
+            }
+            Some(buildings.iter().find(|b| (b.1..b.1 + b.3).contains(&x) && (b.2..b.2 + b.3).contains(&y)).map_or(0, |b| b.0))
+        }
+    }
+
+    /// The search's ring loop on the toy layer: the first tile from (ax, ay) whose footprint is
+    /// free and keeps the gap.
+    fn nearest(at: &impl Fn(i32, i32) -> Option<i64>, ax: i32, ay: i32, size: i32, gap: i32) -> Option<(i32, i32)> {
+        let free = |x: i32, y: i32| (y..y + size).all(|v| (x..x + size).all(|u| at(u, v) == Some(0)));
+        let mut found = None;
+        for r in 0..12 {
+            if ring(r, |dx, dy| {
+                let (x, y) = (ax + dx, ay + dy);
+                let ok = free(x, y) && gap_clear(x, y, size, gap, at);
+                if ok {
+                    found = Some((x, y));
+                }
+                ok
+            }) {
+                break;
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn gap_zero_changes_nothing() {
+        let b = [(7, 4, 4, 3)];
+        let at = layer(&b);
+        for (x, y) in [(1, 4), (7, 4), (4, 1), (7, 7), (0, 0)] {
+            assert!(gap_clear(x, y, 3, 0, &at));
+        }
+        // (The plain search takes the tile touching the building.)
+        assert_eq!(nearest(&at, 7, 4, 3, 0), Some((7, 4)));
+    }
+
+    #[test]
+    fn gap_one_refuses_a_site_touching_a_building_and_takes_the_next_nearest() {
+        // A 3 x 3 building at (4..6, 4..6).
+        let b = [(7, 4, 4, 3)];
+        let at = layer(&b);
+        // Touching an edge, or only a corner: refused with gap 1.
+        assert!(!gap_clear(7, 4, 3, 1, &at));
+        assert!(!gap_clear(7, 7, 3, 1, &at));
+        assert!(!gap_clear(1, 1, 3, 1, &at));
+        // One free tile between: allowed with gap 1, refused with gap 2.
+        assert!(gap_clear(8, 4, 3, 1, &at));
+        assert!(!gap_clear(8, 4, 3, 2, &at));
+        assert!(gap_clear(9, 4, 2, 2, &at));
+        // The map's edge does not count.
+        assert!(gap_clear(0, 9, 3, 2, &at));
+        // From (7, 4): gap 0 takes (7, 4) itself; gap 1 the nearest site one tile off the building.
+        assert_eq!(nearest(&at, 7, 4, 3, 1), Some((8, 3)));
+        let got = nearest(&at, 7, 4, 3, 1).unwrap();
+        assert!(gap_clear(got.0, got.1, 3, 1, &at) && !gap_clear(got.0, got.1, 3, 2, &at));
+        // Two buildings with no room between them for a gap: the search goes past them.
+        let b2 = [(7, 4, 4, 3), (8, 8, 4, 3)];
+        let at2 = layer(&b2);
+        let plain = nearest(&at2, 7, 7, 1, 0).unwrap();
+        assert_eq!(plain, (7, 7));
+        assert!(!gap_clear(7, 7, 1, 1, &at2));
+        let got = nearest(&at2, 7, 7, 1, 1).unwrap();
+        assert!(got != plain && gap_clear(got.0, got.1, 1, 1, &at2));
+    }
+
+    #[test]
+    fn types_placed_beside_their_own_kind_keep_no_gap() {
+        let town = [(41, 200, 300), (PILE, 210, 300), (GRANARY, 215, 300), (ARMOURY, 220, 300)];
+        // Stockpile, granary (one stands), armoury (one stands): their own rule, whatever the gap.
+        for ty in [52, 80, 81] {
+            assert_eq!(gap_for(ty, &town, 2), 0);
+        }
+        // The first granary and the first armoury may go anywhere: they keep the gap.
+        assert_eq!(gap_for(80, &[(41, 200, 300), (PILE, 210, 300)], 2), 2);
+        assert_eq!(gap_for(81, &[(41, 200, 300), (PILE, 210, 300)], 1), 1);
+        // Any other type keeps it.
+        for ty in [54, 51, 77, 90] {
+            assert_eq!(gap_for(ty, &town, 1), 1);
+        }
+    }
 
     #[test]
     fn ring_gives_the_old_square_loop_s_tiles_in_its_order() {

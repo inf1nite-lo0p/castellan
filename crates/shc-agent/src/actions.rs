@@ -23,6 +23,9 @@ pub enum Action {
     Rations(i32),
     Market { side: i32, good: &'static Good, batches: i64 },
     Sleep { kind: u32, on: bool },
+    /// The gap the policy keeps around the buildings it places from now (`policy gap`), as a
+    /// plan step: the move `gap N` of `policy layout on`, replayed. Not the game's.
+    Gap(i32),
     Command { id: i32, params: [i32; 6] },
     /// A raw command about one of the local player's buildings, named by its kind and origin
     /// tile instead of its record: record numbers are shared by every player, so they differ
@@ -185,6 +188,13 @@ impl Action {
                     other => return Err(format!("sleep takes on or off, not {other:?}")),
                 };
                 Action::Sleep { kind: kind as u32, on }
+            }
+            "gap" => {
+                let n = req.int(0, "gap (0, 1, 2)")?;
+                if !(0..=2).contains(&n) {
+                    return Err("gap must be 0, 1 or 2".into());
+                }
+                Action::Gap(n as i32)
             }
             "command" => {
                 let id = req.int(0, "command id")?;
@@ -500,6 +510,10 @@ impl Action {
                     queue(l, l.cmd_sleep, &[kind as i32]);
                 }
                 Ok(Outcome::Sleep)
+            }
+            Action::Gap(n) => {
+                crate::policy::plan_gap(n);
+                Ok(Outcome::Command)
             }
             Action::Command { id, params } => {
                 local_player(l)?;

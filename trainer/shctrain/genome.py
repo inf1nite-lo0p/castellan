@@ -14,7 +14,8 @@ A genome is {"lanes": [[step, ...], ...], "timed": [[tick, step], ...]}:
   at most `times` times (null: no limit). At most MAX_RULES rules of 1..=MAX_RULE_ACTIONS steps.
 
 A step is a list: ["build", TYPE, X, Y] (or with a fifth item R: on the nearest free tile within R), ["tax", 0..11], ["rations", 0..4],
-["market", "buy"|"sell", GOOD, BATCHES], ["sleep", KIND, 0|1],
+["market", "buy"|"sell", GOOD, BATCHES], ["sleep", KIND, 0|1], ["gap", 0|1|2] (the gap the policy keeps
+around the buildings it places from then on: the move of `policy layout on`, replayed; not the game's),
 ["delete", KIND, X, Y] (the building of that kind built at X, Y), ["choose", KIND, X, Y, CHOICE]
 (what a workshop at X, Y makes: the game's production choice), and waits (lanes only):
 ["wait", WHAT, N] holds the lane until WHAT is at least N, ["wait", WHAT, N, "below"|"up"|"down"|"still"]
@@ -56,6 +57,8 @@ def command(step):
         return f"market {step[1]} {step[2]} {step[3]}"
     if k == "sleep":
         return f"sleep {step[1]} {'on' if step[2] else 'off'}"
+    if k == "gap":
+        return f"gap {step[1]}"
     if k == "delete":       # game command 29 [record, 50, stamp]: the agent fills record and stamp
         return f"commandat {step[1]} {step[2]} {step[3]} 29 0 50 0"
     if k == "choose":       # game command 33 [record, choice, stamp]
