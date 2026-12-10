@@ -656,7 +656,12 @@ fn read_town_now(l: &Layout, player: u32, spec: &Spec, game: &mut Game, r_home: 
     };
     if sp.hands {
         let picks = crate::hands::picks(l, player);
-        t.del_ok = sp.types.iter().map(|ty| picks.get(&ty.1).map_or([false; 3], |p| p.map(|x| x.is_some()))).collect();
+        // (A delete is offered only when the game's delete tool takes the building its rule picks:
+        // the check the draw makes, made here so that no delete is drawn and dropped; once per
+        // building picked.)
+        let mut ok: BTreeMap<u32, bool> = BTreeMap::new();
+        let mut deletable = |id: u32| *ok.entry(id).or_insert_with(|| crate::actions::delete_check(l, id).is_ok());
+        t.del_ok = sp.types.iter().map(|ty| picks.get(&ty.1).map_or([false; 3], |p| p.map(|x| x.is_some_and(&mut deletable)))).collect();
         t.make_now = sp
             .types
             .iter()

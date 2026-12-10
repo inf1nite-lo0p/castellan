@@ -785,6 +785,18 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
             }
             done(ok().int("kind", kind as i64).bool("asleep", now).finish())
         }
+        "deletecheck" => {
+            // deletecheck ID [X Y]: whether the game's delete tool takes building ID, hovered at
+            // tile X Y (default: its record's tile). Research; deletes nothing.
+            let l = layout()?;
+            let id = req.int(0, "id")? as u32;
+            let at = if req.args.len() >= 3 { Some((req.int(1, "x")? as i32, req.int(2, "y")? as i32)) } else { None };
+            let r = gamethread::run(move || crate::actions::delete_check_at(l, id, at))?;
+            done(match r {
+                Ok(()) => ok().bool("deletable", true).finish(),
+                Err(e) => ok().bool("deletable", false).str("why", &e).finish(),
+            })
+        }
         "delete" => {
             // delete ID: remove one of your buildings, as the delete tool does (half its cost
             // comes back).
@@ -1333,6 +1345,7 @@ const HELP: &[&str] = &[
     "ledger                        your goods this game by cause: start, made, bought, sold, built (spent on buildings), used",
     "market buy|sell GOOD [N]      trade N batches at your marketplace (offline only)",
     "sleep [KIND [on|off]]         put every building of a kind to sleep or wake it, like ZZZ (offline only)",
+    "deletecheck ID [X Y]          whether the game's delete tool would take building ID, hovered at tile X Y (default: its record's tile); deletes nothing",
     "delete ID                     delete one of your buildings; half its cost comes back (offline only)",
     "rations LEVEL                 set rations: 0 none, 1 half, 2 normal, 3 extra, 4 double (offline only)",
     "gap N                         the gap (0, 1, 2) the policy keeps around the buildings it places, from now, this game only: the plan step of the move gap N (policy layout on). Not the game's",
