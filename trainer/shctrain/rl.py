@@ -51,7 +51,10 @@ DEFAULTS = {"every": 100, "home": 100, "hidden": 256, "games": 128, "lr": 3e-4, 
             # rest: ticks the game is played on after his last decision, with nothing acting, before
             # the count (a town that cannot keep itself loses people there).
             # layout: he may set the gap his buildings keep (the agent's `policy layout`).
-            "goal": "", "warm": 0, "rest": 0, "layout": False}
+            "goal": "", "warm": 0, "rest": 0, "layout": False,
+            # norm: his networks read each input levelled (less its usual value, over its usual
+            # spread, taken from his own games each round: learn.Scaled); the agent's file is unchanged.
+            "norm": False}
 POST = 86               # the mercenary post (kind 8, 10 wood; trainer/atlas/mechanics/troops.md)
 BUILD_ANCHORS = 8
 
@@ -456,6 +459,10 @@ class Run:
             else:
                 rows.append({"round": self.round, "greedy": True, "score": [score, res.gold, res.people],
                              "genome": {"lanes": [], "timed": what_it_did(self.spec, g)}})
+        if self.st.get("norm") and games:
+            seen = np.concatenate([np.asarray(g["obs"], dtype=np.float32) for g in games])
+            self.policy.fit(seen)
+            self.critic.fit(seen)
         b = L.batch(games, self.critic, self.device, curiosity=self.curious, weight=self.st["curiosity"], lam=self.st.get("lam", 0.95))
         plain = L.batch(games, self.critic, self.device, lam=self.st.get("lam", 0.95))
         fit = L.explained(plain, self.critic)

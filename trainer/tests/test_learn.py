@@ -295,3 +295,32 @@ class Moods(unittest.TestCase):
         self.assertLessEqual(info["kl"], 0.05)
         self.assertTrue(all(v == v for v in info.values()))
 
+
+
+@unittest.skipIf(torch is None, "torch is not installed")
+class Levelled(unittest.TestCase):
+    def test_fit_changes_no_answer_and_folds_into_the_file(self):
+        torch.manual_seed(3)
+        acts = ["nothing", "build 54 near keep", "build 54 near trees", "tax 3", "market buy wood 5", "market sell wood 5"]
+        for tree in (None, L.groups(acts)):
+            p, c = L.Policy(12, len(acts), 16, tree=tree), L.Critic(12, 16, extra=2)
+            torch.nn.init.normal_(p.body[-1].weight, std=0.5)
+            x = torch.rand(400, 12) * torch.tensor([1, 5, 0.01, 30, 1, 1, 0, 2, 1, 1, 1, 1.0]) + 3
+            mood = torch.randn(400, 2)
+            l0, v0 = p.logits(x).detach(), c(x, mood).detach()
+            for _ in range(3):
+                p.fit(x[torch.randint(0, 400, (200,))])
+                c.fit(x[torch.randint(0, 400, (200,))])
+            self.assertGreater(float((p.sd - 1).abs().max()), 0.5)
+            self.assertLess(float((p.logits(x) - l0).abs().max()), 2e-3)
+            self.assertLess(float((c(x, mood) - v0).abs().max()), 2e-3)
+            # The agent's file: plain layers on plain inputs give the same logits.
+            h, layers = x, p.layers()
+            for i, (w, b) in enumerate(layers):
+                h = h @ w.T + b
+                if i < len(layers) - 1:
+                    h = torch.tanh(h)
+            self.assertLess(float((h - l0).abs().max()), 2e-3)
+            # A network saved before there was scaling still loads.
+            old = {k: v for k, v in L.Policy(12, len(acts), 16, tree=tree).state_dict().items() if k not in ("mu", "sd", "fitted")}
+            L.Policy(12, len(acts), 16, tree=tree).load_state_dict(old)
