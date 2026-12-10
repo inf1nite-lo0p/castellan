@@ -143,6 +143,14 @@ pub struct Story {
     pub plan: Vec<String>,
     pub play: Option<Play>,
     pub parent: Option<i64>,
+    /// The scale its run counts by (your game's, for a game of no run).
+    pub scale: std::sync::Arc<crate::score::Scale>,
+    /// Its score on that scale: its log line's own (None: not known).
+    pub score: Option<f64>,
+    /// The run's parts of it, in the run's order: (label, value).
+    pub parts: Vec<(String, String)>,
+    /// A practice game (a branch of one of his games): `parent` is the game it was played from.
+    pub practice: bool,
 }
 
 fn i(v: &Value) -> Option<i64> {
@@ -405,8 +413,16 @@ impl Setup {
 
 /// One game of a training run's log (a games.jsonl line, or best.json).
 pub fn from_log(e: &Value, run: &str, setup: Option<&Setup>) -> Story {
+    from_log_on(e, run, setup, crate::score::of_run(run))
+}
+
+/// `from_log`, on a given scale.
+pub fn from_log_on(e: &Value, run: &str, setup: Option<&Setup>, scale: std::sync::Arc<crate::score::Scale>) -> Story {
     let id = i(&e["id"]);
     let mut st = Story { run: Some(run.to_string()), game: id, source: format!("{run}/games.jsonl"), ..Default::default() };
+    st.score = scale.line_score(e);
+    st.parts = scale.parts_of(e);
+    st.scale = scale;
     let sc = e["score"].as_array().cloned().unwrap_or_default();
     // [score, gold, people], or [gold, people] in older logs.
     st.gold = sc.get(sc.len().saturating_sub(2)).and_then(i).unwrap_or(0);
@@ -416,7 +432,7 @@ pub fn from_log(e: &Value, run: &str, setup: Option<&Setup>) -> Story {
     let sum = &e["summary"];
     st.peak = i(&sum["peak"]);
     st.stock = stock_of(&sum["stock"]);
-    st.parent = i(&e["parent"]);
+    st.parent = i(&e["parent"]).or_else(|| i(&e["branch"]["of"]));
     let genome = &e["genome"];
     let diag = &e["diag"];
 
@@ -500,9 +516,35 @@ pub fn from_log(e: &Value, run: &str, setup: Option<&Setup>) -> Story {
     }
     st.works = works_rows(&diag["works"]);
 
+    // A practice game: one of his games played again with one decision forced.
+    let b = &e["branch"];
+    if b.is_object() {
+        st.practice = true;
+        st.title = format!("{run} practice game {}", id.map(commas).unwrap_or_else(|| "?".into()));
+        let k = i(&b["k"]).map(|k| format!("decision {}", k + 1)).unwrap_or_else(|| "a decision".into());
+        let tick = i(&b["tick"]).map(|t| format!(" (tick {})", commas(t))).unwrap_or_default();
+        let forced = s(&b["action"]);
+        let drawn = s(&b["drawn"]);
+        let how = if b["not_possible"].as_bool() == Some(true) {
+            "the forced move was not possible (no tile): not learned from"
+        } else if b["forced"].as_bool() == Some(true) {
+            "forced as asked: learned from after that decision"
+        } else {
+            "not forced as asked: not learned from"
+        };
+        st.notes.insert(0, format!(
+            "A practice game, not his own play (not in the run's averages, best or score charts): game {} played again up to its {k}{tick}, where the move was forced to \"{forced}\" (he had drawn \"{drawn}\"); {how}.",
+            i(&b["of"]).map(commas).unwrap_or_else(|| "?".into())
+        ));
+    }
+
     // About the game.
+    let practice = st.practice;
     let mut fact = |k: &str, v: String| st.facts.push((k.to_string(), v));
-    if let Some(p) = st.parent {
+    if b.is_object() {
+        fact("practice", format!("from game {}, {}: forced {}, drawn {}", i(&b["of"]).map(commas).unwrap_or_else(|| "?".into()), i(&b["k"]).map(|k| format!("decision {}{}", k + 1, i(&b["tick"]).map(|t| format!(" at tick {}", commas(t))).unwrap_or_default())).unwrap_or_default(), s(&b["action"]), s(&b["drawn"])));
+    }
+    if let Some(p) = st.parent.filter(|_| !practice) {
         fact("changed from", format!("game {}", commas(p)));
     }
     if let Some(ops) = e["ops"].as_array() {
@@ -523,6 +565,9 @@ pub fn from_log(e: &Value, run: &str, setup: Option<&Setup>) -> Story {
     if let Some(secs) = sum["secs"].as_f64() {
         let pid = i(&sum["pid"]).map(|p| format!(" in game window {p}")).unwrap_or_default();
         fact("played", format!("in {secs:.1} s{pid}"));
+    }
+    if e["what"].is_string() {
+        fact("opening", format!("{} (the kinds built most in the first {} ticks)", crate::openings::opening(&e["genome"]["timed"]), commas(crate::openings::UNTIL)));
     }
     if let Some(t) = e["t"].as_f64() {
         fact("logged", format!("{} into the session", hours(t)));
@@ -652,8 +697,14 @@ pub fn when(tick: i64) -> String {
 }
 
 impl Story {
-    pub fn score(&self) -> f64 {
-        crate::data::score_in(self.run.as_deref(), self.gold, self.people)
+    /// Its score and its parts in a line: "32.24 score (you = 100): 59 gold, 98 people".
+    pub fn result(&self) -> String {
+        let parts = self.parts.iter().map(|(l, v)| format!("{v} {l}")).collect::<Vec<_>>().join(", ");
+        let parts = if parts.is_empty() { format!("{} gold, {} people", commas(self.gold), self.people) } else { parts };
+        match self.score {
+            Some(v) => format!("{} {}: {parts}", self.scale.fmt(v), self.scale.label),
+            None => format!("{} not known: {parts}", self.scale.label),
+        }
     }
 
     pub fn failed(&self) -> usize {
@@ -688,10 +739,8 @@ impl Story {
         line(self.title.clone());
         line(format!("source: {}", self.source));
         line(format!(
-            "result: score {:.2}: {} gold, {} people at tick {}{}",
-            self.score(),
-            commas(self.gold),
-            self.people,
+            "result: {} at tick {}{}",
+            self.result(),
             commas(self.end_tick),
             self.peak.map(|p| format!(" (largest town on the way {p})")).unwrap_or_default()
         ));
@@ -983,6 +1032,19 @@ mod tests {
                      "ledger": {"wood": [100, 300, 0, 0, 120, 0], "iron": [0, 40, 0, 30]},
                      "works": {"goods": ["wood", "iron"], "rows": [[3, 10, 20, 50, 20, 10, 5, 30, 31, 820, 23000, 1], [0, 1, 1], [5, 30, 40, 10]]}}
         })
+    }
+
+    #[test]
+    fn a_practice_game_says_where_it_came_from() {
+        let e = json!({"id": 9, "round": 3, "score": [12.0, 100, 40], "what": "round 3 · 2 moves", "ops": ["branch"], "parent": null,
+            "genome": {"lanes": [], "timed": [[5, ["build", 54, 1, 1]]]},
+            "branch": {"of": 4, "k": 17, "tick": 1700, "a": 3, "action": "build 54 #1", "drawn": "nothing", "reseed": 5, "forced": true, "not_possible": false}});
+        let st = from_log_on(&e, "r", None, std::sync::Arc::new(crate::score::Scale::yours()));
+        assert!(st.practice && st.title == "r practice game 9" && st.parent == Some(4));
+        assert!(st.notes[0].contains("game 4 played again up to its decision 18 (tick 1,700)") && st.notes[0].contains("\"build 54 #1\"") && st.notes[0].contains("learned from"), "{}", st.notes[0]);
+        assert!(st.facts.iter().any(|(k, v)| k == "practice" && v.contains("from game 4")));
+        assert!(!st.facts.iter().any(|(k, _)| k == "changed from"));
+        assert!(st.to_text().contains("practice"));
     }
 
     #[test]

@@ -3,6 +3,7 @@
     w = Window(pid)
     spec = setup(w, space)                          # the action list; spec["n_obs"], spec["n_act"], spec["hash"]
     res, stats = play_policy(w, weights, rec, seed=1)   # rec: where the agent writes the record file
+    res, stats = play_policy(w, weights, rec, seed=1, force=(K, A, None))   # decision K takes action A
     res, stats = watch_plan(w, genome, rec)         # the plan plays; its actions are recorded
 
 Both go through evaluator.Window.play (the benchmark's settings preset, seed, tick-1 set-up lines,
@@ -38,6 +39,16 @@ def setup(w, space, every=100, home=100, until=E.END, army=False, high=(), layou
     return w.a("policy spec")
 
 
+def _switch(w, name, on):
+    # (A newer agent's switch, which adds inputs: off is said only to an agent that has it; an
+    # older one has nothing to turn off. On, to an agent without it, is an error.)
+    try:
+        w.a(f"policy {name} {'on' if on else 'off'}")
+    except E.WindowError as e:
+        if on or "policy takes" not in str(e):
+            raise
+
+
 def _washed(w):
     # (The window's first game after a load, or after one cut off, is not to be trusted:
     # evaluator.Window.wash. It is played with the policy off, so it writes no records.)
@@ -47,23 +58,32 @@ def _washed(w):
         w.wash()
 
 
-def play_policy(w, weights, record, seed=0, greedy=False, genome=None, end=None):
+def play_policy(w, weights, record, seed=0, greedy=False, genome=None, force=None, end=None):
     """One game the network drives from tick 0 (the plan `genome`, default none, still runs: the
-    tick-1 set-up lines always do). (Result, the agent's `policy stats`). `end`: the tick the game
-    is played to and read at (default E.END); the policy acts only until its `policy until`
-    (setup's `until`), so a later end is a hands-off stretch."""
+    tick-1 set-up lines always do). (Result, the agent's `policy stats`).
+    force (K, A, reseed or None): at decision K (0-based) the agent takes action A instead of
+    drawing (`policy force`; reseed: the random stream after K starts from it, else it goes on as
+    in the game without the force). The record flags decision K forced (8), or "force not
+    possible" (16) when A was masked or a build found no tile: the game then went on as drawn.
+    end: the tick the game is played to (default the benchmark's)."""
     _washed(w)
     w.a("policy watch off")
     w.a(f"policy load {winpath(weights)}")
     w.a(f"policy seed {seed}")
     w.a(f"policy greedy {'on' if greedy else 'off'}")
     w.a(f"policy record {winpath(record)}")
+    if force is not None:
+        k, a, reseed = force
+        w.a(f"policy force {int(k)} {int(a)}" + (f" reseed {int(reseed)}" if reseed is not None else ""))
     w.a("policy on")
     try:
         res = w.play(genome or {"lanes": [], "timed": []}, end=end)
         return res, w.a("policy stats")
     finally:
         w.a("policy off")
+        if force is not None:
+            # (A game cut off before its first decision leaves the force set for the next game.)
+            w.a("policy force off")
 
 
 def watch_plan(w, genome, record):

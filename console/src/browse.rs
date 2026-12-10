@@ -13,7 +13,7 @@ use crate::data::{self, commas, Shared};
 use crate::names::{self, Act};
 use crate::runs::{self, Catalog, Kind};
 use crate::story::{self, Status, Story};
-use crate::train::{HUMAN_GOLD, HUMAN_PEOPLE};
+use crate::score::{self, Scale};
 use crate::{win, ACCENT, BAD, BG, DIM, FG, PANEL, RESEARCH, TRAIN};
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
@@ -34,6 +34,8 @@ enum Col {
     Score,
     Gold,
     People,
+    /// A run's part beyond gold and people (the index's `extra`, by its place).
+    Extra(usize),
     Peak,
     Failed,
     Run,
@@ -57,7 +59,13 @@ struct Item {
     run: String,
     game: Option<i64>,
     title: String,
-    score: f32,
+    score: Option<f32>,
+    scale: Arc<Scale>,
+    extra: Box<[Box<str>]>,
+    /// A game a network played: its opening ("" else).
+    opening: Box<str>,
+    /// A practice game (not his own play).
+    practice: bool,
     gold: i64,
     people: i64,
     peak: Option<i64>,
@@ -72,8 +80,12 @@ pub struct Browser {
     source: Source,
     query: String,
     min_score: f64,
+    /// Practice games listed too (off: only his own games).
+    practice: bool,
     sort: (Col, bool),
     list: Vec<Item>,
+    /// The scales in the list, the most rows first (more than one: scores sort within each).
+    scales: Vec<(Arc<Scale>, usize)>,
     built: Option<(u64, Source, String, u64, (Col, bool))>,
     /// When the list was last made (new games of a running search: at most every few seconds).
     built_at: Option<std::time::Instant>,
@@ -137,8 +149,10 @@ impl Browser {
             source: Source::All,
             query: String::new(),
             min_score: 0.0,
+            practice: false,
             sort: (Col::Score, true),
             list: Vec::new(),
+            scales: Vec::new(),
             built: None,
             built_at: None,
             at: None,
@@ -170,7 +184,7 @@ impl Browser {
     /// (the list is made again at most every 4 s for them: it is tens of thousands of rows, and
     /// a running search logs a game about every second).
     fn rebuild(&mut self, cat: &Catalog) -> bool {
-        let key = (cat.gen, self.source.clone(), self.query.clone(), self.min_score.to_bits(), self.sort);
+        let key = (cat.gen, self.source.clone(), self.query.clone(), self.min_score.to_bits() ^ self.practice as u64, self.sort);
         if self.built.as_ref() == Some(&key) {
             return false;
         }
@@ -200,7 +214,11 @@ impl Browser {
                     run: f.run.clone(),
                     game: f.game,
                     title: f.title.clone(),
-                    score: f.score as f32,
+                    score: f.score.map(|v| v as f32),
+                    scale: cat.scale(&f.run),
+                    extra: Box::new([]),
+                    opening: "".into(),
+                    practice: false,
                     gold: f.gold,
                     people: f.people,
                     peak: f.peak,
@@ -219,10 +237,13 @@ impl Browser {
             if !take {
                 continue;
             }
-            for g in r.games.iter().filter(|g| g.id >= 0) {
+            let scale = cat.scale(&r.name);
+            // Practice games only when asked for (they are not his own play).
+            for g in r.games.iter().filter(|g| g.id >= 0 && (self.practice || !g.practice)) {
                 let m = r.milestones.get(&g.id);
                 let best = r.best == Some(g.id);
                 let title = match (m, best) {
+                    _ if g.practice => format!("practice, from game {}: {}", commas(g.parent as i64), g.ops),
                     (Some(m), _) => m.why.clone(),
                     (None, true) => "the run's best".to_string(),
                     _ if g.ops.starts_with("round ") => g.ops.to_string(),
@@ -235,7 +256,11 @@ impl Browser {
                     run: r.name.clone(),
                     game: Some(g.id),
                     title,
-                    score: g.score,
+                    score: Some(g.score),
+                    scale: scale.clone(),
+                    extra: g.extra.clone(),
+                    opening: g.opening.clone(),
+                    practice: g.practice,
                     gold: g.gold as i64,
                     people: g.people as i64,
                     peak: Some(g.peak as i64),
@@ -249,7 +274,7 @@ impl Browser {
         if !q.is_empty() {
             let words: Vec<&str> = q.split_whitespace().collect();
             list.retain(|it| {
-                let hay = format!("{} {} g{} {} {}", it.title.to_lowercase(), it.run, it.game.map(|g| g.to_string()).unwrap_or_default(), it.kind.label(), key_name(&it.key));
+                let hay = format!("{} {} g{} {} {} {}", it.title.to_lowercase(), it.run, it.game.map(|g| g.to_string()).unwrap_or_default(), it.kind.label(), key_name(&it.key), it.opening.to_lowercase());
                 words.iter().all(|w| match w.parse::<i64>() {
                     Ok(n) => it.game == Some(n) || hay.contains(w),
                     Err(_) => hay.contains(w),
@@ -257,21 +282,36 @@ impl Browser {
             });
         }
         if self.min_score > 0.0 {
-            list.retain(|it| it.score as f64 >= self.min_score);
+            list.retain(|it| it.score.is_some_and(|v| v as f64 >= self.min_score));
         }
+        // The scales in the list: scores of different scales are never sorted as one (by score,
+        // the rows of each scale stay together, the scale with the most rows first).
+        let mut scales: Vec<(Arc<Scale>, usize)> = Vec::new();
+        for it in &list {
+            match scales.iter_mut().find(|s| s.0.same(&it.scale)) {
+                Some(s) => s.1 += 1,
+                None => scales.push((it.scale.clone(), 1)),
+            }
+        }
+        scales.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.kind.cmp(&b.0.kind)));
+        let rank = |s: &Scale| scales.iter().position(|x| x.0.same(s)).unwrap_or(0);
+        let num = |it: &Item, k: usize| it.extra.get(k).and_then(|t| score::number_of(t));
         let (col, desc) = self.sort;
         list.sort_by(|a, b| {
+            let sc = |x: &Item| x.score.unwrap_or(f32::NEG_INFINITY);
             let o = match col {
-                Col::Score => a.score.total_cmp(&b.score),
+                // (Desc puts the first scale first too.)
+                Col::Score => rank(&b.scale).cmp(&rank(&a.scale)).then(sc(a).total_cmp(&sc(b))),
                 Col::Gold => a.gold.cmp(&b.gold),
                 Col::People => a.people.cmp(&b.people),
+                Col::Extra(k) => num(a, k).unwrap_or(f64::NEG_INFINITY).total_cmp(&num(b, k).unwrap_or(f64::NEG_INFINITY)).then_with(|| a.extra.get(k).cmp(&b.extra.get(k))),
                 Col::Peak => a.peak.cmp(&b.peak),
                 Col::Failed => a.failed.cmp(&b.failed),
                 Col::Run => a.run.cmp(&b.run).then(a.game.cmp(&b.game)),
                 Col::Game => a.game.cmp(&b.game).then(a.run.cmp(&b.run)),
                 Col::When => a.when.cmp(&b.when).then(a.run.cmp(&b.run)).then(a.game.cmp(&b.game)),
             };
-            let o = o.then(a.score.total_cmp(&b.score));
+            let o = o.then(rank(&b.scale).cmp(&rank(&a.scale))).then(sc(a).total_cmp(&sc(b)));
             if desc {
                 o.reverse()
             } else {
@@ -279,6 +319,7 @@ impl Browser {
             }
         });
         self.list = list;
+        self.scales = scales;
         false
     }
 
@@ -415,22 +456,65 @@ impl Browser {
         if cat.runs_dir.is_none() {
             ui.label(RichText::new("The trainer's runs folder was not found (set SHC_RUNS or --runs): only saved replays are listed.").color(DIM).small());
         }
-        ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Search: game number, 'most gold', 'bread', 'aim_food'...").desired_width(ui.available_width() - 150.0));
-            ui.label(RichText::new("score ≥").color(DIM));
-            ui.add(egui::DragValue::new(&mut self.min_score).range(0.0..=100.0).speed(0.5).max_decimals(1));
+        // From the right: the small controls take what they need and the search box the rest. (A row
+        // wider than the panel makes the panel wider than its limit, and its edge can then not be
+        // dragged.)
+        ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 22.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add(egui::DragValue::new(&mut self.min_score).range(0.0..=100_000.0).speed(0.5).max_decimals(1));
+            ui.label(RichText::new("score ≥").color(DIM)).on_hover_text("On each run's own scale");
+            ui.checkbox(&mut self.practice, RichText::new("practice").color(DIM)).on_hover_text("Also list practice games: his games played again with one decision forced (not his own play; marked [practice])");
+            ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Search: game number, 'most gold', 'bread', 'aim_food', an opening...").desired_width(ui.available_width()));
         });
         ui.add_space(4.0);
 
         // The table.
-        const W: [f32; 7] = [62.0, 70.0, 58.0, 50.0, 46.0, 62.0, 64.0];
-        let cols = [(Col::Score, "Score"), (Col::Gold, "Gold"), (Col::People, "People"), (Col::Peak, "Peak"), (Col::Failed, "Refused"), (Col::Run, "Run"), (Col::Game, "Game")];
+        // The columns: the score, then one run's own parts (a run chosen), or the gold and people
+        // every game has (a list of several runs).
+        let single = match &self.source {
+            Source::Run(n) => Some(cat.scale(n)),
+            _ => None,
+        };
+        let mut cols: Vec<(Col, String, f32)> = vec![(Col::Score, "Score".into(), 62.0)];
+        match &single {
+            Some(sc) => {
+                let mut k = 0;
+                for p in &sc.parts {
+                    let c = match p.key.as_str() {
+                        "gold" => Col::Gold,
+                        "people" => Col::People,
+                        _ => {
+                            k += 1;
+                            Col::Extra(k - 1)
+                        }
+                    };
+                    let mut name = p.label.clone();
+                    if let Some(f) = name.get(..1) {
+                        name = f.to_uppercase() + &name[1..];
+                    }
+                    cols.push((c, name, if p.key == "gold" { 70.0 } else { 62.0f32.max(8.0 * p.label.len() as f32).min(110.0) }));
+                }
+            }
+            None => cols.extend([(Col::Gold, "Gold".into(), 70.0), (Col::People, "People".into(), 58.0)]),
+        }
+        cols.extend([(Col::Peak, "Peak".into(), 50.0), (Col::Failed, "Refused".into(), 46.0), (Col::Run, "Run".into(), 62.0), (Col::Game, "Game".into(), 64.0)]);
+        if !cols.iter().any(|c| c.0 == self.sort.0) {
+            self.sort = (Col::Score, true);
+        }
+        let score_tip = match &single {
+            Some(sc) => format!("{}\n{}", sc.label, sc.long),
+            None if self.scales.len() > 1 => "Each run's own score: runs that count differently are sorted apart (see below the list)".into(),
+            None => self.scales.first().map(|s| format!("{}\n{}", s.0.label, s.0.long)).unwrap_or_default(),
+        };
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             ui.add_space(10.0);
-            for ((col, name), w) in cols.iter().zip(W) {
+            for (col, name, w) in &cols {
+                let (col, w) = (col, *w);
                 let mark = if self.sort.0 == *col { if self.sort.1 { " ⏷" } else { " ⏶" } } else { "" };
-                let r = ui.add_sized([w, 20.0], egui::SelectableLabel::new(self.sort.0 == *col, RichText::new(format!("{name}{mark}")).small()));
+                let mut r = ui.add_sized([w, 20.0], egui::SelectableLabel::new(self.sort.0 == *col, RichText::new(format!("{name}{mark}")).small()));
+                if *col == Col::Score && !score_tip.is_empty() {
+                    r = r.on_hover_text(&score_tip);
+                }
                 if r.clicked() {
                     self.sort = if self.sort.0 == *col { (*col, !self.sort.1) } else { (*col, !matches!(col, Col::Run)) };
                 }
@@ -462,11 +546,13 @@ impl Browser {
             self.scroll_to = false;
         }
         let mut open = None;
+        let first = self.scales.first().map(|s| s.0.clone());
         sa.show_rows(ui, row, n, |ui, range| {
             for k in range {
                 let it = &self.list[k];
                 let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), row), Sense::click());
                 let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                let resp = if it.opening.is_empty() { resp } else { resp.on_hover_text(format!("opening: {}", it.opening)) };
                 let p = ui.painter_at(rect);
                 let on = Some(k) == at;
                 if on {
@@ -482,18 +568,32 @@ impl Browser {
                     p.text(egui::pos2(x + w - 8.0, y), Align2::RIGHT_CENTER, text, f, c);
                     x += w;
                 };
-                let sc = if it.score >= 100.0 { RESEARCH } else if it.kind == Kind::Best { TRAIN } else { FG };
-                cell(format!("{:.2}", it.score), W[0], sc, true);
-                cell(commas(it.gold), W[1], FG, false);
-                cell(it.people.to_string(), W[2], FG, false);
-                cell(it.peak.map(|p| p.to_string()).unwrap_or_default(), W[3], DIM, false);
-                cell(it.failed.map(|f| f.to_string()).unwrap_or_default(), W[4], if it.failed.unwrap_or(0) > 0 { DIM } else { Color32::from_white_alpha(60) }, false);
-                cell(it.run.clone(), W[5], DIM, false);
-                cell(it.game.map(commas).unwrap_or_default(), W[6], DIM, false);
+                for (col, _, w) in &cols {
+                    match col {
+                        Col::Score => {
+                            let reached = it.score.is_some_and(|v| it.scale.reaches_you(v as f64));
+                            let sc = if reached { RESEARCH } else if it.kind == Kind::Best { TRAIN } else { FG };
+                            cell(it.score.map(|v| it.scale.fmt(v as f64)).unwrap_or_else(|| "-".into()), *w, sc, true);
+                        }
+                        Col::Gold => cell(commas(it.gold), *w, FG, false),
+                        Col::People => cell(it.people.to_string(), *w, FG, false),
+                        Col::Extra(k) => cell(it.extra.get(*k).map(|t| t.to_string()).unwrap_or_else(|| "-".into()), *w, FG, false),
+                        Col::Peak => cell(it.peak.map(|p| p.to_string()).unwrap_or_default(), *w, DIM, false),
+                        Col::Failed => cell(it.failed.map(|f| f.to_string()).unwrap_or_default(), *w, if it.failed.unwrap_or(0) > 0 { DIM } else { Color32::from_white_alpha(60) }, false),
+                        Col::Run => cell(it.run.clone(), *w, DIM, false),
+                        Col::Game => cell(it.game.map(commas).unwrap_or_default(), *w, DIM, false),
+                        Col::When => {}
+                    }
+                }
+                // A row on another scale than the list's first says which.
+                let mut tag = if first.as_ref().is_some_and(|f| !f.same(&it.scale)) { format!("[{}] ", it.scale.short) } else { String::new() };
+                if it.practice {
+                    tag.insert_str(0, "[practice] ");
+                }
                 let star = if it.saved { "★ " } else { "" };
                 let when = it.when.map(|t| format!("{}  ", win::local_time(t))).unwrap_or_default();
-                let tail = format!("{star}{when}{}", short(&it.title));
-                p.text(egui::pos2(x + 10.0, y), Align2::LEFT_CENTER, tail, FontId::proportional(13.0), if it.kind == Kind::Game { DIM } else { FG });
+                let tail = format!("{tag}{star}{when}{}", short(&it.title));
+                p.text(egui::pos2(x + 10.0, y), Align2::LEFT_CENTER, tail, FontId::proportional(13.0), if it.practice { BAD.gamma_multiply(0.8) } else if it.kind == Kind::Game { DIM } else { FG });
                 if resp.clicked() {
                     open = Some(it.key.clone());
                 }
@@ -503,6 +603,11 @@ impl Browser {
             self.open(k, cat.clone(), wake(ctx));
         }
         ui.label(RichText::new(format!("{} games · ★ a replay file is saved · ↑ ↓ move", commas(n as i64))).color(DIM).small());
+        if self.scales.len() > 1 {
+            // Runs that count differently are never ranked as one.
+            let each: Vec<String> = self.scales.iter().map(|(s, k)| format!("{} ({}, {} games)", s.label, s.short, commas(*k as i64))).collect();
+            ui.label(RichText::new(format!("Scores on {} scales here, not comparable: {}. Sorted by score within each, the first scale first; [tag]: a row on another scale.", self.scales.len(), each.join("; "))).color(RESEARCH).small());
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -517,13 +622,19 @@ impl Browser {
                 ui.label(RichText::new(format!("game {}", commas(g))).color(DIM));
             }
             if let (Some(run), Some(p)) = (&st.run, st.parent) {
-                if ui.link(format!("changed from game {}", commas(p))).on_hover_text("Open the game this plan was made from").clicked() {
+                let (text, tip) = if st.practice { (format!("practice: played from game {}", commas(p)), "Open the game this practice game was played again from") } else { (format!("changed from game {}", commas(p)), "Open the game this plan was made from") };
+                if ui.link(text).on_hover_text(tip).clicked() {
                     self.open(Key::Game(run.clone(), p), cat.clone(), wake(ctx));
                     self.scroll_to = true;
                 }
             }
             ui.label(RichText::new(&st.source).color(DIM).small());
         });
+        if st.practice {
+            if let Some(n) = st.notes.first() {
+                ui.label(RichText::new(n).color(RESEARCH));
+            }
+        }
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             let fig = |ui: &mut egui::Ui, label: &str, value: String, c: Color32| {
@@ -533,10 +644,13 @@ impl Browser {
                 });
                 ui.add_space(14.0);
             };
-            let by_people = st.run.as_deref().is_some_and(crate::data::people_goal);
-            fig(ui, if by_people { "score (your 304 people = 100)" } else { "score (human = 100)" }, format!("{:.2}", st.score()), if !by_people && st.score() >= 100.0 { RESEARCH } else { TRAIN });
-            fig(ui, "gold", commas(st.gold), FG);
-            fig(ui, "people", st.people.to_string(), FG);
+            // Its own score with its run's name for it, then the run's parts of it.
+            let sc = &st.scale;
+            let value = st.score.map(|v| sc.fmt(v)).unwrap_or_else(|| "-".into());
+            fig(ui, &sc.label, value, if st.score.is_some_and(|v| sc.reaches_you(v)) { RESEARCH } else { TRAIN });
+            for (label, v) in &st.parts {
+                fig(ui, label, v.clone(), FG);
+            }
             if let Some(p) = st.peak {
                 fig(ui, "largest town", p.to_string(), FG);
             }
@@ -587,6 +701,9 @@ impl Browser {
                 }
             }
         });
+        if !st.scale.long.is_empty() {
+            ui.label(RichText::new(format!("{}: {}", st.scale.label, st.scale.long)).color(DIM).small());
+        }
         if let Some(p) = &st.play {
             ui.label(RichText::new(format!("Plays {}.", p.from)).color(DIM).small());
         }
@@ -848,7 +965,9 @@ fn town(ui: &mut egui::Ui, st: &Story) {
     let h = 170.0;
     ui.columns(2, |cols| {
         let pts = |k: usize| -> Vec<[f64; 2]> { st.curve.iter().map(|p| [p[0] as f64, p[k] as f64]).collect() };
-        for (k, (ui, (name, colour, human))) in cols.iter_mut().zip([("gold", gold, HUMAN_GOLD), ("people", blue, HUMAN_PEOPLE)]).enumerate() {
+        // (Your game's gold and people, as the run's parts give them.)
+        let yours = [("gold", gold, st.scale.you_of("gold")), ("people", blue, st.scale.you_of("people"))];
+        for (k, (ui, (name, colour, human))) in cols.iter_mut().zip(yours).enumerate() {
             ui.label(RichText::new(format!("{} through the game", if k == 0 { "Gold" } else { "People" })).strong());
             Plot::new(("town", k))
                 .height(h)
@@ -861,7 +980,7 @@ fn town(ui: &mut egui::Ui, st: &Story) {
                 .legend(Legend::default().position(egui_plot::Corner::LeftTop).text_style(egui::TextStyle::Small))
                 .show(ui, |pu| {
                     pu.line(Line::new(PlotPoints::from(pts(k + 1))).name(name).color(colour).width(2.0_f32));
-                    pu.hline(HLine::new(human).name(format!("human: {}", commas(human as i64))).color(RESEARCH.gamma_multiply(0.7)).style(LineStyle::dashed_loose()));
+                    pu.hline(HLine::new(human).name(format!("your game: {}", commas(human as i64))).color(RESEARCH.gamma_multiply(0.7)).style(LineStyle::dashed_loose()));
                 });
         }
     });
@@ -979,4 +1098,161 @@ fn plan(ui: &mut egui::Ui, st: &Story) {
         let text = st.plan.join("\n");
         ui.add(egui::TextEdit::multiline(&mut text.as_str()).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY).interactive(true).frame(false));
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::charts::{mixed_note, score_axis, you_lines};
+    use crate::score::tests::{block, future};
+    use crate::train::Charts;
+    use serde_json::json;
+    use std::collections::HashMap;
+
+    /// A run's folder: settings.json (None: an old run with none) and its games.jsonl lines.
+    fn fixture(root: &std::path::Path, name: &str, settings: Option<serde_json::Value>, lines: &[serde_json::Value]) -> (runs::Run, Arc<Scale>) {
+        let dir = root.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        if let Some(s) = &settings {
+            std::fs::write(dir.join("settings.json"), s.to_string()).unwrap();
+        }
+        std::fs::write(dir.join("games.jsonl"), lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+        if lines.iter().any(|l| l["what"].is_string()) {
+            std::fs::write(dir.join("rounds.jsonl"), "").unwrap();
+        }
+        let scale = Arc::new(crate::score::of_dir(&dir));
+        let mut ix = runs::Index::open(dir.join("games.jsonl"), root.join("index").join(format!("{name}.tsv")), scale.clone());
+        ix.update(|_| {}).unwrap();
+        // Read back from its cache, as the console's next start would.
+        let again = runs::Index::open(dir.join("games.jsonl"), root.join("index").join(format!("{name}.tsv")), scale.clone());
+        assert_eq!(again.rows, ix.rows, "{name}: the cache gives the same rows");
+        let run = runs::Run {
+            name: name.into(),
+            dir,
+            games: Arc::new(ix.rows),
+            bytes: 0,
+            indexed: 0,
+            modified: None,
+            milestones: Arc::new(HashMap::new()),
+            best: None,
+            error: None,
+            reading: false,
+        };
+        (run, scale)
+    }
+
+    fn rows(b: &Browser, run: &str) -> Vec<(i64, Option<f32>, i64, i64, Vec<String>, String)> {
+        b.list.iter().filter(|it| it.run == run).map(|it| (it.game.unwrap(), it.score, it.gold, it.people, it.extra.iter().map(|t| t.to_string()).collect(), it.opening.to_string())).collect()
+    }
+
+    #[test]
+    fn every_kind_of_run_lists_its_own_scores() {
+        let root = std::env::temp_dir().join(format!("shc-console-test-kinds-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let runs = [
+            // An old plan search: [gold, people], no settings: scored by your game's rule.
+            fixture(&root, "old2", None, &[json!({"id": 0, "score": [13017, 304]}), json!({"id": 1, "score": [5000, 120]})]),
+            // A plan search with its own scores and search settings (no goal).
+            fixture(&root, "gp3", Some(json!({"near_all": 40})), &[json!({"id": 0, "score": [30.02, 5866, 60]}), json!({"id": 1, "score": [44.5, 9000, 100]})]),
+            fixture(&root, "ppl", Some(json!({"goal": "people", "army": false})), &[
+                json!({"id": 0, "score": [32.24, 59, 98], "what": "round 0 · 2 moves", "genome": {"timed": [[10, ["build", 54, 1, 1]], [20, ["build", 51, 1, 1]]]}}),
+                json!({"id": 1, "score": [50.0, 3000, 152], "what": "round 0 · 1 moves", "genome": {"timed": [[10, ["build", 56, 1, 1]]]}}),
+                // A practice game: the best score of all, but not his own play.
+                json!({"id": 2, "round": 0, "score": [80.0, 10, 243], "what": "round 0 · 1 moves", "ops": ["branch"], "parent": null, "genome": {"timed": [[10, ["build", 56, 1, 1]]]},
+                       "branch": {"of": 1, "k": 4, "tick": 400, "a": 7, "action": "build 56 #2", "drawn": "nothing", "reseed": 99, "forced": true, "not_possible": false}}),
+            ]),
+            fixture(&root, "arm", Some(json!({"army": true, "score": block("army")})), &[
+                json!({"id": 0, "score": [16.0, 1280, 26], "army": {"archers": 16, "post": 1, "short": "gold"}}),
+                json!({"id": 1, "score": [0.0, 24, 4], "army": {"archers": 0, "post": 0, "short": "post"}}),
+            ]),
+            fixture(&root, "wlth", Some(json!({"goal": "wealth", "score": block("wealth")})), &[
+                json!({"id": 0, "score": [61.5, 2000, 150], "wealth": {"goods": 1200, "gold": 2000}}),
+                json!({"id": 1, "score": [70.25, 1500, 180], "wealth": {"goods": 4100, "gold": 1500}}),
+            ]),
+            // A kind no console knows: its label and its lines' own scores still show.
+            fixture(&root, "fut", Some(json!({"score": future()})), &[json!({"id": 0, "score": [12.5, 10, 20], "castle": {"walls": 7}}), json!({"id": 1, "score": [99.9, 10, 30], "castle": {"walls": 9}})]),
+        ];
+        let cat = Arc::new(Catalog {
+            runs: runs.iter().map(|r| r.0.clone()).collect(),
+            scales: runs.iter().map(|r| (r.0.name.clone(), r.1.clone())).collect(),
+            gen: 1,
+            ..Default::default()
+        });
+        let mut b = Browser::new();
+        let mut one = |name: &str| {
+            b.source = Source::Run(name.into());
+            b.built = None;
+            b.rebuild(&cat);
+            rows(&b, name)
+        };
+        // Each run alone, best first, with the line's own score (never worked out again) and the run's parts.
+        let s = one("old2");
+        assert_eq!(s.iter().map(|r| r.0).collect::<Vec<_>>(), vec![0, 1]);
+        assert!((s[0].1.unwrap() - 100.0).abs() < 0.01 && (s[1].1.unwrap() - 39.19).abs() < 0.01, "{s:?}");
+        assert_eq!(one("gp3").iter().map(|r| (r.0, r.1)).collect::<Vec<_>>(), vec![(1, Some(44.5)), (0, Some(30.02))]);
+        assert_eq!(one("ppl").iter().map(|r| (r.0, r.1)).collect::<Vec<_>>(), vec![(1, Some(50.0)), (0, Some(32.24))]);
+        assert_eq!(one("ppl").into_iter().map(|r| r.5).collect::<Vec<_>>(), vec!["Quarry".to_string(), "Hovel + Woodcutter's Hut".to_string()]);
+        assert_eq!(crate::openings::from_rows(&cat.run("ppl").unwrap().games)[0].distinct(), 2);
+        let a = one("arm");
+        assert_eq!(a.iter().map(|r| (r.0, r.1, r.4.clone())).collect::<Vec<_>>(), vec![(0, Some(16.0), vec!["1".into(), "gold".into()]), (1, Some(0.0), vec!["0".into(), "post".into()])]);
+        let w = one("wlth");
+        assert_eq!(w.iter().map(|r| (r.0, r.1, r.2, r.3, r.4.clone())).collect::<Vec<_>>(), vec![(1, Some(70.25), 1500, 180, vec!["4,100".into()]), (0, Some(61.5), 2000, 150, vec!["1,200".into()])]);
+        assert_eq!(one("fut").iter().map(|r| (r.0, r.1, r.4.clone())).collect::<Vec<_>>(), vec![(1, Some(99.9), vec!["9".into()]), (0, Some(12.5), vec!["7".into()])]);
+        // Their labels and your game on each scale.
+        let label = |n: &str| (cat.scale(n).label.clone(), cat.scale(n).you);
+        assert_eq!(label("old2"), ("score (you = 100)".into(), Some(100.0)));
+        assert_eq!(label("gp3"), label("old2"));
+        assert_eq!(label("ppl"), ("score (your 304 people = 100)".into(), Some(100.0)));
+        assert_eq!(label("arm"), ("horse archers".into(), None));
+        assert_eq!(label("wlth"), ("wealth score (you = 100)".into(), Some(100.0)));
+        assert_eq!(label("fut"), ("castle points".into(), Some(250.0)));
+        assert_eq!(cat.scale("wlth").parts.iter().map(|p| p.label.as_str()).collect::<Vec<_>>(), vec!["people", "gold", "goods value"]);
+
+        // Practice games: kept by the index (through its cache), never in the list unless asked
+        // for, never in the charts' figures or the openings.
+        let ppl = cat.run("ppl").unwrap();
+        assert_eq!(ppl.games.iter().map(|g| (g.id, g.practice, g.parent)).collect::<Vec<_>>(), vec![(0, false, -1), (1, false, -1), (2, true, 1)]);
+        assert_eq!(crate::openings::from_rows(&ppl.games)[0].n(), 2);
+        let ch = crate::train::charts_for("ppl", None, &ppl.games);
+        assert_eq!((ch.games, ch.best.0), (2, 50.0));
+        b.practice = true;
+        b.source = Source::Run("ppl".into());
+        b.built = None;
+        b.rebuild(&cat);
+        assert_eq!(rows(&b, "ppl").iter().map(|r| (r.0, r.1)).collect::<Vec<_>>(), vec![(2, Some(80.0)), (1, Some(50.0)), (0, Some(32.24))]);
+        assert!(b.list.iter().find(|it| it.game == Some(2)).unwrap().title.starts_with("practice, from game 1"));
+        b.practice = false;
+        // All of them: never ranked as one. Each scale's rows together (the scale with the most
+        // rows first), best first within it.
+        b.source = Source::All;
+        b.built = None;
+        b.rebuild(&cat);
+        assert_eq!(b.scales.len(), 5, "{:?}", b.scales.iter().map(|s| &s.0.kind).collect::<Vec<_>>());
+        assert_eq!((b.scales[0].0.kind.as_str(), b.scales[0].1), ("gold_people", 4));
+        let order: Vec<(String, i64)> = b.list.iter().map(|it| (it.run.clone(), it.game.unwrap())).collect();
+        assert_eq!(order[..4].iter().map(|o| o.0.as_str()).collect::<Vec<_>>(), vec!["old2", "gp3", "old2", "gp3"]);
+        for w in b.list.windows(2).filter(|w| w[0].scale.same(&w[1].scale)) {
+            assert!(w[0].score >= w[1].score);
+        }
+        let kinds: Vec<&str> = b.list.iter().map(|it| it.scale.kind.as_str()).collect();
+        let mut seen: Vec<&str> = kinds.clone();
+        seen.dedup();
+        assert_eq!(seen.len(), 5, "each scale's rows together: {kinds:?}");
+
+        // The charts: one scale named on its axis; several said so; your game where a scale has it.
+        let charts = |names: &[&str]| -> Vec<Arc<Charts>> { names.iter().map(|n| Arc::new(Charts { name: n.to_string(), scale: cat.scale(n), ..Default::default() })).collect() };
+        assert_eq!(score_axis(&charts(&["gp3", "old2"]), "score"), "score (you = 100)");
+        assert_eq!(you_lines(&charts(&["gp3", "old2"])), vec![(100.0, "you = 100.00".to_string())]);
+        assert_eq!(mixed_note(&charts(&["gp3", "old2"])), None);
+        assert!(you_lines(&charts(&["arm"])).is_empty(), "no line on a scale without your game");
+        assert!(mixed_note(&charts(&["arm"])).unwrap().contains("no game of yours"));
+        let mixed = charts(&["gp3", "arm", "ppl", "fut"]);
+        assert!(score_axis(&mixed, "score").contains("each run's own scale"));
+        let lines = you_lines(&mixed);
+        assert_eq!(lines.iter().map(|l| l.0).collect::<Vec<_>>(), vec![100.0, 250.0]);
+        assert!(lines[0].1.contains("gp3") && lines[0].1.contains("ppl"), "{lines:?}");
+        let note = mixed_note(&mixed).unwrap();
+        assert!(note.contains("arm counts horse archers (no 'you')") && note.contains("fut counts castle points"), "{note}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

@@ -1,0 +1,193 @@
+{
+ "gold_people": {
+  "kind": "gold_people",
+  "label": "score (you = 100)",
+  "short": "gold \u00d7 people",
+  "long": "Gold and people together against your game: \u221a(gold / 13,017 \u00d7 min(people, 300) / 300) \u00d7 100. Your game (13,017 gold, 304 people) is 100; people past 300 add nothing.",
+  "unit": "% of your game",
+  "you": 100,
+  "decimals": 2,
+  "parts": [
+   {
+    "key": "gold",
+    "label": "gold",
+    "at": "score.-2",
+    "you": 13017
+   },
+   {
+    "key": "people",
+    "label": "people",
+    "at": "score.-1",
+    "you": 304
+   }
+  ],
+  "live": {
+   "times": 100,
+   "terms": [
+    {
+     "of": "gold",
+     "per": 13017,
+     "pow": 0.5
+    },
+    {
+     "of": "people",
+     "per": 300,
+     "cap": 300,
+     "pow": 0.5
+    }
+   ]
+  }
+ },
+ "people": {
+  "kind": "people",
+  "label": "score (your 304 people = 100)",
+  "short": "people",
+  "long": "His people at the end as a share of your game's 304: 100 \u00d7 people / 304. Gold does not count.",
+  "unit": "% of your people",
+  "you": 100,
+  "decimals": 2,
+  "parts": [
+   {
+    "key": "people",
+    "label": "people",
+    "at": "score.-1",
+    "you": 304
+   },
+   {
+    "key": "gold",
+    "label": "gold",
+    "at": "score.-2",
+    "you": 13017
+   }
+  ],
+  "live": {
+   "times": 100,
+   "terms": [
+    {
+     "of": "people",
+     "per": 304
+    }
+   ]
+  }
+ },
+ "army": {
+  "kind": "army",
+  "label": "horse archers",
+  "short": "archers",
+  "long": "The horse archers he could hire at the end: min(people, gold / 80, the post's room); 0 without a mercenary post.",
+  "unit": "horse archers",
+  "you": null,
+  "decimals": 0,
+  "parts": [
+   {
+    "key": "people",
+    "label": "people",
+    "at": "score.-1",
+    "you": 304
+   },
+   {
+    "key": "gold",
+    "label": "gold",
+    "at": "score.-2",
+    "you": 13017
+   },
+   {
+    "key": "post",
+    "label": "mercenary post",
+    "at": "army.post"
+   },
+   {
+    "key": "short",
+    "label": "held back by",
+    "at": "army.short"
+   }
+  ],
+  "live": {
+   "cmds": [
+    "army"
+   ],
+   "terms": [
+    {
+     "of": "army.archers"
+    }
+   ]
+  }
+ },
+ "wealth": {
+  "kind": "wealth",
+  "label": "wealth score (you = 100)",
+  "short": "wealth \u00d7 people",
+  "long": "People and wealth together, by the gold-and-people rule with wealth (his gold and the goods in his stores at the game's selling prices) in place of gold: \u221a(wealth / 13,017 \u00d7 min(people, 300) / 300) \u00d7 100. 100 is your game's gold and people (its goods not counted).",
+  "unit": "% of your game",
+  "you": 100,
+  "decimals": 2,
+  "parts": [
+   {
+    "key": "people",
+    "label": "people",
+    "at": "score.-1",
+    "you": 304
+   },
+   {
+    "key": "gold",
+    "label": "gold",
+    "at": "score.-2",
+    "you": 13017
+   },
+   {
+    "key": "goods",
+    "label": "goods value",
+    "at": "wealth.goods"
+   }
+  ],
+  "live": {
+   "times": 100,
+   "terms": [
+    {
+     "of": "wealth",
+     "per": 13017,
+     "pow": 0.5
+    },
+    {
+     "of": "people",
+     "per": 300,
+     "cap": 300,
+     "pow": 0.5
+    }
+   ],
+   "note": "the agent's state has no wealth (the goods in his stores at selling prices); with such a figure the tiles could count it"
+  }
+ },
+ "people_over_army": {
+  "kind": "people",
+  "label": "score (your 304 people = 100)",
+  "short": "people",
+  "long": "His people at the end as a share of your game's 304: 100 \u00d7 people / 304. Gold does not count.",
+  "unit": "% of your people",
+  "you": 100,
+  "decimals": 2,
+  "parts": [
+   {
+    "key": "people",
+    "label": "people",
+    "at": "score.-1",
+    "you": 304
+   },
+   {
+    "key": "gold",
+    "label": "gold",
+    "at": "score.-2",
+    "you": 13017
+   }
+  ],
+  "live": {
+   "times": 100,
+   "terms": [
+    {
+     "of": "people",
+     "per": 304
+    }
+   ]
+  }
+ }
+}

@@ -122,7 +122,7 @@ class Scaled(nn.Module):
 
 
 class Policy(Scaled):
-    def __init__(self, obs, actions, hidden=256, quiet=None, usual=190, tree=None):
+    def __init__(self, obs, actions, hidden=256, quiet=None, usual=190, tree=None, beta=1.0):
         """quiet: the chance a new network gives "nothing" (action 0) at a decision with `usual`
         possible actions; None: the same as any other action. It says how OFTEN he acts at
         first, not what he does: with 239 decisions a game and every one an action, no single
@@ -139,6 +139,11 @@ class Policy(Scaled):
         # every buy. The groups start with no say (0), so the choice is at first exactly the one
         # without them; and since the last layer is a sum of straight lines, the three fold into
         # one for the agent's file (layers), which needs no change.
+        # beta (the count weight, with a tree; tree.py): how much the number of moves under a
+        # group counts for the group: 1 as without a tree, 0 every kind of move (and under it
+        # every type or good) alike however many moves it has. Other than 1 the choice is made
+        # down the tree (dist), and the agent's file is a tree file (tree_layers).
+        self.beta = float(beta) if tree else 1.0
         self.kind = self.mid = None
         if tree:
             kind_of, mid_of, kinds, mids = tree
@@ -148,28 +153,66 @@ class Policy(Scaled):
                 nn.init.zeros_(m.bias)
             self.register_buffer("kind_of", torch.as_tensor(kind_of), persistent=False)
             self.register_buffer("mid_of", torch.as_tensor(mid_of), persistent=False)
+            if self.beta != 1.0 and quiet:
+                # "Nothing" is one kind among the others, and its own move's number no longer
+                # sets how often it is chosen: its kind's does. A kind of n moves counts n^beta,
+                # with `usual` moves possible spread over the kinds as in the whole list.
+                with torch.no_grad():
+                    self.body[-1].bias[0] = 0.0
+                    sizes = torch.bincount(torch.as_tensor(kind_of)).float()
+                    share = sizes / sizes.sum() * usual
+                    rest = sum(float(max(share[k], 1.0)) ** self.beta for k in range(len(kinds)) if k != kind_of[0])
+                    self.kind.bias[kind_of[0]] = math.log(quiet / (1 - quiet) * rest)
         self.scaling(obs)
 
     def moods(self):
         """How many groups a game's mood has a number for (the kinds, then the middle groups)."""
         return 0 if self.kind is None else self.kind.out_features + self.mid.out_features
 
-    def logits(self, obs, mood=None):
-        """mood [.., moods()]: a game's lean for or against each group, added to the group's say
-        (the same all game: he is keener on some kinds of move in that game)."""
+    def parts(self, obs, mood=None):
+        """(each move's own number, each kind's, each middle group's): the last two None without a tree."""
         h = self.body[:-1](self.level(obs))
         l = self.body[-1](h)
-        if self.kind is not None:
-            k, m = self.kind(h), self.mid(h)
-            if mood is not None:
-                k, m = k + mood[..., :k.shape[-1]], m + mood[..., k.shape[-1]:]
+        if self.kind is None:
+            return l, None, None
+        k, m = self.kind(h), self.mid(h)
+        if mood is not None:
+            k, m = k + mood[..., :k.shape[-1]], m + mood[..., k.shape[-1]:]
+        return l, k, m
+
+    def logits(self, obs, mood=None):
+        """mood [.., moods()]: a game's lean for or against each group, added to the group's say
+        (the same all game: he is keener on some kinds of move in that game). (With a count weight
+        other than 1 these are not the choice: dist is.)"""
+        l, k, m = self.parts(obs, mood)
+        if k is not None:
             mid = torch.cat([m, l.new_zeros(l.shape[:-1] + (1,))], -1)       # (the last: "no middle group")
             l = l + k[..., self.kind_of] + mid[..., self.mid_of]
         return l
 
     def dist(self, obs, mask, mood=None):
         """The choice among the possible actions (mask: 1 possible)."""
-        return torch.distributions.Categorical(logits=self.logits(obs, mood).masked_fill(mask < 0.5, -1e9))
+        if self.kind is None or self.beta == 1.0:
+            return torch.distributions.Categorical(logits=self.logits(obs, mood).masked_fill(mask < 0.5, -1e9))
+        from . import tree as T
+        l, k, m = self.parts(obs, mood)
+        one = l.dim() == 1
+        if one:
+            l, k, m, mask = l[None], k[None], m[None], mask[None]
+        logp = T.joint_t(l, k, m, mask, self.kind_of, self.mid_of, self.beta)
+        return torch.distributions.Categorical(logits=logp[0] if one else logp)
+
+    def tree_layers(self, mood=None):
+        """For the agent's tree file (policy_io.write_tree_weights): the three layers with each
+        move's own numbers last, and the groups' layer (kinds, then middle groups; a game's mood
+        in its bias)."""
+        out = [(m.weight.detach().cpu(), m.bias.detach().cpu()) for m in self.body if isinstance(m, nn.Linear)]
+        out[0] = self.first()
+        wg = torch.cat([self.kind.weight, self.mid.weight]).detach().cpu()
+        bg = torch.cat([self.kind.bias, self.mid.bias]).detach().cpu()
+        if mood is not None:
+            bg = bg + torch.as_tensor(mood, dtype=torch.float32)
+        return out, (wg, bg)
 
     def layers(self, mood=None):
         """[(weight rows x cols, bias)] in order, for the agent's file (policy_io): with a tree,
@@ -261,12 +304,17 @@ def batch(games, critic, device="cpu", curiosity=None, weight=0.0, lam=0.95):
     gold, people and end, scores [T + 1]. A game may have a mood [G] (Policy.logits): the set then
     has "mood" [n, G] (zeros for a game without).
     curiosity, weight: each decision's reward also gets weight x the bonus of the town it led to
-    (the next decision's; the last decision gets none)."""
+    (the next decision's; the last decision gets none).
+    A game may say learn_from (a branch game, rl.py: one decision was forced): its decisions
+    before that one are not learned from. The set then has "use" [n] (1 learned from, 0 not), which
+    improve() and explained() read; without any such game it has no "use" and nothing changes."""
     f = lambda a: torch.as_tensor(a, dtype=torch.float32)
     out = {k: [] for k in ("obs", "mask", "action", "logp", "adv", "ret")}
     width = max([len(g["mood"]) for g in games if g.get("mood") is not None], default=0)
     if width:
         out["mood"] = []
+    if any(g.get("learn_from") is not None for g in games):
+        out["use"] = []
     for g in games:
         obs = f(g["obs"])
         mood = None
@@ -280,7 +328,13 @@ def batch(games, critic, device="cpu", curiosity=None, weight=0.0, lam=0.95):
         rew = rewards_of(g["scores"]) if "scores" in g else rewards(g["gold"], g["people"], *g["end"])
         if curiosity is not None and weight and len(obs) > 1:
             rew[:-1] += weight * curiosity.bonus(obs[1:].to(device)).cpu()
+        # (The advantages are those of the whole game, the forced decision and the ones before it
+        # included: each looks only forward, so those after it are their ordinary values.)
         adv, ret = advantages(rew, val, lam=lam)
+        if "use" in out:
+            use = torch.ones(len(obs))
+            use[:g.get("learn_from") or 0] = 0.0
+            out["use"].append(use)
         for k, v in (("obs", obs), ("mask", f(g["mask"])), ("action", torch.as_tensor(g["action"], dtype=torch.long)),
                      ("logp", f(g["logp"])), ("adv", adv), ("ret", ret)):
             out[k].append(v)
@@ -337,8 +391,14 @@ def improve(policy, critic, opt, b, epochs=10, size=512, clip=0.2, entropy=0.01,
     vopt: the value network's own optimiser. With it the value network learns apart from the
     policy (opt then holds the policy alone): it is not undone with the policy's step and goes
     on for all the passes after the policy has stopped. Without it one optimiser holds both
-    and both stop together. Returns what happened, for the log."""
+    and both stop together. Returns what happened, for the log.
+    A set with "use" (batch: branch games) is learned from only where use is 1: the decisions
+    before a forced one, and the forced one, are left out of everything here (the policy's and
+    the value network's steps, the advantages' scale, the distance measure)."""
     import copy
+    if "use" in b:
+        keep = b["use"] > 0.5
+        b = {k: v[keep] for k, v in b.items() if k != "use"}
     n = len(b["obs"])
     adv = (b["adv"] - b["adv"].mean()) / (b["adv"].std() + 1e-8)
     info, steps, moved, over, halved = {}, 0, 0.0, False, 0
@@ -429,6 +489,9 @@ def improve(policy, critic, opt, b, epochs=10, size=512, clip=0.2, entropy=0.01,
 
 def explained(b, critic):
     """How much of the spread of the games' returns the value network explains (1: all, 0: none)."""
+    if "use" in b:      # (as improve: only the decisions learned from)
+        keep = b["use"] > 0.5
+        b = {k: v[keep] for k, v in b.items() if k != "use"}
     with torch.no_grad():
         v = critic(b["obs"], b.get("mood") if getattr(critic, "extra", 0) else None)
     var = b["ret"].var()

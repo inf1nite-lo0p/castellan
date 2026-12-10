@@ -75,6 +75,14 @@ const TYPES: &[(i64, &str, i64)] = &[
     (320, "Shrine", 101),
     (321, "Shrine", 101),
     (322, "Shrine", 101),
+    // (The space's newer types: trainer/shctrain/space.py.)
+    (324, "Dancing Bear", 103),
+    (325, "Pond", 104),
+    (326, "Pond", 104),
+    (327, "Pond", 104),
+    (328, "Pond", 104),
+    (330, "Well", 27),
+    (342, "Water Pot", 70),
 ];
 
 /// The agent's goods: (id, name).

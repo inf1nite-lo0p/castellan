@@ -838,7 +838,15 @@ impl WhyTab {
             };
             fig(ui, "run", w.run.clone(), FG, 110.0);
             fig(ui, "game", commas(w.id), FG, 90.0);
-            fig(ui, "score (human = 100)", format!("{:.2}", w.score), crate::TRAIN, 150.0);
+            // (why.py scores every plan by gold and people against your game, whatever the run's own
+            // score is: said when the run counts another way.)
+            let own = crate::score::of_run(&w.run);
+            let yours = crate::score::Scale::yours();
+            let label = if own.same(&yours) { own.label.clone() } else { format!("{} (not {}'s own)", yours.label, w.run) };
+            let r = ui.allocate_ui(egui::vec2(150.0, 44.0), |ui| fig(ui, &label, format!("{:.2}", w.score), crate::TRAIN, 150.0)).response;
+            if !own.same(&yours) {
+                r.on_hover_text(format!("The why tool counts gold and people against your game ({}). {} counts {}: {}", yours.long, w.run, own.label, own.long));
+            }
             fig(ui, "gold", commas(w.gold), FG, 90.0);
             fig(ui, "people", w.people.to_string(), FG, 80.0);
             fig(ui, "generations", (w.lineage.len() - 1).to_string(), FG, 100.0);
