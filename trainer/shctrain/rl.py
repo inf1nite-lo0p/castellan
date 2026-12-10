@@ -60,6 +60,9 @@ DEFAULTS = {"every": 100, "home": 100, "hidden": 256, "games": 128, "lr": 3e-4, 
             # and their inputs; view: the agent's `policy view` inputs ("" off, "all" every picture,
             # or the anchors pictured, "keep,stockpile,trees,last").
             "info": False, "hands": False, "view": "",
+            # view_every / layout_every: the agent's `policy view|layout every N`: those inputs made
+            # only at the first decision of each N-tick period and held between (0: every decision).
+            "view_every": 0, "layout_every": 0,
             # branches: each round N more games, each a game of the round played again with one
             # decision forced by the neutral rule (branch.pick; runs/research/counterfactual-rollouts.md,
             # "use B"): practice in towns he seldom reaches. Only the decisions after the forced one
@@ -246,6 +249,7 @@ class Run:
             self.spec = PP.setup(w, self.space, every=self.st["every"], home=self.st["home"], army=bool(self.st.get("army")), high=self.high,
                                  layout=bool(self.st.get("layout")), info=bool(self.st.get("info")), hands=bool(self.st.get("hands")),
                                  view=view_setting(self.st.get("view")),
+                                 view_every=int(self.st.get("view_every") or 0), layout_every=int(self.st.get("layout_every") or 0),
                                  **({"wealth": True} if self.st.get("goal") == "wealth" else {}))
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
         sj = os.path.join(self.dir, "spec.json")

@@ -9,11 +9,9 @@ use super::core::{self, Town, PLACE_ANCHORS};
 use super::Anchors;
 use crate::land::{self, SIZE};
 
-/// What was searched at the last change of the buildings.
+/// What was counted at the last change of the buildings (the walks are `land::Searched`'s).
 pub struct Cache {
     sig: u64,
-    from_pile: Vec<i32>,
-    from_granary: Vec<i32>,
     /// (boxed, free, n, unreached) of the player's buildings.
     counts: (i64, i64, i64, i64),
 }
@@ -37,25 +35,22 @@ pub(super) fn signature(l: &Layout) -> u64 {
 }
 
 /// Fills `t`'s layout inputs (but `gap_now`). Returns whether the searches were made again.
-pub fn read(l: &Layout, player: u32, anchors: &Anchors, cache: &mut Option<Cache>, t: &mut Town, walks: &land::Walks) -> bool {
+/// `found`: made for this reading's buildings and walk bits, with the walks from the stores.
+pub fn read(l: &Layout, player: u32, anchors: &Anchors, cache: &mut Option<Cache>, t: &mut Town, walks: &land::Walks, found: &land::Searched) -> bool {
     // (The buildings and the walk bits: a tree that falls changes the walk bits, no record.)
     let sig = signature(l) ^ walks.key().rotate_left(17);
     let fresh = cache.as_ref().is_none_or(|c| c.sig != sig);
+    let [from_pile, from_granary] = found.stores.as_ref().expect("asked for with the layout on");
     if fresh {
-        let p = player as i64;
-        let [from_keep, from_pile, from_granary] = land::from_all(l, p, walks);
+        let from_keep = &found.keep;
         // His footprints, from the map's per-tile records.
         let mine: std::collections::BTreeMap<u32, (i64, i64)> =
             crate::server::records(l, Some(player)).into_iter().map(|r| (r.id, (r.need, r.have))).collect();
         let mut tiles: std::collections::BTreeMap<i64, Vec<(i32, i32)>> = Default::default();
-        for y in 0..SIZE {
-            for x in 0..SIZE {
-                if land::on_map(x, y) {
-                    let id = land::building_at(x, y);
-                    if id > 0 && mine.contains_key(&(id as u32)) {
-                        tiles.entry(id).or_default().push((x, y));
-                    }
-                }
+        for &id in mine.keys() {
+            let fp = found.foot_of(id as i64);
+            if !fp.is_empty() {
+                tiles.insert(id as i64, fp.to_vec());
             }
         }
         let at = |x: i32, y: i32| if land::on_map(x, y) { land::building_at(x, y) } else { 0 };
@@ -69,14 +64,14 @@ pub fn read(l: &Layout, player: u32, anchors: &Anchors, cache: &mut Option<Cache
                 unreached += 1;
             }
         }
-        *cache = Some(Cache { sig, from_pile, from_granary, counts: (boxed, free, tiles.len() as i64, unreached) });
+        *cache = Some(Cache { sig, counts: (boxed, free, tiles.len() as i64, unreached) });
     }
     let c = cache.as_ref().expect("made above");
     (t.lay_boxed, t.lay_free, t.lay_n, t.lay_unreached) = c.counts;
     for slot in 0..=PLACE_ANCHORS {
         let a = if slot == PLACE_ANCHORS { core::A_HIGH } else { slot };
         (t.walk_pile[slot], t.walk_granary[slot]) = match anchors[a] {
-            Some((x, y)) => (land::to(&c.from_pile, x, y), land::to(&c.from_granary, x, y)),
+            Some((x, y)) => (land::to(from_pile, x, y), land::to(from_granary, x, y)),
             None => (-1, -1),
         };
     }

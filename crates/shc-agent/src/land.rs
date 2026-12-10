@@ -144,9 +144,10 @@ pub fn bfs(sources: &[(i32, i32)]) -> Vec<i32> {
 }
 
 /// The walk bits of every tile, by `y * 400 + x` (0 off the map), read once for several walks,
-/// and whether each tile is on the map (`on_map`, kept here so a walk need not read it again).
+/// and whether each tile is on the map (`on_map`, kept here so a walk need not read it again);
+/// with the bits as a walk follows them (`new`).
 #[derive(Clone, PartialEq)]
-pub struct Walks(Vec<u8>, Vec<bool>);
+pub struct Walks(Vec<u8>, Vec<bool>, Vec<u8>);
 
 impl Walks {
     pub fn read() -> Walks {
@@ -160,7 +161,23 @@ impl Walks {
                 }
             }
         }
-        Walks(v, on)
+        Walks::new(v, on)
+    }
+
+    /// From the bits and the tiles on the map; the bits a walk follows are the same but those of
+    /// the tiles at the grid's edge pointing off the grid (a walk never follows those).
+    fn new(bits: Vec<u8>, on: Vec<bool>) -> Walks {
+        let mut go = bits.clone();
+        let edge = (0..SIZE).flat_map(|t| [(t, 0), (t, SIZE - 1), (0, t), (SIZE - 1, t)]);
+        for (x, y) in edge {
+            let i = (y * SIZE + x) as usize;
+            for (k, (dx, dy)) in DIRS.iter().enumerate() {
+                if !((0..SIZE).contains(&(x + dx)) && (0..SIZE).contains(&(y + dy))) {
+                    go[i] &= !(1u8 << k);
+                }
+            }
+        }
+        Walks(bits, on, go)
     }
 
     /// A hash of every tile's walk bits (FNV-1a over 8-byte words), to tell when they changed.
@@ -189,7 +206,7 @@ impl Walks {
                 }
             }
         }
-        Walks(v, on)
+        Walks::new(v, on)
     }
 
     /// The walk bits of a tile (0 off the map).
@@ -205,7 +222,6 @@ impl Walks {
 /// `bfs_on`, stopped once every tile of `wanted` (indices `y * 400 + x`) has its distance (or
 /// the walk is over): the same distances on those tiles as the whole walk gives.
 pub fn bfs_until(w: &Walks, sources: &[(i32, i32)], wanted: &[usize]) -> Vec<i32> {
-    let mut dist = vec![-1i32; (SIZE * SIZE) as usize];
     let mut want = vec![false; (SIZE * SIZE) as usize];
     let mut left = 0usize;
     for &i in wanted {
@@ -214,40 +230,13 @@ pub fn bfs_until(w: &Walks, sources: &[(i32, i32)], wanted: &[usize]) -> Vec<i32
             left += 1;
         }
     }
-    let mut q: Vec<u32> = Vec::with_capacity(1 << 15);
-    for &(x, y) in sources {
-        let i = (y * SIZE + x) as usize;
-        if on_map(x, y) && dist[i] < 0 {
-            dist[i] = 0;
-            q.push(i as u32);
-            if want[i] {
-                left -= 1;
-            }
+    let (dist, mut q) = seeded(w, sources, |x, y| on_map(x, y));
+    for &i in &q {
+        if want[i as usize] {
+            left -= 1;
         }
     }
-    let mut head = 0;
-    // (A tile's distance is final when it is set: stop when the last wanted one is set.)
-    while head < q.len() && left > 0 {
-        let i = q[head] as usize;
-        head += 1;
-        let (x, y) = (i as i32 % SIZE, i as i32 / SIZE);
-        let m = w.0[i];
-        let d = dist[i] + 1;
-        for (k, (dx, dy)) in DIRS.iter().enumerate() {
-            let (nx, ny) = (x + dx, y + dy);
-            if m >> k & 1 == 1 && (0..SIZE).contains(&nx) && (0..SIZE).contains(&ny) {
-                let j = (ny * SIZE + nx) as usize;
-                if dist[j] < 0 && w.1[j] {
-                    dist[j] = d;
-                    q.push(j as u32);
-                    if want[j] {
-                        left -= 1;
-                    }
-                }
-            }
-        }
-    }
-    dist
+    spread(w, dist, &mut q, Some((&want, left)))
 }
 
 /// Where a walker starts from or stops at a player's buildings of a kind (`around`).
@@ -259,31 +248,76 @@ pub fn sources_of(l: &Layout, player: i64, kind: i64) -> Vec<(i32, i32)> {
 /// A walk bit never points off the map (the bits of a tile at the edge were checked against
 /// `on_map` here all the same, as `bfs` did).
 pub fn bfs_on(w: &Walks, sources: &[(i32, i32)]) -> Vec<i32> {
-    let mut dist = vec![-1i32; (SIZE * SIZE) as usize];
+    let (dist, mut q) = seeded(w, sources, |x, y| on_map(x, y));
+    spread(w, dist, &mut q, None)
+}
+
+/// While walking, a tile off the map (`OFF`: never reached) and one not reached yet (-1); `spread`
+/// gives every `OFF` back as -1.
+const OFF: i32 = i32::MIN;
+
+/// The walk's start: distance 0 at each source on the map (`on`), in the sources' order, each
+/// once; the queue holding them.
+fn seeded(w: &Walks, sources: &[(i32, i32)], on: impl Fn(i32, i32) -> bool) -> (Vec<i32>, Vec<u32>) {
+    let mut dist: Vec<i32> = w.1.iter().map(|&o| if o { -1 } else { OFF }).collect();
     let mut q: Vec<u32> = Vec::with_capacity(1 << 15);
     for &(x, y) in sources {
-        let i = (y * SIZE + x) as usize;
-        if on_map(x, y) && dist[i] < 0 {
-            dist[i] = 0;
-            q.push(i as u32);
+        if on(x, y) {
+            let i = (y * SIZE + x) as usize;
+            if dist[i] < 0 {
+                dist[i] = 0;
+                q.push(i as u32);
+            }
         }
     }
+    (dist, q)
+}
+
+/// The index step to each of `DIRS`' neighbours.
+const STEP: [isize; 8] = {
+    let mut s = [0isize; 8];
+    let mut k = 0;
+    while k < 8 {
+        s[k] = (DIRS[k].1 * SIZE + DIRS[k].0) as isize;
+        k += 1;
+    }
+    s
+};
+
+/// The breadth-first walk from the queued tiles over the walk bits (tiles on the map only): a
+/// tile is queued when first reached, its neighbours looked at in `DIRS`' order (the set bits only, lowest first; none off
+/// the grid: `Walks::new`). With `want` (tiles, how many not yet reached): stopped once
+/// none is left, after the tile being looked at (a tile's distance is final when it is set).
+fn spread(w: &Walks, dist: Vec<i32>, q: &mut Vec<u32>, want: Option<(&[bool], usize)>) -> Vec<i32> {
+    match want {
+        Some((v, n)) => spread_as::<true>(w, dist, q, v, n),
+        None => spread_as::<false>(w, dist, q, &[], usize::MAX),
+    }
+}
+
+fn spread_as<const WANT: bool>(w: &Walks, mut dist: Vec<i32>, q: &mut Vec<u32>, want: &[bool], mut left: usize) -> Vec<i32> {
     let mut head = 0;
-    while head < q.len() {
+    while head < q.len() && left > 0 {
         let i = q[head] as usize;
         head += 1;
-        let (x, y) = (i as i32 % SIZE, i as i32 / SIZE);
-        let m = w.0[i];
+        let mut m = w.2[i];
         let d = dist[i] + 1;
-        for (k, (dx, dy)) in DIRS.iter().enumerate() {
-            let (nx, ny) = (x + dx, y + dy);
-            if m >> k & 1 == 1 && (0..SIZE).contains(&nx) && (0..SIZE).contains(&ny) {
-                let j = (ny * SIZE + nx) as usize;
-                if dist[j] < 0 && w.1[j] {
-                    dist[j] = d;
-                    q.push(j as u32);
+        while m != 0 {
+            let k = m.trailing_zeros() as usize;
+            m &= m - 1;
+            let j = (i as isize + STEP[k]) as usize;
+            if dist[j] == -1 {
+                dist[j] = d;
+                q.push(j as u32);
+                if WANT && want[j] {
+                    left -= 1;
                 }
             }
+        }
+    }
+    for v in dist.iter_mut() {
+        if *v == OFF {
+            *v = -1;
         }
     }
     dist
@@ -357,8 +391,67 @@ pub fn from_keep(l: &Layout, player: i64) -> Vec<i32> {
 
 /// `from_keep`, from the piles (`from_home`'s second) and `from_granaries` at once, over one read
 /// of the walk bits.
+#[allow(dead_code)]
 pub fn from_all(l: &Layout, player: i64, w: &Walks) -> [Vec<i32>; 3] {
     [KEEP, PILE, GRANARY].map(|k| bfs_on(w, &around(l, &all_of(l, player, k))))
+}
+
+/// What the policy's view and layout both search, once a reading and kept while the buildings
+/// and the walk bits (`key`) are the same: a player's keep, piles and granaries (`sources_of`)
+/// with the walk from the keep, those from the piles and granaries (`stores`, when asked), every
+/// building's tiles on the map, the stone ground's tiles (`stone`, when asked).
+pub struct Searched {
+    key: (u64, u64),
+    /// The sources of `from_all`'s three walks (keep, piles, granaries).
+    pub src: [Vec<(i32, i32)>; 3],
+    pub keep: Vec<i32>,
+    /// From the piles, from the granaries (`from_all`'s second and third).
+    pub stores: Option<[Vec<i32>; 2]>,
+    /// By record id: its tiles on the map (y, then x, rising).
+    pub foot: Vec<Vec<(i32, i32)>>,
+    /// The tiles on the map with `F_STONE` (y, then x, rising).
+    pub stone: Option<Vec<(i32, i32)>>,
+}
+
+impl Searched {
+    /// Bring `c` up to this reading: made again when `key` (the buildings' signature, the walk
+    /// bits' key) changed or a part now asked for is missing.
+    pub fn refresh(c: &mut Option<Searched>, l: &Layout, player: i64, key: (u64, u64), w: &Walks, stores: bool, stone: bool) {
+        if c.as_ref().is_some_and(|s| s.key == key && (s.stores.is_some() || !stores) && (s.stone.is_some() || !stone)) {
+            return;
+        }
+        let src = [KEEP, PILE, GRANARY].map(|k| around(l, &all_of(l, player, k)));
+        let keep = bfs_on(w, &src[0]);
+        let stores = stores.then(|| [bfs_on(w, &src[1]), bfs_on(w, &src[2])]);
+        let mut foot: Vec<Vec<(i32, i32)>> = Vec::new();
+        let mut rock = stone.then(Vec::new);
+        for y in 0..SIZE {
+            for x in 0..SIZE {
+                if !on_map(x, y) {
+                    continue;
+                }
+                let id = building_at(x, y);
+                if id > 0 {
+                    let id = id as usize;
+                    if foot.len() <= id {
+                        foot.resize_with(id + 1, Vec::new);
+                    }
+                    foot[id].push((x, y));
+                }
+                if let Some(r) = rock.as_mut() {
+                    if flags(x, y) as u32 & F_STONE != 0 {
+                        r.push((x, y));
+                    }
+                }
+            }
+        }
+        *c = Some(Searched { key, src, keep, stores, foot, stone: rock });
+    }
+
+    /// A record's tiles on the map.
+    pub fn foot_of(&self, id: i64) -> &[(i32, i32)] {
+        usize::try_from(id).ok().and_then(|i| self.foot.get(i)).map_or(&[], |v| &v[..])
+    }
 }
 
 /// Steps from a player's granaries (all of them) to every tile.
@@ -536,12 +629,110 @@ mod tests {
         let mut v = vec![0u8; (SIZE * SIZE) as usize];
         v[5] = 0xFF;
         let on = vec![true; v.len()];
-        let a = Walks(v.clone(), on.clone());
-        assert_eq!(a.key(), Walks(v.clone(), on.clone()).key());
+        let a = Walks::new(v.clone(), on.clone());
+        assert_eq!(a.key(), Walks::new(v.clone(), on.clone()).key());
         for i in [0usize, 5, 7, 8, 80_001, (SIZE * SIZE) as usize - 1] {
             let mut w = v.clone();
             w[i] ^= 0x10;
-            assert_ne!(a.key(), Walks(w, on.clone()).key(), "tile {i}");
+            assert_ne!(a.key(), Walks::new(w, on.clone()).key(), "tile {i}");
         }
+    }
+
+    /// The walk as it was written before (every direction, every tile's edge checked), with the
+    /// sources' on-the-map test given: the reference the faster walk must equal value for value.
+    fn walk_before(w: &Walks, sources: &[(i32, i32)], wanted: Option<&[usize]>) -> Vec<i32> {
+        let mut dist = vec![-1i32; (SIZE * SIZE) as usize];
+        let mut want = vec![false; dist.len()];
+        let mut left = usize::MAX;
+        if let Some(wanted) = wanted {
+            left = 0;
+            for &i in wanted {
+                if i < want.len() && !want[i] {
+                    want[i] = true;
+                    left += 1;
+                }
+            }
+        }
+        let mut q: Vec<u32> = Vec::new();
+        for &(x, y) in sources {
+            let i = (y * SIZE + x) as usize;
+            if w.1[i] && dist[i] < 0 {
+                dist[i] = 0;
+                q.push(i as u32);
+                if want[i] {
+                    left -= 1;
+                }
+            }
+        }
+        let mut head = 0;
+        while head < q.len() && left > 0 {
+            let i = q[head] as usize;
+            head += 1;
+            let (x, y) = (i as i32 % SIZE, i as i32 / SIZE);
+            let m = w.0[i];
+            let d = dist[i] + 1;
+            for (k, (dx, dy)) in DIRS.iter().enumerate() {
+                let (nx, ny) = (x + dx, y + dy);
+                if m >> k & 1 == 1 && (0..SIZE).contains(&nx) && (0..SIZE).contains(&ny) {
+                    let j = (ny * SIZE + nx) as usize;
+                    if dist[j] < 0 && w.1[j] {
+                        dist[j] = d;
+                        q.push(j as u32);
+                        if want[j] {
+                            left -= 1;
+                        }
+                    }
+                }
+            }
+        }
+        dist
+    }
+
+    #[test]
+    fn the_faster_walk_gives_every_tile_the_same_value_as_the_walk_before_whole_or_stopped() {
+        // Random walk bits, edges included (bits pointing off the map and onto tiles off it).
+        let mut seed = 0x2545F4914F6CDD1Du64;
+        let mut rnd = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for round in 0..6 {
+            let n = (SIZE * SIZE) as usize;
+            let open = round % 3;
+            let bits: Vec<u8> = (0..n).map(|_| if open == 0 { 0xFF } else { (rnd() as u8) | (rnd() as u8) }).collect();
+            let on: Vec<bool> = (0..n).map(|i| open == 0 || rnd() % 50 != 0 || i % 400 == 0).collect();
+            let w = Walks::new(bits, on);
+            let sources: Vec<(i32, i32)> = (0..1 + round * 3).map(|_| ((rnd() % 400) as i32, (rnd() % 400) as i32)).chain([(0, 0), (399, 399)]).collect();
+            let wanted: Vec<usize> = (0..round * 20).map(|_| (rnd() % n as u64) as usize).collect();
+            let (dist, mut q) = seeded(&w, &sources, |x, y| w.1[(y * SIZE + x) as usize]);
+            assert_eq!(spread(&w, dist, &mut q, None), walk_before(&w, &sources, None), "whole, round {round}");
+            let mut want = vec![false; n];
+            let mut left = 0;
+            for &i in &wanted {
+                if !want[i] {
+                    want[i] = true;
+                    left += 1;
+                }
+            }
+            let (dist, mut q) = seeded(&w, &sources, |x, y| w.1[(y * SIZE + x) as usize]);
+            left -= q.iter().filter(|&&i| want[i as usize]).count();
+            assert_eq!(spread(&w, dist, &mut q, Some((&want, left))), walk_before(&w, &sources, Some(&wanted)), "stopped, round {round}");
+        }
+    }
+
+    /// (`cargo test walk_timing -- --ignored --nocapture`: a whole walk over a 400-tile diamond.)
+    #[test]
+    #[ignore]
+    fn walk_timing() {
+        let n = (SIZE * SIZE) as usize;
+        let w = Walks::new(vec![0xFF; n], (0..n).map(|i| { let (x, y) = ((i % 400) as i32, (i / 400) as i32); (x - 200).abs() + (y - 200).abs() < 198 }).collect());
+        let t = std::time::Instant::now();
+        for _ in 0..20 { std::hint::black_box(walk_before(&w, &[(200, 200)], None)); }
+        let a = t.elapsed() / 20;
+        let t = std::time::Instant::now();
+        for _ in 0..20 { let (d, mut q) = seeded(&w, &[(200, 200)], |x, y| w.1[(y * SIZE + x) as usize]); std::hint::black_box(spread(&w, d, &mut q, None)); }
+        println!("before {:?} now {:?}", a, t.elapsed() / 20);
     }
 }
