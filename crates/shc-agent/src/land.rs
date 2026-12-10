@@ -232,6 +232,11 @@ pub fn from_keep(l: &Layout, player: i64) -> Vec<i32> {
     bfs(&around(l, &all_of(l, player, KEEP)))
 }
 
+/// Steps from a player's granaries (all of them) to every tile.
+pub fn from_granaries(l: &Layout, player: i64) -> Vec<i32> {
+    bfs(&around(l, &all_of(l, player, GRANARY)))
+}
+
 /// Steps from a player's keep and from its stockpiles (all piles) to every tile.
 pub fn from_home(l: &Layout, player: i64) -> (Vec<i32>, Vec<i32>) {
     (bfs(&around(l, &all_of(l, player, KEEP))), bfs(&around(l, &all_of(l, player, PILE))))
@@ -360,6 +365,7 @@ pub fn json(l: &Layout, player: u32) -> String {
         .raw("flags", &rle(flags))
         .raw("walk", &rle(walk))
         .raw("region", &rle(region))
+        .raw("building", &rle(building_at))
         .raw("reach", &rle(reach_keep))
         .raw("objects", &array(trees))
         .raw("stone", &array(stone))
