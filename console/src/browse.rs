@@ -1224,7 +1224,7 @@ mod tests {
         assert_eq!(label("gp3"), label("old2"));
         assert_eq!(label("ppl"), ("score (your 304 people = 100)".into(), Some(100.0)));
         assert_eq!(label("arm"), ("horse archers".into(), None));
-        assert_eq!(label("wlth"), ("wealth score (you = 100)".into(), Some(100.0)));
+        assert_eq!(label("wlth"), ("wealth score (you = 105.53)".into(), Some(105.53)));
         assert_eq!(label("fut"), ("castle points".into(), Some(250.0)));
         assert_eq!(cat.scale("wlth").parts.iter().map(|p| p.label.as_str()).collect::<Vec<_>>(), vec!["people", "gold", "goods value"]);
 

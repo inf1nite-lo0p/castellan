@@ -99,6 +99,8 @@ def the_space(army=False, skip=()):
     return sp
 
 
+HUMAN_GOODS = 1479       # the goods in the human's game's stores at tick 24,000, at selling prices (825 wood,
+                         # 7 crossbows, 45 apples, 6 metal armour, 12 stone: runs/bot/human-play-2-13017g.json)
 HUMAN_PEOPLE = 304      # the people in the human's game: 100 on the people goal's scale
 
 
@@ -142,11 +144,12 @@ def score_block(st):
                 "unit": "% of your people", "you": 100, "decimals": 2, "parts": [people, gold],
                 "live": {"times": 100, "terms": [{"of": "people", "per": hp}]}}
     if goal == "wealth":
-        return {"kind": "wealth", "label": "wealth score (you = 100)", "short": "wealth × people",
+        you = round(100 * ((hg + HUMAN_GOODS) / hg) ** 0.5, 2)
+        return {"kind": "wealth", "label": f"wealth score (you = {you:g})", "short": "wealth × people",
                 "long": f"People and wealth together, by the gold-and-people rule with wealth (his gold and the goods in his stores at the "
                         f"game's selling prices) in place of gold: √(wealth / {hg:,} × min(people, {enough}) / {enough}) × 100. 100 is your "
-                        "game's gold and people (its goods not counted).",
-                "unit": "% of your game", "you": 100, "decimals": 2,
+                        f"game's gold and people alone; with the {HUMAN_GOODS:,} of goods in your stores your game is {you:g}.",
+                "unit": "% of your game's gold and people", "you": you, "decimals": 2,
                 "parts": [people, gold, {"key": "goods", "label": "goods value", "at": "wealth.goods"}],
                 "live": {"times": 100, "terms": [{"of": "wealth", "per": hg, "pow": 0.5}, both[1]],
                          "note": "the agent's state has no wealth (the goods in his stores at selling prices); with such a figure the tiles could count it"}}

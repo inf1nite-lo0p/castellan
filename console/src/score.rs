@@ -104,9 +104,9 @@ pub fn fallback(settings: &Value) -> Value {
             "live": {"times": 100, "terms": [{"of": "people", "per": YOUR_PEOPLE}]}
         }),
         ("wealth", _) => json!({
-            "kind": "wealth", "label": "wealth score (you = 100)", "short": "wealth × people",
-            "long": "People and wealth together, by the gold-and-people rule with wealth (his gold and the goods in his stores at the game's selling prices) in place of gold: √(wealth / 13,017 × min(people, 300) / 300) × 100. 100 is your game's gold and people (its goods not counted).",
-            "unit": "% of your game", "you": 100, "decimals": 2,
+            "kind": "wealth", "label": "wealth score (you = 105.53)", "short": "wealth × people",
+            "long": "People and wealth together, by the gold-and-people rule with wealth (his gold and the goods in his stores at the game's selling prices) in place of gold: √(wealth / 13,017 × min(people, 300) / 300) × 100. 100 is your game's gold and people alone; with the 1,479 of goods in your stores your game is 105.53.",
+            "unit": "% of your game's gold and people", "you": 105.53, "decimals": 2,
             "parts": [people, gold, part("goods", "goods value", "wealth.goods", None)],
             "live": {"times": 100, "terms": [{"of": "wealth", "per": YOUR_GOLD, "pow": 0.5}, both[1]],
                      "note": "the agent's state has no wealth (the goods in his stores at selling prices); with such a figure the tiles could count it"}
