@@ -306,14 +306,33 @@ pub fn prices_json(l: &Layout) -> String {
 /// `snapshot taxes`: [[level, popularity points a month, gold a month per 10 people]...]: the
 /// popularity from the game's code, the gold from the measured payment rule (negative: paid out).
 /// Bribe levels 0..2 with no gold act as no taxes: "broke" is that popularity.
+/// The popularity the scribe's report gives tax level `lv` (points a month), read from the game's
+/// code (`TAX_POP`).
+pub fn tax_pop(lv: usize) -> i64 {
+    match lv {
+        0..=9 => w32(TAX_POP[lv]) / 25,
+        10 => w32(TAX_POP_10) / 25,
+        _ => (w32(TAX_POP_10) + (unsafe { *(TAX_POP_11 as *const i8) } as i64)) / 25,
+    }
+}
+
+/// Gold a month per 10 people at tax level `lv` (measured: `TAX_GOLD10`).
+pub fn tax_gold10(lv: usize) -> i64 {
+    TAX_GOLD10[lv.min(11)]
+}
+
+/// What the policy's `info` inputs read here: the people the scribe counts, the food in the
+/// granary and how many of its four kinds there are, the real popularity (1/100 points) and the
+/// report's total (points a month: the step popularity takes each month).
+pub fn info(l: &Layout, player: u32) -> (i64, i64, i64, i64, i64) {
+    let (_, p) = rations_people(l, player);
+    let kinds = FOODS.iter().filter(|&&g| crate::server::stock(l, player, g).1 > 0).count() as i64;
+    let (_, parts) = report(l, player);
+    (p, food(l, player), kinds, popularity(l, player), parts[6])
+}
+
 pub fn taxes_json() -> String {
-    let pop = |lv: usize| -> i64 {
-        match lv {
-            0..=9 => w32(TAX_POP[lv]) / 25,
-            10 => w32(TAX_POP_10) / 25,
-            _ => (w32(TAX_POP_10) + (unsafe { *(TAX_POP_11 as *const i8) } as i64)) / 25,
-        }
-    };
+    let pop = tax_pop;
     let rows = array((0..12).map(|lv| format!("[{lv},{},{}]", pop(lv), TAX_GOLD10[lv])));
     Obj::new()
         .str("columns", "level popularity gold_per_10_people")

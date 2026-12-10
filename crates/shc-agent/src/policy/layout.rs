@@ -1,7 +1,7 @@
 //! `policy layout on`: how his buildings stand (packed in, standing free, out of a worker's
 //! reach) and how far the anchors are from a stockpile and a granary on foot. Read from the
 //! game's per-tile building records and its walk bits (`land`); the three walking searches are
-//! made again only when a building record changes (any player's), and kept otherwise.
+//! made again only when a building record (any player's) or a walk bit changes, and kept otherwise.
 
 use shc_core::addresses::Layout;
 
@@ -19,11 +19,17 @@ pub struct Cache {
 }
 
 /// Every building record (any player): id, owner, kind, place, and the record count.
-fn signature(l: &Layout) -> u64 {
-    let recs = crate::server::records(l, None);
-    let mut h: u64 = 0xcbf29ce484222325 ^ recs.len() as u64;
-    for r in &recs {
-        for v in [r.id as i64, r.owner, r.kind, r.x, r.y, r.stamp] {
+/// (The same values `server::records` reads, read in place: the building table is a fixed array
+/// in the game's data section; a field at an address its size does not divide reads -1, as there.)
+pub(super) fn signature(l: &Layout) -> u64 {
+    let last = crate::mem::Ty::I32.read(l.buildings).unwrap_or(0).clamp(0, 10_000) as u32;
+    let w16 = |a: u32| if a % 2 == 0 { unsafe { (a as *const i16).read() as i64 } } else { -1 };
+    let w32 = |a: u32| if a % 4 == 0 { unsafe { (a as *const i32).read() as i64 } } else { -1 };
+    let mut h: u64 = 0xcbf29ce484222325 ^ last as u64;
+    for id in 1..=last {
+        let rec = l.buildings + id * l.building_stride;
+        let b = &l.building;
+        for v in [id as i64, w16(rec + b.owner), w16(rec + b.kind), w16(rec + b.x), w16(rec + b.y), w32(rec + b.stamp)] {
             h = (h ^ v as u64).wrapping_mul(0x100000001b3);
         }
     }
@@ -31,13 +37,13 @@ fn signature(l: &Layout) -> u64 {
 }
 
 /// Fills `t`'s layout inputs (but `gap_now`). Returns whether the searches were made again.
-pub fn read(l: &Layout, player: u32, anchors: &Anchors, cache: &mut Option<Cache>, t: &mut Town) -> bool {
-    let sig = signature(l);
+pub fn read(l: &Layout, player: u32, anchors: &Anchors, cache: &mut Option<Cache>, t: &mut Town, walks: &land::Walks) -> bool {
+    // (The buildings and the walk bits: a tree that falls changes the walk bits, no record.)
+    let sig = signature(l) ^ walks.key().rotate_left(17);
     let fresh = cache.as_ref().is_none_or(|c| c.sig != sig);
     if fresh {
         let p = player as i64;
-        let from_keep = land::from_keep(l, p);
-        let (from_pile, from_granary) = (land::from_home(l, p).1, land::from_granaries(l, p));
+        let [from_keep, from_pile, from_granary] = land::from_all(l, p, walks);
         // His footprints, from the map's per-tile records.
         let mine: std::collections::BTreeMap<u32, (i64, i64)> =
             crate::server::records(l, Some(player)).into_iter().map(|r| (r.id, (r.need, r.have))).collect();

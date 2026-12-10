@@ -44,6 +44,27 @@ struct Book {
     traffic: Vec<u32>,
     /// [tick, standing, being cut, felled, animals]
     series: Vec<[i64; 5]>,
+    /// While `marking` (`policy view on`): the traffic table at every `MARK_EVERY` ticks, kept for
+    /// `MARK_KEEP` of them (for the traffic over a recent window).
+    marks: std::collections::VecDeque<(i64, Vec<u32>)>,
+}
+
+/// `policy view on`: keep the traffic marks.
+pub static MARKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub const MARK_EVERY: i64 = 100;
+const MARK_KEEP: usize = 10;
+
+/// The traffic over the last `window` ticks (a multiple of `MARK_EVERY`, at most 900) at `tick`, by
+/// `y * 400 + x`: looks that found one of his units walking there since the mark at `tick -
+/// window` (since the game's start before it). None: no game, or no marks kept.
+pub fn traffic_window(tick: i64, window: i64) -> Option<Vec<u32>> {
+    let book = BOOK.lock().ok()?;
+    let b = book.as_ref()?;
+    let base = b.marks.iter().rev().find(|m| m.0 <= tick - window);
+    Some(match base {
+        Some((_, m)) => b.traffic.iter().zip(m).map(|(n, z)| n - z).collect(),
+        None => b.traffic.clone(),
+    })
 }
 
 static BOOK: Mutex<Option<Book>> = Mutex::new(None);
@@ -128,7 +149,17 @@ pub fn animal_count(l: &Layout) -> i64 {
 pub fn tick(l: &Layout, tick: i64) {
     let Ok(mut book) = BOOK.lock() else { return };
     if !matches!(book.as_ref(), Some(b) if tick >= b.tick) || tick <= 1 {
-        *book = Some(Book { tick, looks: 0, traffic: vec![0; (SIZE * SIZE) as usize], series: Vec::new() });
+        *book = Some(Book { tick, looks: 0, traffic: vec![0; (SIZE * SIZE) as usize], series: Vec::new(), marks: Default::default() });
+    }
+    // (The mark is taken before this tick's look: a mark at T holds the looks before T.)
+    if tick % MARK_EVERY == 0 && MARKING.load(std::sync::atomic::Ordering::Acquire) {
+        if let Some(b) = book.as_mut().filter(|b| b.marks.back().is_none_or(|m| m.0 < tick)) {
+            let copy = b.traffic.clone();
+            b.marks.push_back((tick, copy));
+            while b.marks.len() > MARK_KEEP {
+                b.marks.pop_front();
+            }
+        }
     }
     if tick % EVERY != 0 {
         return;

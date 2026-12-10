@@ -201,6 +201,15 @@ pub fn bought_sold(good: u32) -> (i64, i64) {
     }
 }
 
+/// Every good's (made, used, bought, sold, built) so far this game, by good id (0..32).
+pub fn lines() -> Vec<[i64; 5]> {
+    let Ok(book) = BOOK.lock() else { return vec![[0; 5]; GOODS] };
+    match book.as_ref() {
+        Some(b) => b.lines.iter().map(|x| [x.made, x.used, x.bought, x.sold, x.built]).collect(),
+        None => vec![[0; 5]; GOODS],
+    }
+}
+
 /// Forget this game's record (a saved game was loaded: what is booked belongs to another game).
 pub fn reset() {
     if let Ok(mut book) = BOOK.lock() {

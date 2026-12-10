@@ -85,7 +85,104 @@
 /// Where a build goes: the nearest tile the game allows to one of these. The first
 /// `BASE_ANCHORS` are always in the list; `high` only for the types of `Space::high` (`policy high on [TYPE...]`): the
 /// ground a walker cannot reach from the keep (`high_tiles`), its builds after all other actions.
-pub const ANCHORS: [&str; 9] = ["keep", "stockpile", "granary", "trees", "stone", "iron", "last", "same", "high"];
+pub const ANCHORS: [&str; N_ANCHORS] =
+    ["keep", "stockpile", "granary", "trees", "stone", "iron", "last", "same", "high", "trees2", "trees3", "stone2", "iron2"];
+/// Every anchor, those of `policy hands on` (`MORE_ANCHORS`) last.
+pub const N_ANCHORS: usize = 13;
+/// The second and third grove, the second stone and iron (`policy hands on`): their builds and
+/// inputs are appended at the ends of the lists.
+pub const MORE_ANCHORS: [usize; 4] = [9, 10, 11, 12];
+pub const A_TREES2: usize = 9;
+pub const A_TREES3: usize = 10;
+pub const A_STONE2: usize = 11;
+pub const A_IRON2: usize = 12;
+/// `side` (`policy hands on`): the half of the ground round the anchor a build looks in (north:
+/// tiles above the anchor's row, y less; east: x greater; south: y greater; west: x less; any:
+/// all), and `reach`: the ring (tiles from the anchor on either axis) the look starts at.
+pub const SIDES: [&str; 5] = ["any", "north", "east", "south", "west"];
+pub const REACHES: [(&str, i32); 3] = [("near", 0), ("mid", 12), ("far", 25)];
+/// The market lots `policy hands on` adds (in one command each).
+pub const BIG_BATCHES: [i64; 2] = [50, 100];
+
+/// Groves of standing trees (`trees`): trees within 4 tiles of each other (on both axes) belong
+/// together (Aw-Lub's groves stand in rows 4 tiles apart, trees 3 apart in a row: with 3 a grove
+/// fell apart into its rows and `trees2`/`trees3` were rows of the `trees` grove), and a grove has at least `GROVE_MIN` of them. Each grove's place is its tree nearest
+/// to `home`; the groves by that distance, nearest first, leaving out the one holding `nearest` (the
+/// `trees` anchor). Ties: by y, then x.
+pub const GROVE_MIN: usize = 10;
+pub const GROVE_LINK: i32 = 4;
+
+pub fn groves(trees: &[(i32, i32)], home: (i32, i32), nearest: Option<(i32, i32)>) -> Vec<(i32, i32)> {
+    let groups = patches(trees, GROVE_LINK);
+    let d = |p: &(i32, i32)| ((p.0 - home.0).abs().max((p.1 - home.1).abs()), p.1, p.0);
+    let Some(nearest) = nearest else { return Vec::new() };
+    let mut v: Vec<(i32, i32)> = groups
+        .iter()
+        .filter(|g| g.len() >= GROVE_MIN && !g.contains(&nearest))
+        .filter_map(|g| g.iter().min_by_key(|p| d(p)).copied())
+        .collect();
+    v.sort_by_key(d);
+    v
+}
+
+/// The second patch of ore tiles (8-connected) by nearness to `home`: its tile nearest home.
+pub fn second_patch(tiles: &[(i32, i32)], home: (i32, i32)) -> Option<(i32, i32)> {
+    let d = |p: &(i32, i32)| ((p.0 - home.0).abs().max((p.1 - home.1).abs()), p.1, p.0);
+    let mut v: Vec<(i32, i32)> = patches(tiles, 1).iter().filter_map(|g| g.iter().min_by_key(|p| d(p)).copied()).collect();
+    v.sort_by_key(d);
+    v.get(1).copied()
+}
+
+/// Points joined when within `link` of each other on both axes, transitively.
+fn patches(points: &[(i32, i32)], link: i32) -> Vec<Vec<(i32, i32)>> {
+    let cell = |p: (i32, i32)| (p.0.div_euclid(link.max(1)), p.1.div_euclid(link.max(1)));
+    let mut grid: std::collections::HashMap<(i32, i32), Vec<usize>> = Default::default();
+    for (i, &p) in points.iter().enumerate() {
+        grid.entry(cell(p)).or_default().push(i);
+    }
+    let mut seen = vec![false; points.len()];
+    let mut out = Vec::new();
+    for s in 0..points.len() {
+        if seen[s] {
+            continue;
+        }
+        seen[s] = true;
+        let mut stack = vec![s];
+        let mut g = Vec::new();
+        while let Some(i) = stack.pop() {
+            let p = points[i];
+            g.push(p);
+            let (cx, cy) = cell(p);
+            for gx in cx - 1..=cx + 1 {
+                for gy in cy - 1..=cy + 1 {
+                    for &j in grid.get(&(gx, gy)).map_or(&[][..], |v| &v[..]) {
+                        let q = points[j];
+                        if !seen[j] && (q.0 - p.0).abs() <= link && (q.1 - p.1).abs() <= link {
+                            seen[j] = true;
+                            stack.push(j);
+                        }
+                    }
+                }
+            }
+        }
+        out.push(g);
+    }
+    out
+}
+
+/// Whether tile offset (dx, dy) from the anchor is on `side` (index into `SIDES`) and at least
+/// `reach` (index into `REACHES`) rings out.
+pub fn in_zone(dx: i32, dy: i32, side: i32, reach: i32) -> bool {
+    let ring = dx.abs().max(dy.abs());
+    ring >= REACHES.get(reach as usize).map_or(0, |r| r.1)
+        && match side {
+            1 => dy < 0,
+            2 => dx > 0,
+            3 => dy > 0,
+            4 => dx < 0,
+            _ => true,
+        }
+}
 pub const BASE_ANCHORS: usize = 8;
 pub const A_KEEP: usize = 0;
 pub const A_PILE: usize = 1;
@@ -120,6 +217,24 @@ pub struct Space {
     /// `policy layout on`: the moves `gap 0`, `gap 1`, `gap 2` (appended last, after `high`'s
     /// builds) and the layout inputs (appended last, after the army's).
     pub layout: bool,
+    /// `policy wealth on`: the input `wealth:goods` (appended last, after the layout's).
+    pub wealth: bool,
+    /// `policy info on`: the info inputs (`info_names`, `info::names`; appended last, after
+    /// `wealth:goods`), and the older inputs that carry nothing left out (`info::keep_legacy`).
+    pub info: bool,
+    /// Per type, read from the game when the space is set (used with `info` only): whether it
+    /// takes workers, its footprint's side, its cost (wood, stone, iron, pitch, gold).
+    pub workers: Vec<bool>,
+    /// `policy hands on`: the moves `hands_acts` (appended last, after the gap moves) and their
+    /// inputs `hands_names` (appended last, after the info inputs).
+    pub hands: bool,
+    /// `policy view on`: the inputs `view::names` (appended last, after the hands').
+    pub view: bool,
+    /// `policy view on ANCHOR...`: the anchors pictured (indices into `ANCHORS`); empty: every
+    /// one `view::anchors` offers.
+    pub pictures: Vec<usize>,
+    pub sizes: Vec<i32>,
+    pub costs: Vec<[i64; 5]>,
 }
 
 impl Space {
@@ -158,6 +273,13 @@ pub enum Act {
     Sleep { k: usize, on: bool },
     /// The gap the policy's later builds keep from other buildings (`Space::layout`; `gap_clear`).
     Gap(i32),
+    /// `policy hands on`: delete one building of type `t`'s kind by rule `which` (`hands::WHICH`).
+    Delete { t: usize, which: usize },
+    /// `policy hands on`: type `t`'s workshops make product `p` (index into `hands::products`).
+    Make { t: usize, p: usize },
+    /// `policy hands on`: the side and the reach of later builds (`SIDES`, `REACHES`).
+    Side(i32),
+    Reach(i32),
 }
 
 /// The gaps `Act::Gap` may set.
@@ -192,6 +314,33 @@ pub fn actions(s: &Space) -> Vec<Act> {
     if s.layout {
         v.extend((0..GAPS).map(Act::Gap));
     }
+    if s.hands {
+        v.extend(hands_acts(s));
+    }
+    v
+}
+
+/// The moves of `policy hands on`, in order (appended last): delete every type by each rule;
+/// every product of every workshop type; side; reach; market lots of 50 and 100 (buy then sell, per
+/// good); builds of every type near trees2, trees3, stone2, iron2.
+pub fn hands_acts(s: &Space) -> Vec<Act> {
+    let mut v = Vec::new();
+    for t in 0..s.types.len() {
+        v.extend((0..crate::hands::WHICH.len()).map(|which| Act::Delete { t, which }));
+    }
+    for t in 0..s.types.len() {
+        v.extend((0..crate::hands::products(s.types[t].1).len()).map(|p| Act::Make { t, p }));
+    }
+    v.extend((0..SIDES.len() as i32).map(Act::Side));
+    v.extend((0..REACHES.len() as i32).map(Act::Reach));
+    for g in 0..s.goods.len() {
+        for sell in [false, true] {
+            v.extend(BIG_BATCHES.iter().map(|&n| Act::Market { sell, g, n }));
+        }
+    }
+    for t in 0..s.types.len() {
+        v.extend(MORE_ANCHORS.iter().map(|&anchor| Act::Build { t, anchor }));
+    }
     v
 }
 
@@ -205,6 +354,11 @@ pub fn build_index(s: &Space, t: usize, anchor: usize) -> Option<usize> {
     match anchor {
         A_HIGH => s.high.iter().position(|&x| x == t).map(|k| 1 + n * BASE_ANCHORS + TAX_LEVELS as usize + RATION_LEVELS as usize + 6 * s.goods.len() + 2 * s.sleep.len() + k),
         a if a < BASE_ANCHORS => Some(1 + t * BASE_ANCHORS + a),
+        a if s.hands && MORE_ANCHORS.contains(&a) => {
+            let k = MORE_ANCHORS.iter().position(|&x| x == a)?;
+            let all = actions(s);
+            Some(all.len() - n * MORE_ANCHORS.len() + t * MORE_ANCHORS.len() + k)
+        }
         _ => None,
     }
 }
@@ -218,6 +372,14 @@ pub fn text(s: &Space, a: Act) -> String {
         Act::Market { sell, g, n } => format!("market {} {} {n}", if sell { "sell" } else { "buy" }, s.goods[g].0),
         Act::Sleep { k, on } => format!("sleep {} {}", s.sleep[k], if on { "on" } else { "off" }),
         Act::Gap(n) => format!("gap {n}"),
+        Act::Delete { t, which } => format!("delete {} {}", s.types[t].0, crate::hands::WHICH[which]),
+        Act::Make { t, p } => {
+            let good = crate::hands::products(s.types[t].1)[p];
+            let name = s.goods.iter().find(|g| g.1 == good).map_or(good.to_string(), |g| g.0.clone());
+            format!("make {} {name}", s.types[t].0)
+        }
+        Act::Side(n) => format!("side {}", SIDES[n as usize]),
+        Act::Reach(n) => format!("reach {}", REACHES[n as usize].0),
     }
 }
 
@@ -256,7 +418,7 @@ pub struct Town {
     pub sleep_have: Vec<bool>,
     pub sleep_on: Vec<bool>,
     /// Which anchors exist now (`same` is per type: `built`; `high`: such ground exists).
-    pub anchors: [bool; 9],
+    pub anchors: [bool; N_ANCHORS],
     pub market: bool,
     pub granary: bool,
     /// Room left in the granaries (units of food) and the armouries (weapons).
@@ -340,12 +502,219 @@ pub struct Town {
     /// can reach (`reached_beside` false); per anchor with a point (`PLACE_ANCHORS`, then `high`)
     /// the walking steps from it to the nearest stockpile and granary (-1: none or unreachable).
     pub gap_now: i64,
+    // ---- `Space::hands` only ----
+    /// Per type and rule (`hands::WHICH`): a building to delete exists. Per type: the product in
+    /// force (index into `hands::products`). The side and reach in force. Per `MORE_ANCHORS`:
+    /// dist, free10, free40, own10 (as the placing anchors'), the side of the largest free square
+    /// near it (`info::rooms`, with info on).
+    pub del_ok: Vec<[bool; 3]>,
+    pub make_now: Vec<usize>,
+    pub side_now: i64,
+    pub reach_now: i64,
+    pub more_anchor: [[i64; 5]; 4],
+    /// `Space::view`: its inputs, read in `view::names`' order (`view::read`).
+    pub view: Vec<f32>,
     pub lay_n: i64,
     pub lay_boxed: i64,
     pub lay_free: i64,
     pub lay_unreached: i64,
     pub walk_pile: [i64; PLACE_ANCHORS + 1],
     pub walk_granary: [i64; PLACE_ANCHORS + 1],
+
+    // ---- appended last, with `Space::wealth` only ----
+    /// His goods at the game's selling prices now, in gold (wealth.rs).
+    pub wealth_goods: f64,
+
+    // ---- appended last, with `Space::info` only (`info_names`) ----
+    /// Per good of `Space::goods`: made, used, bought, sold over the last `INFO_WINDOW` ticks (the
+    /// agent's ledger).
+    pub flow: Vec<[i64; 4]>,
+    /// Food (the granary's four goods) made and eaten over the window.
+    pub food_win: [i64; 2],
+    /// Gold over the window by the ledger's causes: taxes (made), bribes and other payments (used),
+    /// from selling (bought), on buying (sold), on buildings (built).
+    pub gold_win: [i64; 5],
+    /// Per type of `special_types`: sites left at home (at most `SITES_CAP`).
+    pub sites: Vec<i64>,
+    /// Standing trees in the home box now, and their change over the window.
+    pub trees_reach: i64,
+    pub trees_change: i64,
+    /// The people the scribe counts (taxes, eating); per tax level the game's popularity for it.
+    pub info_people: i64,
+    pub tax_pop: Vec<i64>,
+    /// Gold a month per 10 people per tax level.
+    pub tax_gold10: Vec<i64>,
+    /// Food in the granary, how many of its kinds are there.
+    pub food: i64,
+    pub food_kinds: i64,
+    /// The real popularity (1/100 points) and the report's total (points a month).
+    pub pop_exact: i64,
+    pub pop_total: i64,
+    /// His last four moves (not `nothing`), newest first: its kind (`act_kind`) and the time since
+    /// in 100s of ticks.
+    pub moves: [Option<(&'static str, i64)>; 4],
+    /// 100s of ticks since the last build, tax, rations, market move, and since people changed.
+    pub since: [Option<i64>; 5],
+    /// The second part (`info::More`).
+    pub more: super::info::More,
+}
+
+/// The window of the info flows, in ticks.
+pub const INFO_WINDOW: i64 = 2400;
+/// `sites:T` counts up to this many.
+pub const SITES_CAP: i64 = 20;
+/// The popularity of rations 0..4 (population.md, measured: the game's table was not read).
+pub const RATION_POP: [i64; 5] = [-8, -4, 0, 4, 8];
+
+/// Types that need special ground: quarry (stone), iron mine (iron), the four farms (oasis or
+/// grass). Index: the ground.
+pub fn need(ty: i32) -> Option<usize> {
+    match ty {
+        56 => Some(0),
+        90 => Some(1),
+        70..=73 => Some(2),
+        _ => None,
+    }
+}
+
+/// The types of the space that need special ground (`need`), by index in `Space::types`.
+pub fn special_types(s: &Space) -> Vec<usize> {
+    (0..s.types.len()).filter(|&i| need(s.types[i].0).is_some()).collect()
+}
+
+/// A move's kind, as the tree's (`Tree::of`): nothing, build, tax, rations, market buy, market
+/// sell, sleep, gap.
+pub fn act_kind(a: Act) -> &'static str {
+    match a {
+        Act::Nothing => "nothing",
+        Act::Build { .. } => "build",
+        Act::Tax(_) => "tax",
+        Act::Rations(_) => "rations",
+        Act::Market { sell: false, .. } => "market buy",
+        Act::Market { sell: true, .. } => "market sell",
+        Act::Sleep { .. } => "sleep",
+        Act::Gap(_) => "gap",
+        Act::Delete { .. } => "delete",
+        Act::Make { .. } => "make",
+        Act::Side(_) => "side",
+        Act::Reach(_) => "reach",
+    }
+}
+
+/// The kinds a move may be of in this list, in the tree's order, without `nothing`.
+pub fn move_kinds(s: &Space) -> Vec<&'static str> {
+    let mut v: Vec<&'static str> = Vec::new();
+    for a in actions(s) {
+        let k = act_kind(a);
+        if k != "nothing" && !v.contains(&k) {
+            v.push(k);
+        }
+    }
+    v
+}
+
+/// The move kinds the info inputs name (those of the list without `policy hands`: its kinds get
+/// their own inputs, with the hands', so that info's stay where they were).
+pub fn info_kinds(s: &Space) -> Vec<&'static str> {
+    if s.hands {
+        move_kinds(&Space { hands: false, ..s.clone() })
+    } else {
+        move_kinds(s)
+    }
+}
+
+/// The kinds `policy hands` adds (delete, make, side, reach: those of its moves).
+pub fn hands_kinds(s: &Space) -> Vec<&'static str> {
+    let old = info_kinds(s);
+    move_kinds(s).into_iter().filter(|k| !old.contains(k)).collect()
+}
+
+/// The info inputs' names, in order (`Space::info`; the score ones also need `Space::wealth`).
+pub fn info_names(s: &Space) -> Vec<String> {
+    let mut v = Vec::new();
+    for what in ["made", "used", "bought", "sold"] {
+        v.extend(s.goods.iter().map(|g| format!("{what}:{}", g.0)));
+    }
+    v.extend(["food_made_win", "food_eaten_win", "food_net_win", "gold_tax_win", "gold_bribe_win", "gold_sold_win", "gold_spent_buy_win", "gold_spent_build_win"].iter().map(|n| n.to_string()));
+    let special = special_types(s);
+    v.extend(special.iter().map(|&i| format!("sites:{}", s.types[i].0)));
+    v.extend(special.iter().map(|&i| format!("sites_used:{}", s.types[i].0)));
+    v.extend(["trees_reach", "trees_change_win"].iter().map(|n| n.to_string()));
+    v.extend((0..TAX_LEVELS).map(|l| format!("taxpop:{l}")));
+    v.extend((0..TAX_LEVELS).map(|l| format!("taxgold:{l}")));
+    v.extend((0..RATION_LEVELS).map(|l| format!("ratpop:{l}")));
+    v.extend((0..RATION_LEVELS).map(|l| format!("ratmonths:{l}")));
+    v.extend(["pop_target", "pop_step"].iter().map(|n| n.to_string()));
+    let kinds = info_kinds(s);
+    for k in 1..=4 {
+        v.extend(kinds.iter().map(|kind| format!("move{k}:{kind}")));
+        v.push(format!("move{k}:ago"));
+    }
+    v.extend(["since_build", "since_tax", "since_rations", "since_market", "since_people_change"].iter().map(|n| n.to_string()));
+    if s.wealth {
+        v.extend(["score:people", "score:wealth", "score:wealth_log", "score:now"].iter().map(|n| n.to_string()));
+    }
+    v
+}
+
+/// The info inputs' values (see `info_names` and `observe`'s doc for the scales).
+pub fn info_values(s: &Space, t: &Town) -> Vec<f32> {
+    let mut v = Vec::new();
+    let flow = |g: usize, k: usize| t.flow.get(g).map_or(0, |f| f[k]);
+    for k in 0..4 {
+        v.extend((0..s.goods.len()).map(|g| slog(flow(g, k), 1000.0)));
+    }
+    v.push(slog(t.food_win[0], 1000.0));
+    v.push(slog(t.food_win[1], 1000.0));
+    v.push(slog(t.food_win[0] - t.food_win[1], 1000.0));
+    v.extend(t.gold_win.iter().map(|&g| slog(g, 10000.0)));
+    let special = special_types(s);
+    let sites = |j: usize| t.sites.get(j).copied().unwrap_or(0);
+    v.extend((0..special.len()).map(|j| sites(j).min(SITES_CAP) as f32 / SITES_CAP as f32));
+    v.extend(special.iter().enumerate().map(|(j, &i)| {
+        let b = t.built.get(i).copied().unwrap_or(0);
+        if b + sites(j) > 0 {
+            b as f32 / (b + sites(j)) as f32
+        } else {
+            0.0
+        }
+    }));
+    v.push(slog(t.trees_reach, 200.0));
+    v.push(slog(t.trees_change, 50.0));
+    let p = t.info_people.max(0);
+    v.extend((0..TAX_LEVELS as usize).map(|l| t.tax_pop.get(l).copied().unwrap_or(0) as f32 / 24.0));
+    v.extend((0..TAX_LEVELS as usize).map(|l| (t.tax_gold10.get(l).copied().unwrap_or(0) * p) as f32 / 10.0 / 1000.0));
+    v.extend((0..RATION_LEVELS as usize).map(|l| {
+        let variety = if l >= 2 { (t.food_kinds - 1).clamp(0, 3) } else { 0 };
+        (if t.food > 0 { RATION_POP[l] + variety } else { -8 }) as f32 / 8.0
+    }));
+    v.extend((0..RATION_LEVELS as usize).map(|l| {
+        // One food every 5000 / (l/2 * P) ticks (food.md): 0.08 * l * P a month.
+        if l == 0 || p == 0 {
+            1.0
+        } else {
+            let months = t.food as f64 / (0.08 * l as f64 * p as f64);
+            ((months.ln_1p() / 120f64.ln_1p()) as f32).min(1.0)
+        }
+    }));
+    v.push(((t.pop_exact as f64 / 100.0 + t.pop_total as f64).clamp(0.0, 100.0) / 100.0) as f32);
+    v.push((t.pop_total as f32 / 40.0).clamp(-1.0, 1.0));
+    let kinds = info_kinds(s);
+    for m in &t.moves {
+        v.extend(kinds.iter().map(|k| (m.map(|m| m.0) == Some(*k)) as u8 as f32));
+        v.push(m.map_or(1.0, |m| (m.1 as f32 / 20.0).min(1.0)));
+    }
+    v.extend(t.since.iter().map(|d| d.map_or(1.0, |d| (d as f32 / 50.0).min(1.0))));
+    if s.wealth {
+        let people = t.people.clamp(0, 300) as f64 / 300.0;
+        let w = t.gold as f64 + t.wealth_goods;
+        let sw = w / 13017.0;
+        v.push(people as f32);
+        v.push(sw as f32);
+        v.push(((w.max(0.0)).ln_1p() / 100000f64.ln_1p()) as f32);
+        v.push((sw.max(0.0) * people).sqrt() as f32);
+    }
+    v
 }
 
 /// Horse archers the player could hire now: as many as there are people who could be made
@@ -368,6 +737,12 @@ pub struct Window {
     pub walking: i64,
     pub waiting: i64,
     pub delivered: i64,
+    /// (Read by `policy view` only.) Looks walking with goods in hand, tiles walked, deliveries,
+    /// goods carried to the stores at them.
+    pub loaded: i64,
+    pub tiles: i64,
+    pub trips: i64,
+    pub brought: i64,
 }
 
 /// Where a bought good is stored: food in a granary, weapons and armour in an armoury, the rest
@@ -427,6 +802,10 @@ pub fn mask(acts: &[Act], t: &Town) -> Vec<bool> {
                     && t.sleep_on.get(k).copied().unwrap_or(false) != on
             }
             Act::Gap(n) => n as i64 != t.gap_now,
+            Act::Delete { t: ty, which } => t.del_ok.get(ty).is_some_and(|d| d[which]),
+            Act::Make { t: ty, p } => t.make_now.get(ty).is_some_and(|&now| now != p),
+            Act::Side(n) => n as i64 != t.side_now,
+            Act::Reach(n) => n as i64 != t.reach_now,
         })
         .collect()
 }
@@ -477,6 +856,88 @@ pub fn obs_names(s: &Space) -> Vec<String> {
             v.push(format!("walk:{}:granary", ANCHORS[a]));
         }
     }
+    if s.wealth {
+        v.push("wealth:goods".to_string());
+    }
+    if s.info {
+        let s0 = Space { info: false, hands: false, view: false, ..s.clone() };
+        v.retain(|n| super::info::keep_legacy(&s0, n));
+        v.extend(info_names(s));
+        v.extend(super::info::names(s));
+    }
+    if s.hands {
+        v.extend(hands_names(s));
+    }
+    if s.view {
+        v.extend(super::view::names(s));
+    }
+    v
+}
+
+/// The inputs of `policy hands on`: per workshop type and product, whether it is the one in
+/// force; the side and the reach in force (one-hot); per anchor of `MORE_ANCHORS` the inputs every
+/// placing anchor has (`anchor`, `dist`, `free10`, `free40`, `own10`; with info on also `own10_log`,
+/// `room`, `fit`).
+pub fn hands_names(s: &Space) -> Vec<String> {
+    let mut v = Vec::new();
+    for (t, ty) in s.types.iter().enumerate() {
+        for p in 0..crate::hands::products(ty.1).len() {
+            let a = text(s, Act::Make { t, p });
+            v.push(format!("makes:{}:{}", ty.0, a.rsplit(' ').next().unwrap_or("")));
+        }
+    }
+    v.extend(SIDES.iter().map(|x| format!("side:{x}")));
+    v.extend(REACHES.iter().map(|x| format!("reach:{}", x.0)));
+    if s.info {
+        // (Info's memory and `canmove` for the kinds of these moves.)
+        let kinds = hands_kinds(s);
+        for k in 1..=4 {
+            v.extend(kinds.iter().map(|kind| format!("move{k}:{kind}")));
+        }
+        v.extend(kinds.iter().map(|kind| format!("canmove:{kind}")));
+    }
+    for &a in &MORE_ANCHORS {
+        v.extend(["anchor", "dist", "free10", "free40", "own10"].iter().map(|w| format!("{w}:{}", ANCHORS[a])));
+        if s.info {
+            v.push(format!("own10_log:{}", ANCHORS[a]));
+            v.push(format!("room:{}", ANCHORS[a]));
+            v.extend(super::info::fit_sizes(s).iter().map(|z| format!("fit:{}:{z}", ANCHORS[a])));
+        }
+    }
+    v
+}
+
+pub fn hands_values(s: &Space, t: &Town) -> Vec<f32> {
+    let per = |x: i64, d: f64| (x as f64 / d) as f32;
+    let mut v = Vec::new();
+    for (i, ty) in s.types.iter().enumerate() {
+        for p in 0..crate::hands::products(ty.1).len() {
+            v.push((t.make_now.get(i).copied().unwrap_or(0) == p) as u8 as f32);
+        }
+    }
+    v.extend((0..SIDES.len() as i64).map(|k| (k == t.side_now) as u8 as f32));
+    v.extend((0..REACHES.len() as i64).map(|k| (k == t.reach_now) as u8 as f32));
+    if s.info {
+        let kinds = hands_kinds(s);
+        for m in &t.moves {
+            v.extend(kinds.iter().map(|k| (m.map(|m| m.0) == Some(*k)) as u8 as f32));
+        }
+        let all = move_kinds(s);
+        v.extend(kinds.iter().map(|k| all.iter().position(|x| x == k).and_then(|i| t.more.can_kind.get(i)).copied().unwrap_or(false) as u8 as f32));
+    }
+    for (k, &a) in MORE_ANCHORS.iter().enumerate() {
+        let m = t.more_anchor[k];
+        v.push(t.anchors[a] as u8 as f32);
+        v.push(per(m[0], 100.0));
+        v.push(per(m[1], 441.0));
+        v.push(per(m[2], 6561.0));
+        v.push(per(m[3], 50.0));
+        if s.info {
+            v.push(slog(m[3], 200.0));
+            v.push(slog(m[4], 20.0));
+            v.extend(super::info::fit_sizes(s).iter().map(|&z| (m[4] >= z as i64) as u8 as f32));
+        }
+    }
     v
 }
 
@@ -500,7 +961,7 @@ pub fn walk_slot(anchor: usize) -> usize {
 }
 
 /// ln(1 + |x|) / ln(1 + cap), with x's sign: 0..1 for 0..cap, growing slowly past it.
-fn slog(x: i64, cap: f64) -> f32 {
+pub fn slog(x: i64, cap: f64) -> f32 {
     let v = (x.unsigned_abs() as f64).ln_1p() / cap.ln_1p();
     (if x < 0 { -v } else { v }) as f32
 }
@@ -535,7 +996,10 @@ fn slog(x: i64, cap: f64) -> f32 {
 /// (`edges`) and the share touching none; his workplaces no worker can reach (`reached_beside`)
 /// / 10, at most 1; then per anchor with a point (keep, stockpile, granary, trees, stone, iron,
 /// last; then high when on) the walking steps to the nearest stockpile and to the nearest granary
-/// (`walk_input`: / 200, at most 1; 1 when there is none or no way).
+/// (`walk_input`: / 200, at most 1; 1 when there is none or no way). Last, with `Space::wealth`:
+/// his goods at the game's selling prices / 100000, linear and not capped (x 100000 gives the gold
+/// value back, to f32's precision). Last, with `Space::info`: `info_names` / `info_values` (the
+/// scales are in the help of `policy info`).
 pub fn observe(s: &Space, t: &Town) -> Vec<f32> {
     let mut v = Vec::with_capacity(19 + 4 * s.goods.len() + 2 * s.types.len() + 2);
     let per = |x: i64, d: f64| (x as f64 / d) as f32;
@@ -632,6 +1096,22 @@ pub fn observe(s: &Space, t: &Town) -> Vec<f32> {
             v.push(walk_input(t.walk_pile[walk_slot(a)]));
             v.push(walk_input(t.walk_granary[walk_slot(a)]));
         }
+    }
+    if s.wealth {
+        v.push((t.wealth_goods / 100000.0) as f32);
+    }
+    if s.info {
+        let keep: Vec<bool> = obs_names(&Space { info: false, hands: false, view: false, ..s.clone() }).iter().map(|n| super::info::keep_legacy(s, n)).collect();
+        let mut k = keep.iter();
+        v.retain(|_| *k.next().unwrap_or(&true));
+        v.extend(info_values(s, t));
+        v.extend(super::info::values(s, t));
+    }
+    if s.hands {
+        v.extend(hands_values(s, t));
+    }
+    if s.view {
+        v.extend(super::view::values(s, t));
     }
     v
 }
@@ -831,7 +1311,7 @@ impl Tree {
             let p: Vec<&str> = a.split_whitespace().collect();
             let market = p.first() == Some(&"market");
             let k = if market { p[..2.min(p.len())].join(" ") } else { p.first().copied().unwrap_or("").to_string() };
-            let m = if ["nothing", "tax", "rations", "gap"].contains(&k.as_str()) {
+            let m = if ["nothing", "tax", "rations", "gap", "side", "reach"].contains(&k.as_str()) {
                 None
             } else {
                 Some(format!("{k} {}", p.get(if market { 2 } else { 1 }).copied().unwrap_or("")))
@@ -1401,6 +1881,14 @@ mod tests {
             high: vec![],
             army: false,
             layout: false,
+            wealth: false,
+            info: false,
+            workers: vec![],
+            hands: false,
+            view: false,
+            pictures: Vec::new(),
+            sizes: vec![],
+            costs: vec![],
         }
     }
 
@@ -1421,7 +1909,7 @@ mod tests {
             sleep_works: vec![true, true],
             sleep_have: vec![true, false],
             sleep_on: vec![false, false],
-            anchors: [true, true, false, true, true, true, false, false, false],
+            anchors: [true, true, false, true, true, true, false, false, false, false, false, false, false],
             market: true,
             ..Default::default()
         }
@@ -1581,7 +2069,7 @@ mod tests {
         assert_eq!(n[totals], "need:54");
         assert_eq!(n.len(), totals + 6 * s.types.len() + 5 * PLACE_ANCHORS + 11 + 6 + 4 * s.types.len());
         (t.need, t.have) = (vec![4, 0], vec![3, 0]);
-        t.window = vec![Window { looks: 10, walking: 4, waiting: 1, delivered: 200 }, Window::default()];
+        t.window = vec![Window { looks: 10, walking: 4, waiting: 1, delivered: 200, ..Window::default() }, Window::default()];
         t.walk = vec![Some(25.0), None];
         t.anchor_dist[A_PILE] = 50;
         t.free40[A_KEEP] = 6561;
@@ -1836,6 +2324,14 @@ mod tests {
             high: vec![],
             army: false,
             layout: false,
+            wealth: false,
+            info: false,
+            workers: vec![],
+            hands: false,
+            view: false,
+            pictures: Vec::new(),
+            sizes: vec![],
+            costs: vec![],
         }
     }
 
@@ -1968,6 +2464,130 @@ mod tests {
         assert_eq!((n.len(), a.len()), (709 + 4 + 14, 591));
         assert_eq!(&a[588..], ["gap 0", "gap 1", "gap 2"]);
         assert!(!n.iter().any(|x| x.contains("high")));
+    }
+
+    #[test]
+    fn with_wealth_on_one_input_comes_last_and_reads_back_exactly() {
+        let off = econ5();
+        let mut t = town(&off);
+        t.wealth_goods = 12345.4;
+        assert_eq!(spec_of(&off).2, 2111560682);
+        assert_eq!(observe(&off, &t), observe(&off, &town(&off)));
+        let all = Space { army: true, high: vec![3], layout: true, wealth: true, ..econ5() };
+        let before = Space { wealth: false, ..all.clone() };
+        let (n0, a0, h0) = spec_of(&before);
+        let (n1, a1, h1) = spec_of(&all);
+        assert_eq!(a1, a0);
+        assert_eq!(&n1[..n0.len()], &n0[..]);
+        assert_eq!(&n1[n0.len()..], ["wealth:goods"]);
+        assert_ne!(h0, h1);
+        let o = observe(&all, &t);
+        assert_eq!(o.len(), n1.len());
+        assert!((o[o.len() - 1] as f64 * 100000.0 - 12345.4).abs() < 0.01);
+        t.wealth_goods = 250000.0; // (not capped)
+        assert_eq!(*observe(&all, &t).last().unwrap(), 2.5);
+    }
+
+    #[test]
+    fn with_info_off_the_lists_hash_and_observation_are_the_live_runs() {
+        let off = econ5();
+        assert_eq!(spec_of(&off).2, 2111560682);
+        let mut t = town(&off);
+        t.food_win = [5, 3];
+        t.moves[0] = Some(("tax", 2));
+        t.since = [Some(1); 5];
+        assert_eq!(observe(&off, &t), observe(&off, &town(&off)));
+        let w = Space { wealth: true, ..econ5() };
+        assert_eq!(observe(&w, &t), observe(&w, &town(&w)));
+    }
+
+    #[test]
+    fn with_info_on_its_inputs_come_after_wealth_s_in_their_documented_order() {
+        let all = Space { army: true, high: vec![3], layout: true, wealth: true, info: true, ..econ5() };
+        let before = Space { info: false, ..all.clone() };
+        let (n0, a0, h0) = spec_of(&before);
+        let (n1, a1, h1) = spec_of(&all);
+        assert_eq!(a1, a0);
+        assert_ne!(h0, h1);
+        // The older inputs that stay, in their order; then the info inputs, then the second part.
+        let kept: Vec<String> = n0.iter().filter(|n| super::super::info::keep_legacy(&all, n)).cloned().collect();
+        assert_eq!(&n1[..kept.len()], &kept[..]);
+        assert_eq!(kept.last().map(|x| x.as_str()), Some("wealth:goods"));
+        let both = &n1[kept.len()..];
+        let first = info_names(&all);
+        assert_eq!(&both[..first.len()], &first[..]);
+        assert_eq!(&both[first.len()..], &super::super::info::names(&all)[..]);
+        let new = &both[..first.len()];
+        let g = all.goods.len();
+        let special: Vec<i32> = special_types(&all).iter().map(|&i| all.types[i].0).collect();
+        assert!(!special.is_empty() && special.iter().all(|t| [56, 90, 70, 71, 72, 73].contains(t)));
+        let kinds = move_kinds(&all);
+        assert_eq!(kinds, ["build", "tax", "rations", "market buy", "market sell", "sleep", "gap"]);
+        assert_eq!(new.len(), 4 * g + 8 + 2 * special.len() + 2 + 24 + 10 + 2 + 4 * (kinds.len() + 1) + 5 + 4);
+        assert_eq!(new[0], format!("made:{}", all.goods[0].0));
+        assert_eq!(new[4 * g], "food_made_win");
+        assert_eq!(&new[new.len() - 4..], ["score:people", "score:wealth", "score:wealth_log", "score:now"]);
+        // Every name is new: none repeats one before it.
+        let mut seen = std::collections::BTreeSet::new();
+        assert!(n1.iter().all(|x| seen.insert(x.clone())), "a name repeats");
+        // Without wealth: no score inputs; without gap moves: no gap kind.
+        let plain = Space { info: true, ..econ5() };
+        let n = info_names(&plain);
+        assert!(!n.iter().any(|x| x.starts_with("score:") || x.contains(":gap")));
+        assert_eq!(observe(&plain, &town(&plain)).len(), obs_names(&plain).len());
+        assert_eq!(observe(&all, &town(&all)).len(), n1.len());
+    }
+
+    #[test]
+    fn the_info_flows_sites_tables_memory_and_score_read_back() {
+        let s = Space { wealth: true, info: true, ..econ5() };
+        let names = obs_names(&s);
+        let mut t = town(&s);
+        let g = s.goods.len();
+        t.flow = vec![[0; 4]; g];
+        t.flow[0] = [1000, 10, 0, 999999];
+        t.food_win = [100, 300];
+        t.gold_win = [10000, 0, 0, 0, 0];
+        let special = special_types(&s);
+        t.sites = vec![0; special.len()];
+        t.sites[0] = 30;
+        t.built = vec![0; s.types.len()];
+        t.built[special[0]] = 10;
+        t.trees_reach = 200;
+        t.trees_change = -50;
+        t.info_people = 300;
+        t.tax_pop = vec![1, 5, 3, 1, -2, -4, -6, -8, -12, -16, -20, -24];
+        t.tax_gold10 = vec![-10, -8, -6, 0, 6, 8, 10, 12, 14, 16, 18, 20];
+        (t.food, t.food_kinds, t.pop_exact, t.pop_total) = (240, 3, 9000, 16);
+        t.moves = [Some(("build", 0)), Some(("tax", 40)), None, None];
+        t.since = [Some(0), Some(40), None, Some(100), Some(25)];
+        (t.people, t.gold, t.wealth_goods) = (150, 10017, 3000.0);
+        let o = observe(&s, &t);
+        let at = |n: &str| o[names.iter().position(|x| x == n).unwrap_or_else(|| panic!("{n}"))];
+        let g0 = &s.goods[0].0;
+        assert_eq!((at(&format!("made:{g0}")), at(&format!("used:{g0}"))), (1.0, slog(10, 1000.0)));
+        assert!(at(&format!("sold:{g0}")) > 1.0); // (a log grows past its cap)
+        assert_eq!((at("food_made_win"), at("food_eaten_win"), at("food_net_win")), (slog(100, 1000.0), slog(300, 1000.0), -slog(200, 1000.0)));
+        assert_eq!(at("gold_tax_win"), 1.0);
+        let t0 = s.types[special[0]].0;
+        assert_eq!((at(&format!("sites:{t0}")), at(&format!("sites_used:{t0}"))), (1.0, 10.0 / 40.0));
+        assert_eq!((at("trees_reach"), at("trees_change_win")), (1.0, -1.0));
+        assert_eq!((at("taxpop:0"), at("taxpop:11"), at("taxgold:0"), at("taxgold:11")), (1.0 / 24.0, -1.0, -0.3, 0.6));
+        // Rations: 3 kinds give +2 from normal up; months = 240 / (0.08 * L * 300).
+        assert_eq!((at("ratpop:0"), at("ratpop:1"), at("ratpop:2"), at("ratpop:4")), (-1.0, -0.5, 0.25, 1.25));
+        assert_eq!(at("ratmonths:0"), 1.0);
+        let m2 = (240.0f64 / (0.08 * 2.0 * 300.0)).ln_1p() / 120f64.ln_1p();
+        assert!((at("ratmonths:2") as f64 - m2).abs() < 1e-6);
+        assert_eq!((at("pop_target"), at("pop_step")), (1.0, 0.4));
+        assert_eq!((at("move1:build"), at("move1:tax"), at("move1:ago")), (1.0, 0.0, 0.0));
+        assert_eq!((at("move2:tax"), at("move2:ago"), at("move3:build"), at("move3:ago")), (1.0, 1.0, 0.0, 1.0));
+        assert_eq!((at("since_build"), at("since_tax"), at("since_rations"), at("since_market"), at("since_people_change")), (0.0, 0.8, 1.0, 1.0, 0.5));
+        assert_eq!((at("score:people"), at("score:wealth")), (0.5, 1.0));
+        assert!((at("score:now") - 0.5f32.sqrt()).abs() < 1e-6);
+        // Without food every level is -8 (the game's "no food").
+        t.food = 0;
+        let o = observe(&s, &t);
+        assert_eq!(o[names.iter().position(|x| x == "ratpop:4").unwrap()], -1.0);
     }
 
     #[test]
@@ -2463,5 +3083,105 @@ mod tests {
             out.extend_from_slice(&(sc.choose(&mask, Some(0.5)).map_or(-1, |a| a as i32)).to_le_bytes());
         }
         std::fs::write(p.join("out.bin"), out).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod hands_tests {
+    use super::*;
+
+    /// A small list: fletcher (kind 12), woodcutter (3), hovel (1); goods wood, bows, crossbows.
+    fn small(hands: bool) -> Space {
+        Space {
+            types: vec![(50, 12), (51, 3), (54, 1)],
+            goods: vec![("wood".into(), 2), ("bows".into(), 17), ("crossbows".into(), 18)],
+            sleep: vec![12, 3],
+            hands,
+            ..Space::default()
+        }
+    }
+
+    fn names_texts(s: &Space) -> (Vec<String>, Vec<String>, u32) {
+        let names = obs_names(s);
+        let texts: Vec<String> = actions(s).iter().map(|&a| text(s, a)).collect();
+        let h = spec_hash(&names, &texts);
+        (names, texts, h)
+    }
+
+    #[test]
+    fn with_hands_off_nothing_changes_and_on_everything_new_comes_last() {
+        for base in [small(false), Space { layout: true, info: true, wealth: true, high: vec![0], ..small(false) }] {
+            let on = Space { hands: true, ..base.clone() };
+            let (n0, a0, h0) = names_texts(&base);
+            let (n1, a1, h1) = names_texts(&on);
+            assert_ne!(h0, h1);
+            assert_eq!(&a1[..a0.len()], &a0[..]);
+            assert_eq!(&n1[..n0.len()], &n0[..]);
+            let new: Vec<&str> = a1[a0.len()..].iter().map(|s| s.as_str()).collect();
+            assert_eq!(&new[..9], ["delete 50 newest", "delete 50 oldest", "delete 50 idle", "delete 51 newest", "delete 51 oldest", "delete 51 idle", "delete 54 newest", "delete 54 oldest", "delete 54 idle"]);
+            assert_eq!(&new[9..11], ["make 50 bows", "make 50 crossbows"]);
+            assert_eq!(&new[11..19], ["side any", "side north", "side east", "side south", "side west", "reach near", "reach mid", "reach far"]);
+            assert_eq!(&new[19..23], ["market buy wood 50", "market buy wood 100", "market sell wood 50", "market sell wood 100"]);
+            assert_eq!(new.len(), 19 + 12 + 12);
+            assert_eq!(&new[31..35], ["build 50 near trees2", "build 50 near trees3", "build 50 near stone2", "build 50 near iron2"]);
+            // build_index agrees with the list for the new anchors.
+            let acts = actions(&on);
+            for t in 0..3 {
+                for &a in &MORE_ANCHORS {
+                    assert_eq!(acts[build_index(&on, t, a).unwrap()], Act::Build { t, anchor: a });
+                }
+                assert_eq!(build_index(&base, t, A_TREES2), None);
+            }
+            assert_eq!(observe(&on, &Town { anchors: [false; N_ANCHORS], ..Town::default() }).len(), n1.len());
+            let extra: Vec<&str> = n1[n0.len()..].iter().map(|s| s.as_str()).collect();
+            assert_eq!(&extra[..10], ["makes:50:bows", "makes:50:crossbows", "side:any", "side:north", "side:east", "side:south", "side:west", "reach:near", "reach:mid", "reach:far"]);
+            let at = extra.iter().position(|&n| n == "anchor:trees2").unwrap();
+            assert_eq!(at, if on.info { 10 + 4 * 4 + 4 } else { 10 });
+            assert_eq!(&extra[at..at + 5], ["anchor:trees2", "dist:trees2", "free10:trees2", "free40:trees2", "own10:trees2"]);
+        }
+    }
+
+    #[test]
+    fn the_hands_mask_offers_a_delete_only_with_a_building_and_never_the_setting_in_force() {
+        let s = small(true);
+        let acts = actions(&s);
+        let mut t = Town { del_ok: vec![[true, true, false], [false; 3], [false; 3]], make_now: vec![0, 0, 0], side_now: 2, reach_now: 0, ..Town::default() };
+        t.anchors[A_TREES2] = true;
+        t.afford = vec![true; 3];
+        t.built = vec![0; 3];
+        let m = mask(&acts, &t);
+        let on = |a: Act| m[acts.iter().position(|&b| b == a).unwrap()];
+        assert!(on(Act::Delete { t: 0, which: 0 }) && on(Act::Delete { t: 0, which: 1 }) && !on(Act::Delete { t: 0, which: 2 }));
+        assert!(!on(Act::Delete { t: 1, which: 0 }));
+        assert!(!on(Act::Make { t: 0, p: 0 }) && on(Act::Make { t: 0, p: 1 }));
+        assert!(!on(Act::Side(2)) && on(Act::Side(0)) && !on(Act::Reach(0)) && on(Act::Reach(2)));
+        assert!(on(Act::Build { t: 1, anchor: A_TREES2 }) && !on(Act::Build { t: 1, anchor: A_TREES3 }));
+    }
+
+    #[test]
+    fn a_side_is_a_half_and_a_reach_starts_further_out() {
+        assert!(in_zone(0, 0, 0, 0) && in_zone(5, -5, 1, 0) && !in_zone(5, 0, 1, 0));
+        assert!(in_zone(3, 0, 2, 0) && !in_zone(-3, 0, 2, 0) && in_zone(0, 1, 3, 0) && in_zone(-1, 9, 4, 0));
+        assert!(!in_zone(11, 0, 0, 1) && in_zone(12, 0, 0, 1) && in_zone(-3, 25, 0, 2) && !in_zone(24, 24, 0, 2));
+    }
+
+    #[test]
+    fn groves_are_clusters_of_ten_by_their_tree_nearest_home_without_the_trees_anchor_s() {
+        // Home (100, 100). Grove A (the anchor's) at x 100..105, y 120; B at x 60..69, y 100
+        // (nearest tree (69, 100), 31 away); C at x 150..159, y 150 (50 away); D: 5 trees, too
+        // few; E two rows 4 apart join into one grove of 10 at y 30; F two rows 5 apart stay two
+        // groves of 5, too few.
+        let mut trees: Vec<(i32, i32)> = (100..110).map(|x| (x, 120)).collect();
+        trees.extend((60..70).map(|x| (x, 100)));
+        trees.extend((150..160).map(|x| (x, 150)));
+        trees.extend((0..5).map(|x| (100 + x, 80)));
+        trees.extend((0..5).map(|x| (200 + 2 * x, 30)).chain((0..5).map(|x| (200 + 2 * x, 34))));
+        trees.extend((0..5).map(|x| (300 + 2 * x, 300)).chain((0..5).map(|x| (300 + 2 * x, 305))));
+        let g = groves(&trees, (100, 100), Some((100, 120)));
+        assert_eq!(g, [(69, 100), (150, 150), (200, 30)]);
+        assert_eq!(groves(&trees, (100, 100), None), []);
+        // Ores: patches by 8-connection; the second nearest's tile nearest home.
+        let ore = [(10, 10), (11, 11), (40, 40), (41, 40), (90, 95)];
+        assert_eq!(second_patch(&ore, (100, 100)), Some((40, 40)));
     }
 }
