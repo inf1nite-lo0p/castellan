@@ -223,6 +223,14 @@ def what_it_did(spec, g):
 TAX_R10 = [-10, -8, -6, 0, 6, 8, 10, 12, 14, 16, 18, 20]    # gold a person a month in tenths, tax levels 0..11
 
 
+def safely(f, *args):
+    """f(*args), or [] if it fails: for a figure that is only reported, which must never stop a round."""
+    try:
+        return f(*args)
+    except Exception:
+        return []
+
+
 def taxed(spec, g, end_people, end=24_000):
     """What each tax setting brought in: [[tick it was set, level, gold, counts]], the first from
     tick 0 at level 3 (no tax). The game counts the people four times a month (ticks 200, 400, 600
@@ -760,7 +768,7 @@ class Run:
                              # dropped: builds he chose that had no ground and were chosen again
                              "dropped": int(g["dropped"].sum()),
                              "decisions": int(g["n"]), "did": int((g["action"] > 0).sum()), "refused": int(((g["action"] > 0) & (g["accepted"] == 0)).sum()),
-                             "taxed": taxed(self.spec, g, res.people),
+                             "taxed": safely(taxed, self.spec, g, res.people),
                              "genome": {"lanes": [], "timed": did}, "ops": ["branch" if tag else "policy"], "parent": None, **({"mood": True} if mood is not None else {}), **army, **tag,
                              **({"wealth": res.wealth} if self.st.get("goal") == "wealth" else {}), **extra})
                 self.games += 1
