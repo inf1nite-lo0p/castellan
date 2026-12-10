@@ -75,7 +75,53 @@ def groups(actions):
     return kind_of, [len(mids) if m < 0 else m for m in mid_of], kinds, mids
 
 
-class Policy(nn.Module):
+class Scaled(nn.Module):
+    """A network that reads its inputs levelled: each less its usual value (mu), over its usual
+    spread (sd). Both start as "no change" (0 and 1). They are part of the network: fit() sets
+    them without changing what the network answers, and for the agent's file they fold into the
+    first layer (first), so the agent reads the plain inputs as before."""
+    def scaling(self, obs):
+        self.register_buffer("mu", torch.zeros(obs))
+        self.register_buffer("sd", torch.ones(obs))
+        self.register_buffer("fitted", torch.zeros(()))
+
+    def level(self, obs):
+        return (obs - self.mu) / self.sd
+
+    def load_state_dict(self, st, strict=True, **kw):      # (a network saved before there was scaling)
+        st = dict(st)
+        for k in ("mu", "sd", "fitted"):
+            st.setdefault(k, getattr(self, k))
+        return super().load_state_dict(st, strict, **kw)
+
+    def first(self):
+        """The first layer for plain inputs: (weight, bias)."""
+        w, b = self.body[0].weight.detach().cpu(), self.body[0].bias.detach().cpu()
+        n = len(self.mu)
+        mu, sd = self.mu.cpu(), self.sd.cpu()
+        w2 = w.clone()
+        w2[:, :n] = w[:, :n] / sd
+        return w2, b - w2[:, :n] @ mu
+
+    def fit(self, obs, keep=0.8, floor=0.05):
+        """Take the usual value and spread from these inputs [n, D] (after the first time: mostly
+        the old ones, `keep`), and change the first layer so that the network answers exactly as
+        before. floor: the least spread (an input that never moves is not blown up)."""
+        with torch.no_grad():
+            obs = torch.as_tensor(obs, dtype=torch.float32, device=self.mu.device)
+            mu, var = obs.mean(0), obs.var(0, unbiased=False)
+            if self.fitted > 0:
+                mu, var = keep * self.mu + (1 - keep) * mu, keep * self.sd ** 2 + (1 - keep) * var
+            sd = var.sqrt().clamp_min(floor)
+            n, w, b = len(self.mu), self.body[0].weight, self.body[0].bias
+            b += (w[:, :n] / self.sd) @ (mu - self.mu)
+            w[:, :n] *= sd / self.sd
+            self.mu.copy_(mu)
+            self.sd.copy_(sd)
+            self.fitted.fill_(1)
+
+
+class Policy(Scaled):
     def __init__(self, obs, actions, hidden=256, quiet=None, usual=190, tree=None):
         """quiet: the chance a new network gives "nothing" (action 0) at a decision with `usual`
         possible actions; None: the same as any other action. It says how OFTEN he acts at
@@ -102,6 +148,7 @@ class Policy(nn.Module):
                 nn.init.zeros_(m.bias)
             self.register_buffer("kind_of", torch.as_tensor(kind_of), persistent=False)
             self.register_buffer("mid_of", torch.as_tensor(mid_of), persistent=False)
+        self.scaling(obs)
 
     def moods(self):
         """How many groups a game's mood has a number for (the kinds, then the middle groups)."""
@@ -110,7 +157,7 @@ class Policy(nn.Module):
     def logits(self, obs, mood=None):
         """mood [.., moods()]: a game's lean for or against each group, added to the group's say
         (the same all game: he is keener on some kinds of move in that game)."""
-        h = self.body[:-1](obs)
+        h = self.body[:-1](self.level(obs))
         l = self.body[-1](h)
         if self.kind is not None:
             k, m = self.kind(h), self.mid(h)
@@ -128,6 +175,7 @@ class Policy(nn.Module):
         """[(weight rows x cols, bias)] in order, for the agent's file (policy_io): with a tree,
         the last is the three folded into one (and a game's mood [moods()] into its bias)."""
         out = [(m.weight.detach().cpu(), m.bias.detach().cpu()) for m in self.body if isinstance(m, nn.Linear)]
+        out[0] = self.first()
         if self.kind is not None:
             w, b = out[-1]
             kw, kb, mw, mb = (x.detach().cpu() for x in (self.kind.weight, self.kind.bias, self.mid.weight, self.mid.bias))
@@ -140,14 +188,16 @@ class Policy(nn.Module):
         return out
 
 
-class Critic(nn.Module):
+class Critic(Scaled):
     def __init__(self, obs, hidden=256, extra=0):
         """extra: more inputs after the town's (a game's mood; nothing given: zeros)."""
         super().__init__()
         self.extra = extra
         self.body = nn.Sequential(nn.Linear(obs + extra, hidden), nn.Tanh(), nn.Linear(hidden, hidden), nn.Tanh(), nn.Linear(hidden, 1))
+        self.scaling(obs)
 
     def forward(self, obs, mood=None):
+        obs = self.level(obs)
         if self.extra:
             obs = torch.cat([obs, mood if mood is not None else obs.new_zeros(obs.shape[:-1] + (self.extra,))], -1)
         return self.body(obs).squeeze(-1)
