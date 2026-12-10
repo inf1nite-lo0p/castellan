@@ -41,8 +41,12 @@ helpers are in `raw_materials_common.py`.
   | wheat | 32 |
   | pitch | 16 |
   | hops | 16 |
+  | flour | 32 |
+  | ale | 16 |
 
-  The total doubles with 8 piles (`raw_materials_stockpile.py`).
+  The total doubles with 8 piles (`raw_materials_stockpile.py`). Flour and ale: bought into 12
+  piles, each pile record's cap (+0x19C) read 32 and 16 (`community_pile_caps.py`). These are
+  Stronghold 1's figures, so Crusader keeps them.
 - **The starting goods fill the starting stockpile.** Their 150 wood takes all 4 piles, so the stone and
   hops stay pending until a second stockpile is built.
 - **When the pile is full, the worker drops only what fits and the rest is lost.** He goes straight back

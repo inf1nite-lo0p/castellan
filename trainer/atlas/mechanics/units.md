@@ -173,8 +173,10 @@ The count is exact when at least one reading falls inside every stay.
   observed loads (4, 4 and 6 in the three games with an ox) were 12. A short load (quarry pile below 12) was not seen.
 - **Stone timing.** Stone reaches the stock about 120-140 ticks after the ox's flag drops, at
   +1 a tick, so a window cut mid-delivery can disagree by up to 12 for that moment.
-- **Full piles.** The cap for a full pile was written but never triggered: no pile filled while
-  someone unloaded on it. Only the "pile holds another good" case was seen.
+- **Full piles.** Seen once (community_checks.md): 3 woodcutters and one stockpile, the two wood
+  piles full at 96. The agent's `dropped:wood` rose by about 112 while the stock stayed at 96, the
+  woodcutters having stored 45 before: 157 in all, about 9 loads of 18, so each lost load was
+  counted once. The woodcutters then stood waiting.
 - **Granary and armoury.** No overflow cap. Granary loss happens only when it is full: 250, at
   +0x19C.
 - **Other workers not covered:** hunters (no game near player 1), pitch diggers, tanners,

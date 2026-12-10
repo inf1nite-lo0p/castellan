@@ -27,8 +27,8 @@ The data version is `population.json`. Scripts are `mech/population_*.py`; the s
 | rations 0..4 | -8, -4, 0, +4, +8. No granary or an empty granary: -8 |
 | food variety | 2/3/4 kinds in the granary: +1/+2/+3, but only at rations >= normal |
 | tax 0..11 | +1*, +5, +3, +1, -2, -4, -6, -8, -12, -16, -20, -24 |
-| crowding | pct = 100·people/housing: ≤100: 0; 101-120: -2; 121-140: -4; 141-160: -6; 161-180: -8; >180: -10 |
-| religion | coverage ≥25%: +2, ≥50%: +4 (75%: +6, 95%: +8, from the game's code, not reached); church +1, cathedral +2 flat |
+| crowding | pct = 100·people/housing: ≤100: 0; 101-120: -2; 121-140: -4; 141-160: -6; 161-180: -8; >180: -10 (the ratio rule; "−2 per 8 extra people" is refuted: community_checks.md) |
+| religion | coverage ≥25%: +2, ≥50%: +4, ≥75%: +6, ≥95%: +8 (95 measured: +8 at 95% coverage, community_checks.md); church +1, cathedral +2 flat |
 | ale | coverage = min(100, 3000·inns/people)%; 100%: +8 and 96%: +6 were measured (thresholds 25/50/75/100) |
 
 *Tax 0 (a "generous bribe") gives +1 and costs nothing in lab games, the same as the untouched
@@ -97,6 +97,9 @@ hovel is placed. I found no other placeable housing.
 - **Church:** +1 at once, then slower growth on the same site: 33% at 6000, giving +3.
 - **Cathedral:** +2 at once, but coverage stayed at 0 for 10,000 ticks at two sites, even though
   its priest walks to the keep and back. I cannot explain this.
+- **Three chapels** (24 peasants and 3 priests): coverage reached 87, 91, 95 and then 100. It counts
+  the peasants only (21, 22, 23 of 24 blessed; the field +0x2B6C, not blessed, read 3, 2, 1, 0).
+  **At 95% the game gave +8** (community_checks.md).
 - **Not measured:** how coverage scales with more people.
 
 ## 7. Inn (type 92) and ale
