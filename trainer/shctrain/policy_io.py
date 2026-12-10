@@ -6,6 +6,11 @@ Weights (`policy load PATH`):
     "SHCW", u32 version 1, u32 spec hash (0: not checked), u32 n_obs, u32 h1, u32 h2, u32 n_act,
     then f32: W1 [h1][n_obs], b1 [h1], W2 [h2][h1], b2 [h2], W3 [n_act][h2], b3 [n_act]
     (row-major: W1[j][i] is input i to hidden unit j). logits = W3 tanh(W2 tanh(W1 x + b1) + b2) + b3.
+  Version 2, a tree file (`write_tree_weights`; the choice by kind, group, move: tree.py):
+    "SHCW", u32 version 2, u32 spec hash, u32 n_obs, u32 h1, u32 h2, u32 n_act, u32 n_groups,
+    f32 beta, then f32: the six arrays above, then Wg [n_groups][h2], bg [n_groups]. The group
+    outputs Wg tanh(W2 ...) + bg are the kinds then the middle groups of `tree.groups(actions)`,
+    each in order of first appearance (n_groups = len(kinds) + len(mids)).
 
 Records (`policy record PATH`, `policy watch PATH`): a 64-byte header
     "SHCR", u32 version 2 (1 is read too), u32 header size 64, u32 record size, u32 spec hash, u32 n_obs, u32 n_act,
@@ -33,6 +38,7 @@ SOURCES = ["policy", "teacher", "nothing"]
 HEADER = struct.Struct("<4sIIIIIIIIIQII8s")
 FIXED = struct.Struct("<IiiIfBBHhhBBH")
 WEIGHTS_HEAD = struct.Struct("<4sIIIIII")
+TREE_HEAD = struct.Struct("<4sIIIIIIIf")
 NO_OFF = 0xFFFF
 
 
@@ -121,6 +127,49 @@ def write_weights(path, layers, spec_hash=0):
     with open(path, "wb") as f:
         f.write(WEIGHTS_HEAD.pack(b"SHCW", 1, spec_hash, n_obs, h1, h2, n_act))
         f.write(_le(flat).tobytes())
+
+
+def write_tree_weights(path, layers, group_layer, beta, spec_hash=0):
+    """Write a tree file (version 2): `layers` as `write_weights`, `group_layer` = (Wg, bg) with
+    one row per group (kinds, then middle groups, as `tree.groups`) over the last hidden layer,
+    `beta` the count weight."""
+    (w1, b1), (w2, b2), (w3, b3) = layers
+    wg, bg = group_layer
+    h1, n_obs = len(w1), len(w1[0])
+    h2, n_act, n_g = len(w2), len(w3), len(wg)
+    shapes = [(w1, b1, h1, n_obs), (w2, b2, h2, h1), (w3, b3, n_act, h2), (wg, bg, n_g, h2)]
+    flat = array.array("f")
+    for w, bias, rows, cols in shapes:
+        if len(w) != rows or any(len(r) != cols for r in w) or len(bias) != rows:
+            raise ValueError("layer sizes do not chain")
+        for r in w:
+            flat.extend(float(v) for v in r)
+        flat.extend(float(v) for v in bias)
+    with open(path, "wb") as f:
+        f.write(TREE_HEAD.pack(b"SHCW", 2, spec_hash, n_obs, h1, h2, n_act, n_g, float(beta)))
+        f.write(_le(flat).tobytes())
+
+
+def read_tree_weights(path):
+    """(spec hash, [(W1, b1), (W2, b2), (W3, b3)], (Wg, bg) or None, beta) of a flat or tree file."""
+    with open(path, "rb") as f:
+        b = f.read()
+    if struct.unpack_from("<I", b, 4)[0] == 1:
+        h, layers = read_weights(path)
+        return h, layers, None, 1.0
+    magic, version, spec_hash, n_obs, h1, h2, n_act, n_g, beta = TREE_HEAD.unpack_from(b, 0)
+    if magic != b"SHCW" or version != 2:
+        raise ValueError("not a version 1 or 2 weights file")
+    p = _le(array.array("f", b[TREE_HEAD.size:])).tolist()
+    out, at = [], 0
+    for rows, cols in [(h1, n_obs), (h2, h1), (n_act, h2), (n_g, h2)]:
+        w = [p[at + r * cols:at + (r + 1) * cols] for r in range(rows)]
+        at += rows * cols
+        out.append((w, p[at:at + rows]))
+        at += rows
+    if at != len(p):
+        raise ValueError("the file's length does not match its sizes")
+    return spec_hash, out[:3], out[3], beta
 
 
 def read_weights(path):

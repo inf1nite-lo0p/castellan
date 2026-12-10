@@ -20,6 +20,25 @@
 //! (row-major, output-major: `W1[j][i]` is the weight from input i to hidden unit j). The file is
 //! exactly that long. logits = W3 tanh(W2 tanh(W1 obs + b1) + b2) + b3.
 //!
+//! Version 2, a tree file (the choice made by kind, then group, then move: `Tree`, `joint`):
+//!
+//! ```text
+//! 0   4 bytes  "SHCW"
+//! 4   u32      version = 2
+//! 8   u32      spec hash
+//! 12  u32      n_obs
+//! 16  u32      h1
+//! 20  u32      h2
+//! 24  u32      n_act
+//! 28  u32      n_groups = kinds + middle groups of the action list's tree (`Tree::of`)
+//! 32  f32      beta, the count weight (0..=1 usually; any finite value is read)
+//! 36  f32[]    W1 b1 W2 b2 W3 b3 as version 1, then Wg [n_groups][h2], bg [n_groups]
+//! ```
+//!
+//! The group outputs h = Wg tanh(W2 ...) + bg come from the same last hidden layer as the
+//! move logits: first one per kind, then one per middle group, each in the order it first
+//! appears in the action list. A version 1 (flat) file plays exactly as before.
+//!
 //! Records (`policy record PATH`, `policy watch PATH`), one file per game:
 //!
 //! ```text
@@ -633,6 +652,7 @@ impl Failures {
 
 pub const WEIGHTS_MAGIC: &[u8; 4] = b"SHCW";
 pub const WEIGHTS_HEADER: usize = 28;
+pub const WEIGHTS_HEADER_TREE: usize = 36;
 
 #[derive(Clone, Debug)]
 pub struct Net {
@@ -641,8 +661,11 @@ pub struct Net {
     pub h2: usize,
     pub n_act: usize,
     pub hash: u32,
-    /// W1 b1 W2 b2 W3 b3, as in the file.
+    /// W1 b1 W2 b2 W3 b3 (and Wg bg in a tree file), as in the file.
     pub p: Vec<f32>,
+    /// A tree file's group outputs (0: a flat file) and count weight.
+    pub groups: usize,
+    pub beta: f32,
 }
 
 fn u32_at(b: &[u8], at: usize) -> u32 {
@@ -654,13 +677,30 @@ impl Net {
         h1 * n_obs + h1 + h2 * h1 + h2 + n_act * h2 + n_act
     }
 
-    /// Read a weights file (see the module notes); the sizes and hash must be the spec's.
+    /// Read a weights file (see the module notes); the sizes and hash must be the spec's. A tree
+    /// file's group count is checked against the action list's tree by the caller.
     pub fn parse(b: &[u8], n_obs: usize, n_act: usize, hash: u32) -> Result<Net, String> {
         if b.len() < WEIGHTS_HEADER || &b[..4] != WEIGHTS_MAGIC {
             return Err("not a weights file (no SHCW header)".into());
         }
-        if u32_at(b, 4) != 1 {
-            return Err(format!("weights version {} (this agent reads 1)", u32_at(b, 4)));
+        let version = u32_at(b, 4);
+        if version != 1 && version != 2 {
+            return Err(format!("weights version {version} (this agent reads 1 and 2)"));
+        }
+        let (head, groups, beta) = if version == 2 {
+            if b.len() < WEIGHTS_HEADER_TREE {
+                return Err("a tree weights file too short for its header".into());
+            }
+            let beta = f32::from_le_bytes([b[32], b[33], b[34], b[35]]);
+            if !beta.is_finite() {
+                return Err(format!("beta {beta} is not a number"));
+            }
+            (WEIGHTS_HEADER_TREE, u32_at(b, 28) as usize, beta)
+        } else {
+            (WEIGHTS_HEADER, 0, 1.0)
+        };
+        if version == 2 && (groups == 0 || groups > 100_000) {
+            return Err(format!("{groups} group outputs"));
         }
         let (h, o, h1, h2, a) = (u32_at(b, 8), u32_at(b, 12) as usize, u32_at(b, 16) as usize, u32_at(b, 20) as usize, u32_at(b, 24) as usize);
         if o != n_obs || a != n_act {
@@ -672,20 +712,190 @@ impl Net {
         if h1 == 0 || h2 == 0 || h1 > 4096 || h2 > 4096 {
             return Err(format!("hidden sizes {h1} and {h2}: each must be 1..=4096"));
         }
-        let n = Net::params(o, h1, h2, a);
-        if b.len() != WEIGHTS_HEADER + 4 * n {
-            return Err(format!("the file has {} bytes; {} inputs, {h1} and {h2} hidden, {a} actions take {}", b.len(), o, WEIGHTS_HEADER + 4 * n));
+        let n = Net::params(o, h1, h2, a) + groups * h2 + groups;
+        if b.len() != head + 4 * n {
+            return Err(format!("the file has {} bytes; {} inputs, {h1} and {h2} hidden, {a} actions, {groups} groups take {}", b.len(), o, head + 4 * n));
         }
-        let p = b[WEIGHTS_HEADER..].chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
-        Ok(Net { n_obs: o, h1, h2, n_act: a, hash: h, p })
+        let p = b[head..].chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+        Ok(Net { n_obs: o, h1, h2, n_act: a, hash: h, p, groups, beta })
     }
 
     /// The logits for an observation.
     pub fn forward(&self, x: &[f32]) -> Vec<f32> {
+        self.forward_all(x).0
+    }
+
+    /// The move logits and the group outputs (empty for a flat file).
+    pub fn forward_all(&self, x: &[f32]) -> (Vec<f32>, Vec<f32>) {
         let mut at = 0;
         let h = layer(&self.p, &mut at, x, self.h1, true);
         let h = layer(&self.p, &mut at, &h, self.h2, true);
-        layer(&self.p, &mut at, &h, self.n_act, false)
+        let l = layer(&self.p, &mut at, &h, self.n_act, false);
+        let g = if self.groups > 0 { layer(&self.p, &mut at, &h, self.groups, false) } else { Vec::new() };
+        (l, g)
+    }
+}
+
+// ---- the tree over the actions (a tree weights file) ----
+
+/// The tree over an action list, as the trainer's `learn.groups` (and `tree.groups`) builds it
+/// from the action texts: each action's kind (nothing, build, tax, rations, market buy, market
+/// sell, sleep) and its middle group (a build's type with all its anchors, a good bought, a good
+/// sold, a building kind put to sleep; none for nothing, tax and rations, which hang straight
+/// under their kind). Kinds and groups are numbered in the order they first appear.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tree {
+    pub kinds: Vec<String>,
+    pub mids: Vec<String>,
+    pub kind_of: Vec<usize>,
+    pub mid_of: Vec<Option<usize>>,
+    /// Per middle group: its kind; its actions. Per kind: its middle groups; its own actions.
+    pub kind_of_mid: Vec<usize>,
+    pub mid_leaves: Vec<Vec<usize>>,
+    pub kind_mids: Vec<Vec<usize>>,
+    pub kind_leaves: Vec<Vec<usize>>,
+}
+
+impl Tree {
+    pub fn of(texts: &[String]) -> Tree {
+        let (mut kinds, mut mids, mut kind_of, mut mid_of) = (Vec::<String>::new(), Vec::<String>::new(), Vec::new(), Vec::new());
+        for a in texts {
+            let p: Vec<&str> = a.split_whitespace().collect();
+            let market = p.first() == Some(&"market");
+            let k = if market { p[..2.min(p.len())].join(" ") } else { p.first().copied().unwrap_or("").to_string() };
+            let m = if ["nothing", "tax", "rations"].contains(&k.as_str()) {
+                None
+            } else {
+                Some(format!("{k} {}", p.get(if market { 2 } else { 1 }).copied().unwrap_or("")))
+            };
+            let ki = kinds.iter().position(|x| *x == k).unwrap_or_else(|| {
+                kinds.push(k.clone());
+                kinds.len() - 1
+            });
+            kind_of.push(ki);
+            mid_of.push(m.map(|m| {
+                mids.iter().position(|x| *x == m).unwrap_or_else(|| {
+                    mids.push(m);
+                    mids.len() - 1
+                })
+            }));
+        }
+        let mut kind_of_mid = vec![0; mids.len()];
+        let mut mid_leaves = vec![Vec::new(); mids.len()];
+        let mut kind_mids = vec![Vec::new(); kinds.len()];
+        let mut kind_leaves = vec![Vec::new(); kinds.len()];
+        for (a, (&k, m)) in kind_of.iter().zip(&mid_of).enumerate() {
+            match *m {
+                Some(m) => {
+                    if mid_leaves[m].is_empty() {
+                        kind_of_mid[m] = k;
+                        kind_mids[k].push(m);
+                    }
+                    mid_leaves[m].push(a);
+                }
+                None => kind_leaves[k].push(a),
+            }
+        }
+        Tree { kinds, mids, kind_of, mid_of, kind_of_mid, mid_leaves, kind_mids, kind_leaves }
+    }
+
+    /// The group outputs a tree file must have: kinds then middle groups.
+    pub fn groups(&self) -> usize {
+        self.kinds.len() + self.mids.len()
+    }
+}
+
+/// ln of the sum of exp over the finite values (-inf when there are none).
+fn lse(v: impl Iterator<Item = f64> + Clone) -> f64 {
+    let m = v.clone().filter(|x| x.is_finite()).fold(f64::NEG_INFINITY, f64::max);
+    if m == f64::NEG_INFINITY {
+        return m;
+    }
+    m + v.filter(|x| x.is_finite()).map(|x| (x - m).exp()).sum::<f64>().ln()
+}
+
+/// The joint log-probability of every action when the choice is made down the tree: a kind, then
+/// a middle group (where there is one), then the action, each by the softmax of its allowed
+/// children's scores. S(action) = its logit; S(group) = h_group + beta * logsumexp of its allowed
+/// children's S; a group with no allowed child is not allowed. `groups`: the group outputs, kinds
+/// then middle groups (`Tree`). Not allowed: -inf. With every h 0 and beta 1 this is the flat
+/// masked softmax; with beta 1, the flat softmax of logit + h(its group) + h(its kind).
+pub fn joint(leaf: &[f32], groups: &[f32], tree: &Tree, mask: &[bool], beta: f64) -> Vec<f64> {
+    let (nk, nm) = (tree.kinds.len(), tree.mids.len());
+    let h = |i: usize| groups.get(i).map_or(0.0, |&g| finite(g));
+    let l = |a: usize| if mask[a] { finite(leaf[a]) } else { f64::NEG_INFINITY };
+    let lse_mid: Vec<f64> = (0..nm).map(|m| lse(tree.mid_leaves[m].iter().map(|&a| l(a)))).collect();
+    let s_mid: Vec<f64> = (0..nm).map(|m| if lse_mid[m].is_finite() { h(nk + m) + beta * lse_mid[m] } else { f64::NEG_INFINITY }).collect();
+    let lse_kind: Vec<f64> = (0..nk)
+        .map(|k| lse(tree.kind_mids[k].iter().map(|&m| s_mid[m]).chain(tree.kind_leaves[k].iter().map(|&a| l(a)))))
+        .collect();
+    let s_kind: Vec<f64> = (0..nk).map(|k| if lse_kind[k].is_finite() { h(k) + beta * lse_kind[k] } else { f64::NEG_INFINITY }).collect();
+    let root = lse(s_kind.iter().copied());
+    (0..leaf.len())
+        .map(|a| {
+            if !mask[a] || !root.is_finite() {
+                return f64::NEG_INFINITY;
+            }
+            let k = tree.kind_of[a];
+            let top = s_kind[k] - root;
+            match tree.mid_of[a] {
+                Some(m) => top + (s_mid[m] - lse_kind[k]) + (l(a) - lse_mid[m]),
+                None => top + (l(a) - lse_kind[k]),
+            }
+        })
+        .collect()
+}
+
+/// What a decision draws from: the move logits alone (a flat file: the masked softmax, exactly as
+/// before trees), or the logits and group outputs of a tree file (`joint`).
+#[derive(Clone, Copy, Debug)]
+pub enum Scores<'a> {
+    Flat(&'a [f32]),
+    Tree { leaf: &'a [f32], groups: &'a [f32], tree: &'a Tree, beta: f64 },
+}
+
+impl Scores<'_> {
+    /// Pick an allowed action as `choose` does (inverse CDF in list order with `u`; the most
+    /// likely, lowest index on a tie, when None).
+    pub fn choose(&self, mask: &[bool], u: Option<f64>) -> Option<usize> {
+        match *self {
+            Scores::Flat(l) => choose(l, mask, u),
+            Scores::Tree { leaf, groups, tree, beta } => choose_joint(&joint(leaf, groups, tree, mask, beta), u),
+        }
+    }
+
+    /// The log-probability of `a` under the mask.
+    pub fn logp(&self, mask: &[bool], a: usize) -> f64 {
+        match *self {
+            Scores::Flat(l) => logp(l, mask, a),
+            Scores::Tree { leaf, groups, tree, beta } => joint(leaf, groups, tree, mask, beta)[a],
+        }
+    }
+}
+
+/// `choose` on joint log-probabilities (-inf: not allowed).
+pub fn choose_joint(lp: &[f64], u: Option<f64>) -> Option<usize> {
+    let allowed = || lp.iter().enumerate().filter(|(_, x)| x.is_finite()).map(|(i, &x)| (i, x));
+    match u {
+        None => allowed().fold(None, |best: Option<(usize, f64)>, (i, x)| match best {
+            Some((_, b)) if b >= x => best,
+            _ => Some((i, x)),
+        })
+        .map(|b| b.0),
+        Some(u) => {
+            let total: f64 = allowed().map(|(_, x)| x.exp()).sum();
+            let target = u * total;
+            let mut cum = 0.0;
+            let mut last = None;
+            for (i, x) in allowed() {
+                cum += x.exp();
+                last = Some(i);
+                if cum > target {
+                    return Some(i);
+                }
+            }
+            last
+        }
     }
 }
 
@@ -802,7 +1012,7 @@ pub const FLAG_FORCE_NOT_POSSIBLE: u8 = 16;
 /// was found; anything else: true); when it cannot and `remember` is set it may clear more of the
 /// mask (builds now known to find no tile). `mask` ends as the record keeps it.
 ///
-/// Drawn (`force` None): by the masked softmax with one number of `rng` per draw (none when
+/// Drawn (`force` None): by the masked softmax (`scores`: flat, or down the tree) with one number of `rng` per draw (none when
 /// greedy); a build with no tile is cleared from the mask and the draw made again.
 ///
 /// Forced (`force` Some(a)): `a` is taken when the mask allows it and `place` finds it possible
@@ -810,7 +1020,7 @@ pub const FLAG_FORCE_NOT_POSSIBLE: u8 = 16;
 /// as one draw would (once, or not when greedy), so the decisions after use the same numbers as a
 /// game whose draw here took one number. Otherwise the decision is drawn as above and flagged
 /// force not possible.
-pub fn draw(logits: &[f32], mask: &mut [bool], rng: &mut Rng, greedy: bool, force: Option<usize>, mut place: impl FnMut(usize, &mut [bool], bool) -> bool) -> (usize, u8, u8) {
+pub fn draw(scores: &Scores, mask: &mut [bool], rng: &mut Rng, greedy: bool, force: Option<usize>, mut place: impl FnMut(usize, &mut [bool], bool) -> bool) -> (usize, u8, u8) {
     let mut flags = if greedy { FLAG_GREEDY } else { 0 };
     if let Some(f) = force {
         if f < mask.len() && mask[f] && place(f, mask, false) {
@@ -824,7 +1034,7 @@ pub fn draw(logits: &[f32], mask: &mut [bool], rng: &mut Rng, greedy: bool, forc
     let mut dropped = 0u8;
     loop {
         let u = if greedy { None } else { Some(rng.next_f64()) };
-        let a = choose(logits, mask, u).unwrap_or(0);
+        let a = scores.choose(mask, u).unwrap_or(0);
         if place(a, mask, true) {
             return (a, dropped, flags);
         }
@@ -1698,7 +1908,7 @@ mod tests {
             let logits: Vec<f32> = (0..8).map(|i| ((d * 7 + i * 3) % 5) as f32 * 0.7).collect();
             let mut mask: Vec<bool> = (0..8).map(|i| (d + i) % 4 != 0 || i == 0).collect();
             let f = force.filter(|f| f.k == d);
-            let (a, dropped, flags) = draw(&logits, &mut mask, &mut rng, greedy, f.map(|f| f.a), |a, _, _| a != 2 && a != 5);
+            let (a, dropped, flags) = draw(&Scores::Flat(&logits), &mut mask, &mut rng, greedy, f.map(|f| f.a), |a, _, _| a != 2 && a != 5);
             if let Some(seed) = f.and_then(|f| f.reseed) {
                 rng = Rng(seed);
             }
@@ -1762,7 +1972,7 @@ mod tests {
         for (d, rec) in r.iter().enumerate().skip(5) {
             let logits: Vec<f32> = (0..8).map(|i| ((d as u64 * 7 + i * 3) % 5) as f32 * 0.7).collect();
             let mut mask: Vec<bool> = (0..8).map(|i| (d as u64 + i) % 4 != 0 || i == 0).collect();
-            let (a, dropped, flags) = draw(&logits, &mut mask, &mut rng, false, None, |a, _, _| a != 2 && a != 5);
+            let (a, dropped, flags) = draw(&Scores::Flat(&logits), &mut mask, &mut rng, false, None, |a, _, _| a != 2 && a != 5);
             assert_eq!((a, dropped, flags, &mask), (rec.0, rec.1, rec.2, &rec.3));
         }
         assert_eq!(rng.next_u64(), next);
@@ -1775,5 +1985,264 @@ mod tests {
         assert_eq!(spec_hash(&n, &a), spec_hash(&n, &a));
         assert_ne!(spec_hash(&n, &a), spec_hash(&a, &n));
         assert_ne!(spec_hash(&n, &a), spec_hash(&n, &["nothing ".to_string()]));
+    }
+
+    // ---- the tree (count weight) ----
+
+    fn tx(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn close(a: f64, b: f64, tol: f64) -> bool {
+        (a == b) || (a - b).abs() < tol
+    }
+
+    #[test]
+    fn the_tree_is_the_trainers_kinds_then_groups_in_list_order() {
+        let t = Tree::of(&tx(&["nothing", "build 54 near keep", "build 54 near high", "build 80 near keep", "tax 3", "rations 2", "market buy wood 5", "market sell wood 5", "market buy wood 10", "sleep 3 on", "sleep 3 off"]));
+        assert_eq!(t.kinds, ["nothing", "build", "tax", "rations", "market buy", "market sell", "sleep"]);
+        assert_eq!(t.mids, ["build 54", "build 80", "market buy wood", "market sell wood", "sleep 3"]);
+        assert_eq!(t.kind_of, [0, 1, 1, 1, 2, 3, 4, 5, 4, 6, 6]);
+        assert_eq!(t.mid_of, [None, Some(0), Some(0), Some(1), None, None, Some(2), Some(3), Some(2), Some(4), Some(4)]);
+        assert_eq!(t.groups(), 12);
+        // econ5's list: 7 kinds; a group per type, per good bought, per good sold, per sleep kind.
+        let sp = econ5();
+        let t = Tree::of(&spec_of(&sp).1);
+        assert_eq!((t.kinds.len(), t.mids.len()), (7, sp.types.len() + 2 * sp.goods.len() + sp.sleep.len()));
+        // With high on, a type's `high` build is in its type's group.
+        let sp = Space { high: vec![3], ..econ5() };
+        let texts = spec_of(&sp).1;
+        let t2 = Tree::of(&texts);
+        assert_eq!(t2.groups(), t.groups());
+        let a = texts.iter().position(|x| x == "build 54 near high").unwrap();
+        assert_eq!(t2.mids[t2.mid_of[a].unwrap()], "build 54");
+    }
+
+    #[test]
+    fn the_joint_is_the_hand_computed_one() {
+        // nothing | build 1 (keep, same) | build 2 (keep); logits 0, 0, ln 3, 0; beta 1/2, h 0:
+        // S(build 1) = ln 4 / 2 = ln 2, S(build 2) = 0, S(build) = ln(2 + 1) / 2, S(nothing) = 0.
+        let t = Tree::of(&tx(&["nothing", "build 1 near keep", "build 1 near same", "build 2 near keep"]));
+        let l = [0.0, 0.0, 3f32.ln(), 0.0];
+        let r3 = 3f64.sqrt();
+        let pb = r3 / (1.0 + r3);
+        let want = [1.0 / (1.0 + r3), pb * 2.0 / 3.0 / 4.0, pb * 2.0 / 3.0 * 3.0 / 4.0, pb / 3.0];
+        let got = joint(&l, &[0.0; 4], &t, &[true; 4], 0.5);
+        for (g, w) in got.iter().zip(want) {
+            assert!(close(g.exp(), w, 1e-6), "{got:?} vs {want:?}");
+        }
+        assert!(close(got.iter().map(|x| x.exp()).sum::<f64>(), 1.0, 1e-9));
+        // h(nothing) = ln 2: S(nothing) = ln 2, the rest as before.
+        let got = joint(&l, &[2f32.ln(), 0.0, 0.0, 0.0], &t, &[true; 4], 0.5);
+        assert!(close(got[0].exp(), 2.0 / (2.0 + r3), 1e-6));
+        assert!(close(got[3].exp(), r3 / (2.0 + r3) / 3.0, 1e-6));
+    }
+
+    #[test]
+    fn a_group_with_no_allowed_move_is_not_allowed() {
+        let t = Tree::of(&tx(&["nothing", "build 1 near keep", "build 1 near same", "build 2 near keep"]));
+        let l = [0.0, 0.0, 3f32.ln(), 0.0];
+        // build 2's only move hidden: build has build 1 alone, S(build) = beta * S(build 1).
+        let got = joint(&l, &[0.0, 0.0, 5.0, 5.0], &t, &[true, true, true, false], 0.5);
+        assert_eq!(got[3], f64::NEG_INFINITY);
+        let s1 = 5.0 + 0.5 * 4f64.ln();
+        let sb = 0.5 * s1;
+        assert!(close(got[0].exp(), 1.0 / (1.0 + sb.exp()), 1e-6));
+        assert!(close(got[2].exp(), sb.exp() / (1.0 + sb.exp()) * 0.75, 1e-6));
+        // Every build hidden: the build kind is not allowed, whatever its h; nothing is certain.
+        let got = joint(&l, &[0.0, 50.0, 50.0, 50.0], &t, &[true, false, false, false], 0.0);
+        assert_eq!(got, [0.0, f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY]);
+        // Nothing allowed at all: nothing to draw.
+        let got = joint(&l, &[0.0; 4], &t, &[false; 4], 1.0);
+        assert!(got.iter().all(|x| *x == f64::NEG_INFINITY));
+        assert_eq!(choose_joint(&got, Some(0.5)), None);
+    }
+
+    fn random_case(rng: &mut Rng, n: usize, g: usize) -> (Vec<f32>, Vec<f32>, Vec<bool>) {
+        let l: Vec<f32> = (0..n).map(|_| (rng.next_f64() * 8.0 - 4.0) as f32).collect();
+        let h: Vec<f32> = (0..g).map(|_| (rng.next_f64() * 4.0 - 2.0) as f32).collect();
+        let mut m: Vec<bool> = (0..n).map(|_| rng.next_f64() < 0.4).collect();
+        m[0] = true;
+        (l, h, m)
+    }
+
+    #[test]
+    fn at_beta_one_the_tree_is_the_flat_softmax_of_the_summed_logits() {
+        let sp = Space { high: vec![3, 13], ..econ5() };
+        let texts = spec_of(&sp).1;
+        let t = Tree::of(&texts);
+        let nk = t.kinds.len();
+        let mut rng = Rng(7);
+        for case in 0..40 {
+            let (l, h, mut m) = random_case(&mut rng, texts.len(), t.groups());
+            if case % 4 == 0 {
+                // (whole groups hidden: every buy, and build 54)
+                for a in 0..texts.len() {
+                    if texts[a].starts_with("market buy") || texts[a].starts_with("build 54 ") {
+                        m[a] = false;
+                    }
+                }
+            }
+            // h 0: the flat masked softmax.
+            let j = joint(&l, &vec![0.0; t.groups()], &t, &m, 1.0);
+            for a in 0..texts.len() {
+                assert!(close(j[a], logp(&l, &m, a), 1e-9), "case {case} action {a}: {} vs {}", j[a], logp(&l, &m, a));
+            }
+            // Any h: the flat softmax of logit + h(group) + h(kind).
+            let summed: Vec<f32> = (0..texts.len()).map(|a| l[a] + h[t.kind_of[a]] + t.mid_of[a].map_or(0.0, |g| h[nk + g])).collect();
+            let j = joint(&l, &h, &t, &m, 1.0);
+            for a in 0..texts.len() {
+                assert!(close(j[a], logp(&summed, &m, a), 1e-5), "case {case} action {a}: {} vs {}", j[a], logp(&summed, &m, a));
+            }
+            // Any beta: a distribution over the allowed moves.
+            let j = joint(&l, &h, &t, &m, 0.3);
+            assert!(close(j.iter().map(|x| x.exp()).sum::<f64>(), 1.0, 1e-9));
+            assert!(j.iter().zip(&m).all(|(x, &ok)| ok == x.is_finite()));
+        }
+    }
+
+    #[test]
+    fn a_dropped_build_is_hidden_and_the_tree_drawn_again() {
+        let sp = econ5();
+        let texts = spec_of(&sp).1;
+        let t = Tree::of(&texts);
+        let mut rng = Rng(11);
+        let (l, h, m0) = random_case(&mut rng, texts.len(), t.groups());
+        let sc = Scores::Tree { leaf: &l, groups: &h, tree: &t, beta: 0.5 };
+        for seed in 0..30u64 {
+            // By hand: the first pick is refused (when it is a build), hidden, and drawn again.
+            let mut r = Rng(seed);
+            let mut m = m0.clone();
+            let first = choose_joint(&joint(&l, &h, &t, &m, 0.5), Some(r.next_f64())).unwrap();
+            let is_build = texts[first].starts_with("build");
+            let want = if is_build {
+                m[first] = false;
+                choose_joint(&joint(&l, &h, &t, &m, 0.5), Some(r.next_f64())).unwrap()
+            } else {
+                first
+            };
+            let mut mask = m0.clone();
+            let mut rr = Rng(seed);
+            let mut asked = 0;
+            let (a, dropped, flags) = draw(&sc, &mut mask, &mut rr, false, None, |a, _, _| {
+                asked += 1;
+                !(asked == 1 && texts[a].starts_with("build"))
+            });
+            assert_eq!((a, dropped as usize, flags), (want, is_build as usize, 0));
+            assert_eq!(mask, m);
+            assert_eq!(rr.0, r.0);
+            // The record's logp: the joint under the final mask.
+            assert!(close(sc.logp(&mask, a), joint(&l, &h, &t, &mask, 0.5)[a], 0.0));
+        }
+    }
+
+    #[test]
+    fn a_tree_draw_repeats_with_its_seed_and_follows_the_joint() {
+        let sp = econ5();
+        let texts = spec_of(&sp).1;
+        let t = Tree::of(&texts);
+        let mut rng = Rng(3);
+        let (l, h, m) = random_case(&mut rng, texts.len(), t.groups());
+        let sc = Scores::Tree { leaf: &l, groups: &h, tree: &t, beta: 0.25 };
+        let run = |seed: u64| {
+            let mut r = Rng(seed);
+            (0..2000).map(|_| draw(&sc, &mut m.clone(), &mut r, false, None, |_, _, _| true).0).collect::<Vec<_>>()
+        };
+        let a = run(5);
+        assert_eq!(a, run(5));
+        assert_ne!(a, run(6));
+        // The draws follow the joint: the most likely move comes up about as often as it should.
+        let j = joint(&l, &h, &t, &m, 0.25);
+        let best = choose_joint(&j, None).unwrap();
+        let seen = a.iter().filter(|&&x| x == best).count() as f64 / a.len() as f64;
+        assert!((seen - j[best].exp()).abs() < 0.05, "{seen} vs {}", j[best].exp());
+        // Greedy: the most likely, as the flat draw does.
+        assert_eq!(draw(&sc, &mut m.clone(), &mut Rng(1), true, None, |_, _, _| true).0, best);
+    }
+
+    /// `tiny()` as a tree file: version 2, two group outputs Wg = [[1, 0], [0, -2]], bg = [0.5, 0].
+    fn tiny_tree(beta: f32) -> Vec<u8> {
+        let mut b = tiny();
+        b[4..8].copy_from_slice(&2u32.to_le_bytes());
+        let mut head = b[..28].to_vec();
+        head.extend_from_slice(&2u32.to_le_bytes());
+        head.extend_from_slice(&beta.to_le_bytes());
+        head.extend_from_slice(&b[28..]);
+        for v in [1f32, 0., 0., -2., 0.5, 0.] {
+            head.extend_from_slice(&v.to_le_bytes());
+        }
+        head
+    }
+
+    #[test]
+    fn a_flat_file_reads_as_before_and_a_tree_file_adds_its_groups_and_beta() {
+        let flat = Net::parse(&tiny(), 2, 3, 1234).unwrap();
+        assert_eq!((flat.groups, flat.beta), (0, 1.0));
+        let (l, g) = flat.forward_all(&[0.5, 1.0]);
+        assert_eq!(l, flat.forward(&[0.5, 1.0]));
+        assert!(g.is_empty());
+        let tree = Net::parse(&tiny_tree(0.5), 2, 3, 1234).unwrap();
+        assert_eq!((tree.groups, tree.beta), (2, 0.5));
+        let (l2, g2) = tree.forward_all(&[0.5, 1.0]);
+        assert_eq!(l2, l);
+        // h2 = [0, c] (the_forward_pass_is_the_hand_computed_one): groups [0.5, -2c].
+        let c = (0.5 * 0.5f32.tanh()).tanh();
+        assert!((g2[0] - 0.5).abs() < 1e-6 && (g2[1] + 2.0 * c).abs() < 1e-6, "{g2:?}");
+        // Cut short, or a version this agent does not know: refused.
+        let b = tiny_tree(0.5);
+        assert!(Net::parse(&b[..b.len() - 4], 2, 3, 0).is_err());
+        let mut v3 = b.clone();
+        v3[4..8].copy_from_slice(&3u32.to_le_bytes());
+        assert!(Net::parse(&v3, 2, 3, 0).is_err());
+        assert!(Net::parse(&tiny_tree(f32::NAN), 2, 3, 0).is_err());
+        // A flat file's draws are the flat softmax's, number for number.
+        let m = [true, true, true];
+        for seed in 0..50 {
+            let (mut r1, mut r2) = (Rng(seed), Rng(seed));
+            let u = r1.next_f64();
+            assert_eq!(draw(&Scores::Flat(&l), &mut m.clone(), &mut r2, false, None, |_, _, _| true).0, choose(&l, &m, Some(u)).unwrap());
+        }
+    }
+
+    /// The offline cross-check with the trainer's `tree.joint` (run by hand:
+    /// `SHC_TREE_CHECK=DIR cargo test -p shc-agent -- --ignored tree_check`). DIR holds
+    /// weights.bin, actions.txt (one action text a line) and rows.bin (u32 n, n_obs, n_act, then per
+    /// row f32 obs[n_obs] and u8 mask[n_act]); it gets out.bin, per row f32 logits[n_act],
+    /// f32 groups[n_groups], f64 joint[n_act] (-inf: not allowed), and the draw of `u` = 0.5.
+    #[test]
+    #[ignore]
+    fn tree_check() {
+        let Ok(dir) = std::env::var("SHC_TREE_CHECK") else { return };
+        let p = std::path::Path::new(&dir);
+        let w = std::fs::read(p.join("weights.bin")).unwrap();
+        let texts: Vec<String> = std::fs::read_to_string(p.join("actions.txt")).unwrap().lines().map(|l| l.to_string()).collect();
+        let rows = std::fs::read(p.join("rows.bin")).unwrap();
+        let (n, n_obs, n_act) = (u32_at(&rows, 0) as usize, u32_at(&rows, 4) as usize, u32_at(&rows, 8) as usize);
+        let net = Net::parse(&w, n_obs, n_act, u32_at(&w, 8)).unwrap();
+        let tree = Tree::of(&texts);
+        assert_eq!(texts.len(), n_act);
+        assert_eq!(net.groups, tree.groups());
+        let mut out = Vec::new();
+        let mut at = 12;
+        for _ in 0..n {
+            let obs: Vec<f32> = rows[at..at + 4 * n_obs].chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+            at += 4 * n_obs;
+            let mask: Vec<bool> = rows[at..at + n_act].iter().map(|&b| b != 0).collect();
+            at += n_act;
+            let (l, g) = net.forward_all(&obs);
+            let j = joint(&l, &g, &tree, &mask, net.beta as f64);
+            for v in &l {
+                out.extend_from_slice(&v.to_le_bytes());
+            }
+            for v in &g {
+                out.extend_from_slice(&v.to_le_bytes());
+            }
+            for v in &j {
+                out.extend_from_slice(&v.to_le_bytes());
+            }
+            let sc = Scores::Tree { leaf: &l, groups: &g, tree: &tree, beta: net.beta as f64 };
+            out.extend_from_slice(&(sc.choose(&mask, Some(0.5)).map_or(-1, |a| a as i32)).to_le_bytes());
+        }
+        std::fs::write(p.join("out.bin"), out).unwrap();
     }
 }
