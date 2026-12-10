@@ -195,6 +195,11 @@ fn around(l: &Layout, ids: &[i64]) -> Vec<(i32, i32)> {
     out
 }
 
+/// Steps from a player's keep to every tile (as `from_home`'s first).
+pub fn from_keep(l: &Layout, player: i64) -> Vec<i32> {
+    bfs(&around(l, &all_of(l, player, KEEP)))
+}
+
 /// Steps from a player's keep and from its stockpiles (all piles) to every tile.
 pub fn from_home(l: &Layout, player: i64) -> (Vec<i32>, Vec<i32>) {
     (bfs(&around(l, &all_of(l, player, KEEP))), bfs(&around(l, &all_of(l, player, PILE))))

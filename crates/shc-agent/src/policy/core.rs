@@ -51,7 +51,10 @@
 //! 24  i16      x, 26 i16 y: a build's tile (where it was ordered); -1 -1 otherwise
 //! 28  u8       builds sampled and dropped because no tile was found (policy mode)
 //! 29  u8       flags: 1 greedy, 2 the build landed outside home (teacher), 4 the build's tile
-//!              is not the tile its anchor resolves to (teacher: nearest anchor, not exact)
+//!              is not the tile its anchor resolves to (teacher: nearest anchor, not exact),
+//!              8 forced (`policy force`: this decision took the given action, not a draw), 16
+//!              force not possible (`policy force` named this decision but its action was masked
+//!              or a build found no tile: the decision was drawn as usual)
 //! 30  u16      anchor_off: a build's tiles (Chebyshev) from its anchor's resolved tile to where
 //!              the building went (teacher: how far the plan's building is from the recorded
 //!              action's tile; policy: 0); 0xFFFF for an action that is not a build
@@ -60,8 +63,11 @@
 //! ..  zero padding to a multiple of 4
 //! ```
 
-/// Where a build goes: the nearest tile the game allows to one of these.
-pub const ANCHORS: [&str; 8] = ["keep", "stockpile", "granary", "trees", "stone", "iron", "last", "same"];
+/// Where a build goes: the nearest tile the game allows to one of these. The first
+/// `BASE_ANCHORS` are always in the list; `high` only with `Space::high` (`policy high on`): the
+/// ground a walker cannot reach from the keep (`high_tiles`), its builds after all other actions.
+pub const ANCHORS: [&str; 9] = ["keep", "stockpile", "granary", "trees", "stone", "iron", "last", "same", "high"];
+pub const BASE_ANCHORS: usize = 8;
 pub const A_KEEP: usize = 0;
 pub const A_PILE: usize = 1;
 pub const A_GRANARY: usize = 2;
@@ -70,6 +76,7 @@ pub const A_STONE: usize = 4;
 pub const A_IRON: usize = 5;
 pub const A_LAST: usize = 6;
 pub const A_SAME: usize = 7;
+pub const A_HIGH: usize = 8;
 /// Market orders come in these numbers of batches (a batch is 5 units).
 pub const BATCHES: [i64; 3] = [1, 5, 20];
 pub const TAX_LEVELS: i32 = 12;
@@ -84,6 +91,9 @@ pub struct Space {
     pub goods: Vec<(String, u32)>,
     /// Building kinds `sleep` takes.
     pub sleep: Vec<u32>,
+    /// The `high` anchor (`policy high on`): its builds and inputs are appended at the ends of the
+    /// action and observation lists; off, both lists are as they were before it existed.
+    pub high: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -99,12 +109,14 @@ pub enum Act {
     Sleep { k: usize, on: bool },
 }
 
-/// The action list: nothing; every type with every anchor; tax 0..=11; rations 0..=4; market buy
-/// then sell for every good in 1, 5, 20 batches; sleep on, off for every kind.
+/// The action list: nothing; every type with every anchor but `high`; tax 0..=11; rations 0..=4;
+/// market buy then sell for every good in 1, 5, 20 batches; sleep on, off for every kind; then,
+/// with `Space::high`, every type near `high` (at the end, so the indices before keep their
+/// meaning).
 pub fn actions(s: &Space) -> Vec<Act> {
     let mut v = vec![Act::Nothing];
     for t in 0..s.types.len() {
-        for anchor in 0..ANCHORS.len() {
+        for anchor in 0..BASE_ANCHORS {
             v.push(Act::Build { t, anchor });
         }
     }
@@ -122,7 +134,23 @@ pub fn actions(s: &Space) -> Vec<Act> {
             v.push(Act::Sleep { k, on });
         }
     }
+    if s.high {
+        v.extend((0..s.types.len()).map(|t| Act::Build { t, anchor: A_HIGH }));
+    }
     v
+}
+
+/// The index of build (t, anchor) in `actions(s)` (None: `high` while it is off, or no such type).
+pub fn build_index(s: &Space, t: usize, anchor: usize) -> Option<usize> {
+    let n = s.types.len();
+    if t >= n {
+        return None;
+    }
+    match anchor {
+        A_HIGH if s.high => Some(1 + n * BASE_ANCHORS + TAX_LEVELS as usize + RATION_LEVELS as usize + 6 * s.goods.len() + 2 * s.sleep.len() + t),
+        a if a < BASE_ANCHORS => Some(1 + t * BASE_ANCHORS + a),
+        _ => None,
+    }
 }
 
 pub fn text(s: &Space, a: Act) -> String {
@@ -170,8 +198,8 @@ pub struct Town {
     pub sleep_works: Vec<bool>,
     pub sleep_have: Vec<bool>,
     pub sleep_on: Vec<bool>,
-    /// Which anchors exist now (`same` is per type: `built`).
-    pub anchors: [bool; 8],
+    /// Which anchors exist now (`same` is per type: `built`; `high`: such ground exists).
+    pub anchors: [bool; 9],
     pub market: bool,
     pub granary: bool,
     /// Room left in the granaries (units of food) and the armouries (weapons).
@@ -230,6 +258,15 @@ pub struct Town {
     /// whole window while peasants stood at the campfire all that time.
     pub lost: Vec<i64>,
     pub unstaffed: Vec<i64>,
+
+    // ---- appended last, with `Space::high` only ----
+    /// For `high` as `anchor_dist` .. `own10` for the others: tiles from home to its tile (the
+    /// high ground's tile nearest to home), free 3x3 spots within 10 and 40 tiles of it (on high
+    /// ground: where its builds go, as home is for the others), own buildings within 10 tiles.
+    pub high_dist: i64,
+    pub high_free10: i64,
+    pub high_free40: i64,
+    pub high_own10: i64,
 }
 
 /// The anchors that have a place of their own (all but `same`, whose place is per type).
@@ -337,6 +374,9 @@ pub fn obs_names(s: &Space) -> Vec<String> {
     for what in ["lost", "unstaffed", "built_log", "need_log"] {
         v.extend(s.types.iter().map(|t| format!("{what}:{}", t.0)));
     }
+    if s.high {
+        v.extend(["anchor", "dist", "free10", "free40", "own10"].iter().map(|what| format!("{what}:{}", ANCHORS[A_HIGH])));
+    }
     v
 }
 
@@ -366,6 +406,9 @@ fn slog(x: i64, cap: f64) -> f32 {
 /// log-scaled to 20, buildings unstaffed (see `Town::unstaffed`) to 200, buildings to 200 and
 /// workers needed to 400 (the old `built` / 20 and `need` / 50 are linear: they do not stop but
 /// pass 1 at 20 buildings and 50 workers).
+///
+/// Last, with `Space::high`: `high` as the other anchors (exists, tiles from home / 100, free
+/// spots within 10 / 441 and 40 / 6561, own buildings within 10 / 50).
 pub fn observe(s: &Space, t: &Town) -> Vec<f32> {
     let mut v = Vec::with_capacity(19 + 4 * s.goods.len() + 2 * s.types.len() + 2);
     let per = |x: i64, d: f64| (x as f64 / d) as f32;
@@ -439,6 +482,13 @@ pub fn observe(s: &Space, t: &Town) -> Vec<f32> {
     v.extend((0..n).map(|i| slog(at(&t.unstaffed, i), 200.0)));
     v.extend((0..n).map(|i| slog(at(&t.built, i), 200.0)));
     v.extend((0..n).map(|i| slog(at(&t.need, i), 400.0)));
+    if s.high {
+        v.push(t.anchors[A_HIGH] as u8 as f32);
+        v.push(per(t.high_dist, 100.0));
+        v.push(per(t.high_free10, 441.0));
+        v.push(per(t.high_free40, 6561.0));
+        v.push(per(t.high_own10, 50.0));
+    }
     v
 }
 
@@ -495,9 +545,12 @@ impl Failures {
     /// Whether build (t, anchor) is known to find no tile now: a failure of the type for every
     /// anchor or of this anchor whose key is the current one (its start within `MOVED_WITHIN`
     /// tiles) and that is under `FORGET_AFTER` ticks old. `from` is the anchor's start tile now. Stale entries are dropped.
+    /// `high` searches other ground than home: a failure "for every anchor" (in home) is not one
+    /// for it, nor its own for the others.
     pub fn known(&mut self, t: usize, anchor: usize, from: Option<(i32, i32)>, gone: u64, kin: i64, tick: i64) -> bool {
         let mut hit = false;
-        for (k, want) in [((t, None), FailKey { from: None, gone, kin }), ((t, Some(anchor)), FailKey { from, gone, kin })] {
+        let every = (anchor != A_HIGH).then_some(((t, None), FailKey { from: None, gone, kin }));
+        for (k, want) in every.into_iter().chain([((t, Some(anchor)), FailKey { from, gone, kin })]) {
             if let Some(&(key, at)) = self.map.get(&k) {
                 let near = match (key.from, want.from) {
                     (None, None) => true,
@@ -671,6 +724,90 @@ pub fn choose(logits: &[f32], mask: &[bool], u: Option<f64>) -> Option<usize> {
             last
         }
     }
+}
+
+/// `policy force K A [reseed S]`: at decision K of a game (0-based) take action A instead of a
+/// draw; after decision K the random stream restarts from S when given.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Force {
+    pub k: u64,
+    pub a: usize,
+    pub reseed: Option<u64>,
+}
+
+/// Record flags (byte 29) a policy decision may carry.
+pub const FLAG_GREEDY: u8 = 1;
+pub const FLAG_FORCED: u8 = 8;
+pub const FLAG_FORCE_NOT_POSSIBLE: u8 = 16;
+
+/// One decision's pick: the action, the builds drawn and dropped for want of a tile, the record's
+/// flags. `place(a, mask, remember)` says whether action `a` can be carried out (a build: a tile
+/// was found; anything else: true); when it cannot and `remember` is set it may clear more of the
+/// mask (builds now known to find no tile). `mask` ends as the record keeps it.
+///
+/// Drawn (`force` None): by the masked softmax with one number of `rng` per draw (none when
+/// greedy); a build with no tile is cleared from the mask and the draw made again.
+///
+/// Forced (`force` Some(a)): `a` is taken when the mask allows it and `place` finds it possible
+/// (asked with `remember` off, so a forced build with no tile changes nothing); `rng` is advanced
+/// as one draw would (once, or not when greedy), so the decisions after use the same numbers as a
+/// game whose draw here took one number. Otherwise the decision is drawn as above and flagged
+/// force not possible.
+pub fn draw(logits: &[f32], mask: &mut [bool], rng: &mut Rng, greedy: bool, force: Option<usize>, mut place: impl FnMut(usize, &mut [bool], bool) -> bool) -> (usize, u8, u8) {
+    let mut flags = if greedy { FLAG_GREEDY } else { 0 };
+    if let Some(f) = force {
+        if f < mask.len() && mask[f] && place(f, mask, false) {
+            if !greedy {
+                rng.next_f64();
+            }
+            return (f, 0, flags | FLAG_FORCED);
+        }
+        flags |= FLAG_FORCE_NOT_POSSIBLE;
+    }
+    let mut dropped = 0u8;
+    loop {
+        let u = if greedy { None } else { Some(rng.next_f64()) };
+        let a = choose(logits, mask, u).unwrap_or(0);
+        if place(a, mask, true) {
+            return (a, dropped, flags);
+        }
+        mask[a] = false;
+        dropped = dropped.saturating_add(1);
+    }
+}
+
+// ---- the high ground ----
+
+/// The least tiles a walking region needs to count as high ground: the insides of keeps (a keep
+/// is at most 15 x 15 = 225 tiles) and small pockets between rocks stay out. Aw-Lub's two plateaus
+/// have 8,584 and 8,345 tiles (map_data.md); its other unreachable regions are keeps and pockets.
+pub const HIGH_REGION_MIN: usize = 500;
+
+/// The high ground from the map's tiles `(x, y, region, reached from the keep)`: the tiles of
+/// walking regions (the game's ids; 0, not walkable, never counts) not reached from the keep and
+/// of at least `HIGH_REGION_MIN` such tiles, every such region alike, nearest to `home` first
+/// (Chebyshev, then y, then x). Empty when nothing is reached at all (no keep).
+pub fn high_tiles(tiles: impl Iterator<Item = (i32, i32, i64, bool)>, home: (i32, i32)) -> Vec<(i32, i32)> {
+    let mut size: std::collections::BTreeMap<i64, usize> = Default::default();
+    let mut out = Vec::new();
+    let mut any_reached = false;
+    for (x, y, region, reached) in tiles {
+        any_reached |= reached;
+        if region != 0 && !reached {
+            *size.entry(region).or_insert(0) += 1;
+            out.push((x, y, region));
+        }
+    }
+    if !any_reached {
+        return Vec::new();
+    }
+    let mut v: Vec<(i32, i32, i32)> = out
+        .into_iter()
+        .filter(|t| size[&t.2] >= HIGH_REGION_MIN)
+        .map(|(x, y, _)| ((x - home.0).abs().max((y - home.1).abs()), y, x))
+        .collect();
+    v.sort_unstable();
+    v.into_iter().map(|(_, y, x)| (x, y)).collect()
 }
 
 // ---- records ----
@@ -860,6 +997,7 @@ mod tests {
             types: vec![(54, 1), (80, 19)],
             goods: vec![("wood".into(), 2), ("bread".into(), 10)],
             sleep: vec![1, 19],
+            high: false,
         }
     }
 
@@ -880,7 +1018,7 @@ mod tests {
             sleep_works: vec![true, true],
             sleep_have: vec![true, false],
             sleep_on: vec![false, false],
-            anchors: [true, true, false, true, true, true, false, false],
+            anchors: [true, true, false, true, true, true, false, false, false],
             market: true,
             ..Default::default()
         }
@@ -1134,9 +1272,11 @@ mod tests {
     fn a_type_beside_its_own_kind_fails_for_every_anchor_until_one_more_stands() {
         let mut f = Failures::default();
         f.remember(2, None, FailKey { from: None, gone: 0, kin: 7 }, 500);
-        for a in 0..ANCHORS.len() {
+        for a in 0..BASE_ANCHORS {
             assert!(f.known(2, a, Some((a as i32, 0)), 0, 7, 600), "anchor {a}");
         }
+        // (`high` looks beside those of its kind on the high ground: not covered.)
+        assert!(!f.known(2, A_HIGH, None, 0, 7, 600));
         assert!(!f.known(1, A_KEEP, Some((0, 0)), 0, 7, 600));
         // One more of its kind: offered again.
         assert!(!f.known(2, A_KEEP, Some((0, 0)), 0, 8, 600));
@@ -1273,6 +1413,217 @@ mod tests {
         assert_eq!(refusal("you have no marketplace (build type 77)"), Refusal::NoMarketplace);
         assert_eq!(refusal("the game kept rations at 2"), Refusal::RationsKept);
         assert_eq!(refusal("something else"), Refusal::Other);
+    }
+
+    /// The live econ5 run's space (runs/train/econ5/spec.json: 709 inputs, 588 actions). Kinds and
+    /// good ids do not enter the lists' texts.
+    fn econ5() -> Space {
+        let types = [
+            50, 51, 52, 54, 55, 56, 70, 71, 72, 73, 74, 75, 76, 77, 78, 80, 81, 82, 83, 84, 85, 90, 92, 93, 95, 96, 97, 160, 166, 169, 175, 176, 177, 301, 305, 306, 307, 308, 310, 311,
+            313, 318, 322, 324, 325, 327, 330, 342,
+        ];
+        let goods = [
+            "wood", "stone", "iron", "pitch", "hops", "wheat", "flour", "bread", "cheese", "meat", "apples", "ale", "bows", "crossbows", "spears", "pikes", "maces", "swords", "leather_armor",
+            "metal_armor",
+        ];
+        Space {
+            types: types.iter().map(|&t| (t, 0)).collect(),
+            goods: goods.iter().enumerate().map(|(i, g)| (g.to_string(), i as u32)).collect(),
+            sleep: vec![1, 3, 4, 5, 7, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 26, 27, 30, 31, 32, 33, 34, 36, 37, 38, 62, 63, 65, 66, 70],
+            high: false,
+        }
+    }
+
+    fn spec_of(s: &Space) -> (Vec<String>, Vec<String>, u32) {
+        let names = obs_names(s);
+        let texts: Vec<String> = actions(s).iter().map(|&a| text(s, a)).collect();
+        let h = spec_hash(&names, &texts);
+        (names, texts, h)
+    }
+
+    #[test]
+    fn with_high_off_the_lists_and_their_hash_are_the_live_runs() {
+        let (names, texts, h) = spec_of(&econ5());
+        assert_eq!((names.len(), texts.len(), h), (709, 588, 2111560682));
+        assert!(!texts.iter().chain(&names).any(|x| x.contains("high")));
+        let mut t = town(&econ5());
+        t.anchors[A_HIGH] = true; // (ground there or not: off, nothing reads it)
+        assert_eq!(observe(&econ5(), &t).len(), 709);
+        assert_eq!(mask(&actions(&econ5()), &t).len(), 588);
+    }
+
+    #[test]
+    fn with_high_on_the_old_lists_come_first_unchanged_and_high_follows() {
+        let off = econ5();
+        let on = Space { high: true, ..econ5() };
+        let (n0, a0, h0) = spec_of(&off);
+        let (n1, a1, h1) = spec_of(&on);
+        assert_eq!(&n1[..n0.len()], &n0[..]);
+        assert_eq!(&a1[..a0.len()], &a0[..]);
+        assert_eq!(&n1[n0.len()..], ["anchor:high", "dist:high", "free10:high", "free40:high", "own10:high"]);
+        assert_eq!(a1.len(), 588 + 48);
+        assert_eq!(a1[588], "build 50 near high");
+        assert_eq!(a1[588 + 47], "build 342 near high");
+        assert_ne!(h0, h1);
+        // Every build's index, either way.
+        for (sp, acts) in [(&off, actions(&off)), (&on, actions(&on))] {
+            for (i, a) in acts.iter().enumerate() {
+                if let Act::Build { t, anchor } = *a {
+                    assert_eq!(build_index(sp, t, anchor), Some(i));
+                }
+            }
+            assert_eq!(build_index(sp, 0, A_HIGH).is_some(), sp.high);
+            assert_eq!(build_index(sp, 48, A_KEEP), None);
+        }
+    }
+
+    #[test]
+    fn high_is_offered_like_any_anchor_when_such_ground_exists_and_its_inputs_come_last() {
+        let s = Space { high: true, ..space() };
+        let acts = actions(&s);
+        let mut t = town(&s);
+        let hi = |m: &[bool], ty| m[build_index(&s, ty, A_HIGH).unwrap()];
+        let m = mask(&acts, &t);
+        assert!(!hi(&m, 0) && !hi(&m, 1));
+        t.anchors[A_HIGH] = true;
+        let m = mask(&acts, &t);
+        // Type 0 affordable: offered; type 1 not affordable: not.
+        assert!(hi(&m, 0) && !hi(&m, 1));
+        t.one_only = vec![true, false];
+        assert!(!hi(&mask(&acts, &t), 0));
+        (t.one_only, t.wall) = (vec![false, false], vec![true, false]);
+        assert!(!hi(&mask(&acts, &t), 0));
+        // Its inputs.
+        (t.high_dist, t.high_free10, t.high_free40, t.high_own10) = (150, 441, 0, 5);
+        let o = observe(&s, &t);
+        let n = obs_names(&s);
+        assert_eq!(o.len(), n.len());
+        assert_eq!(n.len(), obs_names(&space()).len() + 5);
+        let at = |name: &str| o[n.iter().position(|x| x == name).unwrap()];
+        assert_eq!((at("anchor:high"), at("dist:high"), at("free10:high"), at("free40:high"), at("own10:high")), (1.0, 1.5, 1.0, 0.0, 0.1));
+    }
+
+    #[test]
+    fn a_high_failure_is_its_own_not_every_anchor_s() {
+        let mut f = Failures::default();
+        // No tile in home for any anchor: high is not taken out by it.
+        f.remember(3, None, FailKey { from: None, gone: 0, kin: 0 }, 100);
+        assert!(f.known(3, A_KEEP, Some((1, 1)), 0, 0, 200));
+        assert!(!f.known(3, A_HIGH, None, 0, 0, 200));
+        // No tile on high ground: only high is taken out, until a building goes or time passes.
+        let mut f = Failures::default();
+        f.remember(3, Some(A_HIGH), FailKey { from: None, gone: 0, kin: 0 }, 100);
+        assert!(f.known(3, A_HIGH, None, 0, 0, 200));
+        assert!(!f.known(3, A_KEEP, Some((1, 1)), 0, 0, 200));
+        assert!(!f.known(3, A_HIGH, None, 1, 0, 200));
+        f.remember(3, Some(A_HIGH), FailKey { from: None, gone: 0, kin: 0 }, 100);
+        assert!(!f.known(3, A_HIGH, None, 0, 0, 100 + FORGET_AFTER));
+    }
+
+    #[test]
+    fn high_ground_is_every_large_unreached_region_nearest_to_home_first() {
+        // A 40 x 30 map: region 1 (x < 10) reached; region 2 (x 10..30: 600 tiles) not reached;
+        // region 3 (x 30..40, y < 25: 250 tiles) not reached but too small; region 0 (the rest of
+        // x 30..40) not walkable.
+        let cells = |reach1: bool| {
+            (0..30).flat_map(move |y| {
+                (0..40).map(move |x| {
+                    let r = if x < 10 { 1 } else if x < 30 { 2 } else if y < 25 { 3 } else { 0 };
+                    (x, y, r as i64, r == 1 && reach1)
+                })
+            })
+        };
+        let v = high_tiles(cells(true), (0, 0));
+        assert_eq!(v.len(), 600);
+        assert!(v.iter().all(|&(x, _)| (10..30).contains(&x)));
+        // Nearest to home first (Chebyshev, then y, then x).
+        assert_eq!(&v[..3], &[(10, 0), (10, 1), (10, 2)]);
+        assert_eq!(v[10], (10, 10));
+        assert_eq!(v[11], (11, 0));
+        // Every large region alike.
+        let big3 = (0..30).flat_map(|y| (0..60).map(move |x| (x, y, if x < 10 { 1 } else if x < 30 { 2 } else { 3 }, x < 10)));
+        assert_eq!(high_tiles(big3, (0, 0)).len(), 600 + 900);
+        // Nothing reached (no keep): no high ground.
+        assert!(high_tiles(cells(false), (0, 0)).is_empty());
+    }
+
+    /// A game's decisions on made-up logits and masks: each (action, dropped, flags, mask), and the
+    /// stream's next number after the game. Actions 2 and 5 stand for builds that find no tile.
+    fn play(seed: u64, n: u64, greedy: bool, force: Option<Force>) -> (Vec<(usize, u8, u8, Vec<bool>)>, u64) {
+        let mut rng = Rng(seed);
+        let mut out = Vec::new();
+        for d in 0..n {
+            let logits: Vec<f32> = (0..8).map(|i| ((d * 7 + i * 3) % 5) as f32 * 0.7).collect();
+            let mut mask: Vec<bool> = (0..8).map(|i| (d + i) % 4 != 0 || i == 0).collect();
+            let f = force.filter(|f| f.k == d);
+            let (a, dropped, flags) = draw(&logits, &mut mask, &mut rng, greedy, f.map(|f| f.a), |a, _, _| a != 2 && a != 5);
+            if let Some(seed) = f.and_then(|f| f.reseed) {
+                rng = Rng(seed);
+            }
+            out.push((a, dropped, flags, mask));
+        }
+        (out, rng.next_u64())
+    }
+
+    #[test]
+    fn forcing_the_action_the_game_would_draw_anyway_changes_nothing_but_the_forced_flag() {
+        for greedy in [false, true] {
+            let (base, next) = play(11, 40, greedy, None);
+            let mut tried = 0;
+            for k in 0..40u64 {
+                let (a, dropped, flags, _) = base[k as usize].clone();
+                if dropped > 0 {
+                    continue; // (a draw that dropped builds took more than one number)
+                }
+                tried += 1;
+                let (forced, next2) = play(11, 40, greedy, Some(Force { k, a, reseed: None }));
+                assert_eq!(next2, next);
+                for (i, (b, f)) in base.iter().zip(&forced).enumerate() {
+                    let want_flags = if i as u64 == k { flags | FLAG_FORCED } else { b.2 };
+                    assert_eq!((b.0, b.1, want_flags, &b.3), (f.0, f.1, f.2, &f.3), "k {k} decision {i}");
+                }
+            }
+            assert!(tried > 10, "{tried}");
+        }
+    }
+
+    #[test]
+    fn a_force_that_is_not_possible_is_drawn_as_usual_and_flagged() {
+        let (base, next) = play(3, 20, false, None);
+        // Action 2 never finds a tile; at decision 5 action 3 is masked; 99 is not in the list.
+        assert!(!base[5].3[3]);
+        for a in [2, 3, 99] {
+            let (f, next2) = play(3, 20, false, Some(Force { k: 5, a, reseed: None }));
+            assert_eq!(next2, next);
+            for (i, (b, g)) in base.iter().zip(&f).enumerate() {
+                let want = if i == 5 { b.2 | FLAG_FORCE_NOT_POSSIBLE } else { b.2 };
+                assert_eq!((b.0, b.1, want, &b.3), (g.0, g.1, g.2, &g.3), "a {a} decision {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_forced_other_action_is_taken_and_reseed_restarts_the_stream_after_it() {
+        let (base, _) = play(9, 30, false, None);
+        let other = (1..8).find(|&i| i != base[4].0 && base[4].3[i] && i != 2 && i != 5).unwrap();
+        let (f, _) = play(9, 30, false, Some(Force { k: 4, a: other, reseed: None }));
+        assert_eq!((f[4].0, f[4].2), (other, FLAG_FORCED));
+        assert_eq!(&f[..4], &base[..4]);
+        if base[4].1 == 0 {
+            // (Same numbers after K; here logits and masks do not depend on what was taken.)
+            assert_eq!(&f[5..], &base[5..]);
+        }
+        // With reseed: after decision K the game of a stream started from S.
+        let (r, next) = play(9, 30, false, Some(Force { k: 4, a: other, reseed: Some(77) }));
+        assert_eq!(&r[..5], &f[..5]);
+        let mut rng = Rng(77);
+        for (d, rec) in r.iter().enumerate().skip(5) {
+            let logits: Vec<f32> = (0..8).map(|i| ((d as u64 * 7 + i * 3) % 5) as f32 * 0.7).collect();
+            let mut mask: Vec<bool> = (0..8).map(|i| (d as u64 + i) % 4 != 0 || i == 0).collect();
+            let (a, dropped, flags) = draw(&logits, &mut mask, &mut rng, false, None, |a, _, _| a != 2 && a != 5);
+            assert_eq!((a, dropped, flags, &mask), (rec.0, rec.1, rec.2, &rec.3));
+        }
+        assert_eq!(rng.next_u64(), next);
     }
 
     #[test]
