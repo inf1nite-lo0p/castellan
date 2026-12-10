@@ -412,3 +412,42 @@ class MoodStep(unittest.TestCase):
             self.assertEqual(self.run_with(tmp, noise).mood_step()["moved"], {})
         with tempfile.TemporaryDirectory() as tmp:
             self.assertEqual(self.run_with(tmp, noise[:16]).mood_step()["moved"], {})
+
+
+@unittest.skipIf(torch is None, "torch is not installed here")
+class MoodVector(unittest.TestCase):
+    def test_without_spikes_it_is_the_draw_it_always_was(self):
+        import numpy as np
+        from shctrain import rl
+        st = {"moods": 0.5, "moody": 0.25}
+        some = 0
+        for seed in range(8_000_000, 8_000_200):
+            rng = np.random.default_rng(seed)
+            old = None if rng.random() >= 0.25 else (rng.standard_normal(150) * 0.5).astype(np.float32)
+            new = rl.mood_vector(seed, 150, 12, st, 7)
+            self.assertEqual(old is None, new is None)
+            if old is not None:
+                some += 1
+                self.assertTrue(np.array_equal(old, new))
+        self.assertGreater(some, 20)
+
+    def test_spikes_are_the_seeds_own_and_only_from_their_round_on(self):
+        import numpy as np
+        from shctrain import rl
+        plain = {"moods": 0.5, "moody": 1.0}
+        st = {**plain, "mood_spikes": 2, "mood_spike": 2.5, "mood_spiky": 0.5, "mood_spikes_from": 100}
+        spiked, where = 0, set()
+        for seed in range(400):
+            base = rl.mood_vector(seed, 150, 12, plain, 100)
+            self.assertTrue(np.array_equal(rl.mood_vector(seed, 150, 12, st, 99), base))      # (an older round's game: as it was)
+            m = rl.mood_vector(seed, 150, 12, st, 100)
+            self.assertTrue(np.array_equal(m, rl.mood_vector(seed, 150, 12, st, 250)))        # (the seed's own)
+            d = np.nonzero(m != base)[0]
+            if len(d):
+                spiked += 1
+                self.assertEqual(len(d), 2)
+                self.assertTrue((d >= 12).all())                                              # (middle groups only)
+                self.assertTrue(np.allclose((m - base)[d], 2.5, atol=1e-5))
+                where.update(d.tolist())
+        self.assertTrue(150 < spiked < 250)             # (about half of the mood games)
+        self.assertGreater(len(where), 120)             # (any group's turn comes)

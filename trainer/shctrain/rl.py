@@ -75,6 +75,12 @@ DEFAULTS = {"every": 100, "home": 100, "hidden": 256, "games": 128, "lr": 3e-4, 
             # clear (|z| >= mood_z) has its own number moved mood_step logits a point-per-logit of
             # slope, at most mood_cap a round. Every group is treated alike; none is named.
             "mood_step": 0.0, "mood_cap": 0.02, "mood_z": 3.0, "mood_rounds": 22,
+            # mood_spikes: in a share mood_spiky of the mood games, this many groups of moves (drawn
+            # uniformly among the middle groups: a build's type, a good bought or sold, ...) lean
+            # mood_spike logits more, all game: a game with much more of one random thing, which a
+            # small lean on a rarely chosen group never gives. From round mood_spikes_from on (so
+            # an older game's mood is still what it was). 0: none.
+            "mood_spikes": 0, "mood_spike": 0.0, "mood_spiky": 0.5, "mood_spikes_from": 0,
             # beta: the count weight (with tree; learn.Policy, tree.py): 1 the number of moves a
             # kind has counts in full (as without it), 0 every kind of move starts alike.
             "beta": 1.0,
@@ -228,6 +234,23 @@ def what_it_did(spec, g):
 
 
 TAX_R10 = [-10, -8, -6, 0, 6, 8, 10, 12, 14, 16, 18, 20]    # gold a person a month in tenths, tax levels 0..11
+
+
+def mood_vector(seed, n, nk, st, round_no):
+    """The mood of the game with this seed, played in round round_no (None: plain play): one lean
+    in logits for each group of moves (nk kinds, then the middle groups), the same all game. Drawn
+    from the seed alone, so a game played again, or looked at later, has the same."""
+    spread = st.get("moods") or 0
+    if not (n and spread):
+        return None
+    rng = np.random.default_rng(seed)
+    if rng.random() >= st.get("moody", 0.5):
+        return None
+    m = rng.standard_normal(n) * spread
+    k, size = int(st.get("mood_spikes") or 0), float(st.get("mood_spike") or 0)
+    if k and size and n > nk and round_no >= int(st.get("mood_spikes_from") or 0) and rng.random() < st.get("mood_spiky", 0.5):
+        m[nk + rng.choice(n - nk, size=min(k, n - nk), replace=False)] += size
+    return m.astype(np.float32)
 
 
 def safely(f, *args):
@@ -508,35 +531,27 @@ class Run:
         return {**st, "body.0.weight": torch.cat([w, torch.zeros(w.shape[0], want - w.shape[1], device=w.device)], 1)}, True
 
     def mood_of(self, seed):
-        """The mood of the game with this seed (None: his plain play): one number for each group
-        of moves, the same all game. Drawn from the seed, so a game played again has the same."""
-        n, spread = self.policy.moods(), self.st.get("moods") or 0
-        if not (n and spread):
-            return None
-        rng = np.random.default_rng(seed)
-        if rng.random() >= self.st.get("moody", 0.5):
-            return None
-        return (rng.standard_normal(n) * spread).astype(np.float32)
-
-    def mood_slopes(self, games, spread, ridge=1.0):
-        """The score's slope along each group's lean, from mood games: games [(seed, score above
-        the round's plain mean)]. -> (points a logit [n], z [n]); None with too few games."""
+        """The mood of the game with this seed, played now (mood_vector; None: his plain play)."""
         n = self.policy.moods()
+        return mood_vector(seed, n, self.policy.kind.out_features, self.st, self.round) if n else None
+
+    def mood_slopes(self, games, ridge=1.0):
+        """The score's slope along each group's lean, from mood games: games [(round, seed, score
+        above the round's plain mean)]. -> (points a logit [n], z [n]); None with too few games."""
+        n, nk = self.policy.moods(), self.policy.kind.out_features
         if len(games) < 3 * n:
             return None
         Z = np.empty((len(games), n + 1))
         Z[:, n] = 1.0
-        for i, (seed, _) in enumerate(games):
-            rng = np.random.default_rng(seed)
-            rng.random()                                    # (mood_of's first draw: is it a mood game)
-            Z[i, :n] = rng.standard_normal(n)
-        y = np.array([s for _, s in games], dtype=np.float64)
-        G = Z.T @ Z + ridge * np.eye(n + 1)
+        for i, (rd, seed, _) in enumerate(games):
+            Z[i, :n] = mood_vector(seed, n, nk, {**self.st, "moody": 2.0}, rd)     # (it was a mood game: the log says so)
+        y = np.array([s for _, _, s in games], dtype=np.float64)
+        G = Z.T @ Z + ridge * np.eye(n + 1) / max(self.st.get("moods") or 1.0, 1e-6) ** 2
         inv = np.linalg.inv(G)
         b = inv @ Z.T @ y
         e = y - Z @ b
         se = np.sqrt(np.diag(inv) * e.var() * len(y) / max(len(y) - n - 1, 1))
-        return b[:n] / spread, b[:n] / se[:n]
+        return b[:n], b[:n] / se[:n]
 
     def mood_step(self):
         """The game-level step (DEFAULTS "mood_step"): moves the groups' own numbers along the
@@ -561,8 +576,8 @@ class Run:
         for rd, _, s, mood in self.moodlog:
             if not mood:
                 plain.setdefault(rd, []).append(s)
-        games = [(seed, s - float(np.mean(plain[rd]))) for rd, seed, s, mood in self.moodlog if mood and rd in plain]
-        fit = self.mood_slopes(games, spread)
+        games = [(rd, seed, s - float(np.mean(plain[rd]))) for rd, seed, s, mood in self.moodlog if mood and rd in plain]
+        fit = self.mood_slopes(games)
         if fit is None:
             return {"games": len(games), "moved": {}}
         slope, z = fit
