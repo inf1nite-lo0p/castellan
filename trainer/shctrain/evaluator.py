@@ -83,6 +83,10 @@ class Result:
         self.checks = {t: self._town(s) for t, s in sorted(snaps.items())}
         end = self.checks[self.end]
         self.gold, self.people = end["gold"], end["people"]
+        # The army figure at the end (the agent's `army`, in every snapshot with `policy army on`;
+        # None without): {"post", "post_id", "posts", "idle", "people", "gold", "price", "price_table",
+        # "troops", "on_way", "cap", "archers", "last"}.
+        self.army = snaps[self.end].get("army")
         self.stock = end["stock"]
         self.buildings = snaps[self.end].get("buildings", [])
         # Each building's workers over the game (the agent's `works`): [kind, x, y, good, delivered,
@@ -135,7 +139,7 @@ class Result:
         idle = [[b[2], b[3], b[4]] for b in snap.get("buildings", []) if b[1] == 1 and len(b) >= 8 and b[7] < b[6]]
         # "ledger": each good by cause so far (start, made, bought, sold, built, used): the agent's account.
         return {"gold": st["gold"], "people": st["people"], "housing": st["housing"], "stock": st["stock"], "idle": idle,
-                "ledger": snap.get("ledger") or {}, "work_speed": pop.get("work_speed"),
+                "ledger": snap.get("ledger") or {}, "work_speed": pop.get("work_speed"), "army": snap.get("army"),
                 "popularity": {k: pop.get(k) for k in ("food", "tax", "crowding", "fear", "religion", "ale")}}
 
     @property

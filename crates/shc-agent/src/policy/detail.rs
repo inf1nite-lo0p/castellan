@@ -28,12 +28,15 @@
 //!   tile). A free 3x3 spot is a 3x3 of open tiles inside home, counted by its corner tile (each
 //!   spot once). It stands in for "the game allows a 3x3 building here", which costs ~25 us a tile
 //!   to ask; `policy spotcheck TYPE` measures how often the two agree.
+//! * `high` (with it on): the same per-anchor numbers for its tile, the high ground's tile nearest
+//!   to home, but its free spots are counted on the high ground (all 9 tiles of the 3x3 on it)
+//!   within 10 and 40 tiles of that tile, not in home: that ground is where its builds go.
 
 use std::time::Instant;
 
 use shc_core::addresses::Layout;
 
-use super::core::{Space, Town, Window, PLACE_ANCHORS};
+use super::core::{Space, Town, Window, A_HIGH, PLACE_ANCHORS};
 use super::{Anchors, Game, Stats};
 use crate::land;
 
@@ -167,8 +170,9 @@ impl HomeScan {
     }
 }
 
-/// One pass over home: the free spots, and the stone, iron and free farm tiles.
-fn scan(home: (i32, i32), r: i32) -> (HomeScan, [i64; 3]) {
+/// One pass over home: the free spots, and the stone, iron and free farm tiles. A tile that is not
+/// `inside` is not open (home: every tile; `high`: its ground only).
+fn scan(home: (i32, i32), r: i32, inside: &dyn Fn(i32, i32) -> bool) -> (HomeScan, [i64; 3]) {
     let (x0, y0) = ((home.0 - r).max(0), (home.1 - r).max(0));
     let (x1, y1) = ((home.0 + r).min(land::SIZE - 1), (home.1 + r).min(land::SIZE - 1));
     let (w, h) = ((x1 - x0 + 1).max(0), (y1 - y0 + 1).max(0));
@@ -189,7 +193,7 @@ fn scan(home: (i32, i32), r: i32) -> (HomeScan, [i64; 3]) {
                 ground[1] += (f & land::F_IRON != 0) as i64;
                 let g = land::ground(x, y);
                 ground[2] += ((g == 16 || g == 128) && bld == 0) as i64;
-                is = bld == 0 && land::walk(x, y) != 0;
+                is = bld == 0 && land::walk(x, y) != 0 && inside(x, y);
             }
             row += is as i32;
             sat[(j + 1) as usize * n + (i + 1) as usize] = sat[j as usize * n + (i + 1) as usize] + row;
@@ -315,7 +319,7 @@ pub(super) fn read(l: &Layout, player: u32, sp: &Space, game: &mut Game, r_home:
         lap(stats, 4);
         return;
     };
-    let (hs, ground) = scan(home, r_home);
+    let (hs, ground) = scan(home, r_home, &|_, _| true);
     [t.stone_home, t.iron_home, t.farm_home] = ground;
     lap(stats, 1);
 
@@ -329,6 +333,13 @@ pub(super) fn read(l: &Layout, player: u32, sp: &Space, game: &mut Game, r_home:
         t.free10[a] = hs.count(ax, ay, 10);
         t.free40[a] = hs.count(ax, ay, 40);
         t.own10[a] = b.iter().filter(|r| (r[1] - ax as i64).abs().max((r[2] - ay as i64).abs()) <= 10).count() as i64;
+    }
+    if let (true, Some((ax, ay)), Some(high)) = (sp.has_high(), anchors[A_HIGH], game.high.as_ref()) {
+        t.high_dist = ((ax - home.0).abs().max((ay - home.1).abs())) as i64;
+        let (hs, _) = scan((ax, ay), 42, &|x, y| high.contains(x, y));
+        t.high_free10 = hs.count(ax, ay, 10);
+        t.high_free40 = hs.count(ax, ay, 40);
+        t.high_own10 = b.iter().filter(|r| (r[1] - ax as i64).abs().max((r[2] - ay as i64).abs()) <= 10).count() as i64;
     }
     lap(stats, 2);
 
@@ -367,7 +378,7 @@ fn people(l: &Layout, player: u32, t: &mut Town) {
 /// placed at each of the spot's corners and its centre in turn: for each, how often the two
 /// agree. Game thread.
 pub(super) fn spotcheck(l: &Layout, player: u32, home: (i32, i32), r: i32, ty: i32, step: i32) -> String {
-    let (hs, _) = scan(home, r);
+    let (hs, _) = scan(home, r, &|_, _| true);
     let spot = |cx: i32, cy: i32| hs.count(cx, cy, 0) > 0;
     // (the stand-in spot's corner for a game tile at (x, y), for each way the tile may sit in it)
     let ways: [(&str, i32, i32); 5] = [("top_left", 0, 0), ("top_right", -2, 0), ("bottom_left", 0, -2), ("bottom_right", -2, -2), ("centre", -1, -1)];

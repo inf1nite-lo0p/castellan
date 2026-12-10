@@ -7,6 +7,7 @@
 //! in game modes confirmed to be offline: the agent refuses to act in a multiplayer game.
 
 mod actions;
+mod army;
 mod building;
 mod gamethread;
 mod ledger;

@@ -14,7 +14,8 @@ then fixed-size records:
     u32 tick, i32 gold, i32 people, u32 action, f32 logp, u8 source (0 policy, 1 teacher, 2 teacher
     "nothing"), u8 accepted, u16 refusal code (REFUSALS), i16 x, i16 y (a build's tile, else -1),
     u8 dropped (builds drawn and dropped for want of a tile), u8 flags (1 greedy, 2 outside home,
-    4 not its anchor's exact tile), u16 anchor_off (a build's tiles from its anchor's resolved tile
+    4 not its anchor's exact tile, 8 forced by `policy force`: not a draw, 16 `policy force` named
+    this decision but its action was not possible: drawn as usual), u16 anchor_off (a build's tiles from its anchor's resolved tile
     to where it went: a teacher build's distance from the recorded action's tile, 0 for a policy
     build; 0xFFFF not a build; always 0 in version 1 files, read as None), f32 obs[n_obs], mask bytes (action i allowed = bit
     i % 8 of byte i // 8), zero padding to a multiple of 4.

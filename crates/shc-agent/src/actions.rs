@@ -633,6 +633,10 @@ impl Action {
                 if nature & 4 != 0 {
                     o = o.raw("traffic", &crate::nature::traffic_json());
                 }
+                // The army figure (army.rs), with `policy army on` only.
+                if crate::policy::army_on() {
+                    o = o.raw("army", &crate::army::json(&crate::army::read(l, player)));
+                }
                 // The economy tables (econ.rs, people.rs, events.rs).
                 for (i, name) in ECON_OPTIONS.iter().enumerate() {
                     if econ & (1 << i) == 0 {
