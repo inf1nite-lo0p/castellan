@@ -274,11 +274,16 @@ def clone_any(policy, opt, obs, mask, ok, size=2048):
     return loss_sum / n, hit / n
 
 
+HALVINGS = 4            # how often a round may halve its pace after a step that went past the limit
+
+
 def improve(policy, critic, opt, b, epochs=10, size=512, clip=0.2, entropy=0.01, target_kl=0.03, vopt=None):
     """PPO on one batch of fresh games: many small steps over it (epochs passes in pieces of
     `size` decisions). The distance from the policy that played (measured over the whole
-    batch) is checked after every step: the step that takes it past target_kl is undone and
-    the policy stops learning there, so a round never ends further away than target_kl.
+    batch) is checked after every step: the step that takes it past target_kl is undone, so a
+    round never ends further away than target_kl. An undone step is tried again at half the
+    pace (up to HALVINGS times in a round: a step too long for the limit must not end the
+    round's learning at its first step); after that the policy stops learning there.
     vopt: the value network's own optimiser. With it the value network learns apart from the
     policy (opt then holds the policy alone): it is not undone with the policy's step and goes
     on for all the passes after the policy has stopped. Without it one optimiser holds both
@@ -286,7 +291,8 @@ def improve(policy, critic, opt, b, epochs=10, size=512, clip=0.2, entropy=0.01,
     import copy
     n = len(b["obs"])
     adv = (b["adv"] - b["adv"].mean()) / (b["adv"].std() + 1e-8)
-    info, steps, moved, over = {}, 0, 0.0, False
+    info, steps, moved, over, halved = {}, 0, 0.0, False, 0
+    pace = [g["lr"] for g in opt.param_groups]
     nets = (policy, opt) if vopt else (policy, critic, opt)
     mood = b.get("mood")
     at = lambda idx: None if mood is None else mood[idx]
@@ -343,6 +349,11 @@ def improve(policy, critic, opt, b, epochs=10, size=512, clip=0.2, entropy=0.01,
             if now > target_kl:
                 for x, st in zip(nets, before):
                     x.load_state_dict(st)
+                if halved < HALVINGS:
+                    halved += 1
+                    for g, lr in zip(opt.param_groups, pace):
+                        g["lr"] = lr * 0.5 ** halved
+                    continue
                 over = True
                 if not vopt:
                     break
@@ -360,7 +371,9 @@ def improve(policy, critic, opt, b, epochs=10, size=512, clip=0.2, entropy=0.01,
         r = torch.exp(policy.dist(b["obs"], b["mask"], at(everything)).log_prob(b["action"]) - b["logp"])
         info["clipped"] = ((r - 1).abs() > clip).float().mean().item()
     info["grad"] = float(sum((p.grad ** 2).sum() for p in policy.parameters() if p.grad is not None) ** 0.5)
-    info.update(kl=moved, epochs=passes or epoch + 1, steps=steps)
+    for g, lr in zip(opt.param_groups, pace):       # (the pace is the round's own again)
+        g["lr"] = lr
+    info.update(kl=moved, epochs=passes or epoch + 1, steps=steps, halved=halved)
     return info
 
 
