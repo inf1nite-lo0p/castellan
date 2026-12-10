@@ -64,6 +64,8 @@ struct Item {
     extra: Box<[Box<str>]>,
     /// A game a network played: its opening ("" else).
     opening: Box<str>,
+    /// A practice game (not his own play).
+    practice: bool,
     gold: i64,
     people: i64,
     peak: Option<i64>,
@@ -78,6 +80,8 @@ pub struct Browser {
     source: Source,
     query: String,
     min_score: f64,
+    /// Practice games listed too (off: only his own games).
+    practice: bool,
     sort: (Col, bool),
     list: Vec<Item>,
     /// The scales in the list, the most rows first (more than one: scores sort within each).
@@ -145,6 +149,7 @@ impl Browser {
             source: Source::All,
             query: String::new(),
             min_score: 0.0,
+            practice: false,
             sort: (Col::Score, true),
             list: Vec::new(),
             scales: Vec::new(),
@@ -179,7 +184,7 @@ impl Browser {
     /// (the list is made again at most every 4 s for them: it is tens of thousands of rows, and
     /// a running search logs a game about every second).
     fn rebuild(&mut self, cat: &Catalog) -> bool {
-        let key = (cat.gen, self.source.clone(), self.query.clone(), self.min_score.to_bits(), self.sort);
+        let key = (cat.gen, self.source.clone(), self.query.clone(), self.min_score.to_bits() ^ self.practice as u64, self.sort);
         if self.built.as_ref() == Some(&key) {
             return false;
         }
@@ -213,6 +218,7 @@ impl Browser {
                     scale: cat.scale(&f.run),
                     extra: Box::new([]),
                     opening: "".into(),
+                    practice: false,
                     gold: f.gold,
                     people: f.people,
                     peak: f.peak,
@@ -232,10 +238,12 @@ impl Browser {
                 continue;
             }
             let scale = cat.scale(&r.name);
-            for g in r.games.iter().filter(|g| g.id >= 0) {
+            // Practice games only when asked for (they are not his own play).
+            for g in r.games.iter().filter(|g| g.id >= 0 && (self.practice || !g.practice)) {
                 let m = r.milestones.get(&g.id);
                 let best = r.best == Some(g.id);
                 let title = match (m, best) {
+                    _ if g.practice => format!("practice, from game {}: {}", commas(g.parent as i64), g.ops),
                     (Some(m), _) => m.why.clone(),
                     (None, true) => "the run's best".to_string(),
                     _ if g.ops.starts_with("round ") => g.ops.to_string(),
@@ -252,6 +260,7 @@ impl Browser {
                     scale: scale.clone(),
                     extra: g.extra.clone(),
                     opening: g.opening.clone(),
+                    practice: g.practice,
                     gold: g.gold as i64,
                     people: g.people as i64,
                     peak: Some(g.peak as i64),
@@ -449,6 +458,7 @@ impl Browser {
         }
         ui.horizontal(|ui| {
             ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Search: game number, 'most gold', 'bread', 'aim_food', an opening...").desired_width(ui.available_width() - 150.0));
+            ui.checkbox(&mut self.practice, RichText::new("practice").color(DIM)).on_hover_text("Also list practice games: his games played again with one decision forced (not his own play; marked [practice])");
             ui.label(RichText::new("score ≥").color(DIM)).on_hover_text("On each run's own scale");
             ui.add(egui::DragValue::new(&mut self.min_score).range(0.0..=100_000.0).speed(0.5).max_decimals(1));
         });
@@ -573,11 +583,14 @@ impl Browser {
                     }
                 }
                 // A row on another scale than the list's first says which.
-                let tag = if first.as_ref().is_some_and(|f| !f.same(&it.scale)) { format!("[{}] ", it.scale.short) } else { String::new() };
+                let mut tag = if first.as_ref().is_some_and(|f| !f.same(&it.scale)) { format!("[{}] ", it.scale.short) } else { String::new() };
+                if it.practice {
+                    tag.insert_str(0, "[practice] ");
+                }
                 let star = if it.saved { "★ " } else { "" };
                 let when = it.when.map(|t| format!("{}  ", win::local_time(t))).unwrap_or_default();
                 let tail = format!("{tag}{star}{when}{}", short(&it.title));
-                p.text(egui::pos2(x + 10.0, y), Align2::LEFT_CENTER, tail, FontId::proportional(13.0), if it.kind == Kind::Game { DIM } else { FG });
+                p.text(egui::pos2(x + 10.0, y), Align2::LEFT_CENTER, tail, FontId::proportional(13.0), if it.practice { BAD.gamma_multiply(0.8) } else if it.kind == Kind::Game { DIM } else { FG });
                 if resp.clicked() {
                     open = Some(it.key.clone());
                 }
@@ -606,13 +619,19 @@ impl Browser {
                 ui.label(RichText::new(format!("game {}", commas(g))).color(DIM));
             }
             if let (Some(run), Some(p)) = (&st.run, st.parent) {
-                if ui.link(format!("changed from game {}", commas(p))).on_hover_text("Open the game this plan was made from").clicked() {
+                let (text, tip) = if st.practice { (format!("practice: played from game {}", commas(p)), "Open the game this practice game was played again from") } else { (format!("changed from game {}", commas(p)), "Open the game this plan was made from") };
+                if ui.link(text).on_hover_text(tip).clicked() {
                     self.open(Key::Game(run.clone(), p), cat.clone(), wake(ctx));
                     self.scroll_to = true;
                 }
             }
             ui.label(RichText::new(&st.source).color(DIM).small());
         });
+        if st.practice {
+            if let Some(n) = st.notes.first() {
+                ui.label(RichText::new(n).color(RESEARCH));
+            }
+        }
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             let fig = |ui: &mut egui::Ui, label: &str, value: String, c: Color32| {
@@ -1135,6 +1154,9 @@ mod tests {
             fixture(&root, "ppl", Some(json!({"goal": "people", "army": false})), &[
                 json!({"id": 0, "score": [32.24, 59, 98], "what": "round 0 · 2 moves", "genome": {"timed": [[10, ["build", 54, 1, 1]], [20, ["build", 51, 1, 1]]]}}),
                 json!({"id": 1, "score": [50.0, 3000, 152], "what": "round 0 · 1 moves", "genome": {"timed": [[10, ["build", 56, 1, 1]]]}}),
+                // A practice game: the best score of all, but not his own play.
+                json!({"id": 2, "round": 0, "score": [80.0, 10, 243], "what": "round 0 · 1 moves", "ops": ["branch"], "parent": null, "genome": {"timed": [[10, ["build", 56, 1, 1]]]},
+                       "branch": {"of": 1, "k": 4, "tick": 400, "a": 7, "action": "build 56 #2", "drawn": "nothing", "reseed": 99, "forced": true, "not_possible": false}}),
             ]),
             fixture(&root, "arm", Some(json!({"army": true, "score": block("army")})), &[
                 json!({"id": 0, "score": [16.0, 1280, 26], "army": {"archers": 16, "post": 1, "short": "gold"}}),
@@ -1183,6 +1205,20 @@ mod tests {
         assert_eq!(label("fut"), ("castle points".into(), Some(250.0)));
         assert_eq!(cat.scale("wlth").parts.iter().map(|p| p.label.as_str()).collect::<Vec<_>>(), vec!["people", "gold", "goods value"]);
 
+        // Practice games: kept by the index (through its cache), never in the list unless asked
+        // for, never in the charts' figures or the openings.
+        let ppl = cat.run("ppl").unwrap();
+        assert_eq!(ppl.games.iter().map(|g| (g.id, g.practice, g.parent)).collect::<Vec<_>>(), vec![(0, false, -1), (1, false, -1), (2, true, 1)]);
+        assert_eq!(crate::openings::from_rows(&ppl.games)[0].n(), 2);
+        let ch = crate::train::charts_for("ppl", None, &ppl.games);
+        assert_eq!((ch.games, ch.best.0), (2, 50.0));
+        b.practice = true;
+        b.source = Source::Run("ppl".into());
+        b.built = None;
+        b.rebuild(&cat);
+        assert_eq!(rows(&b, "ppl").iter().map(|r| (r.0, r.1)).collect::<Vec<_>>(), vec![(2, Some(80.0)), (1, Some(50.0)), (0, Some(32.24))]);
+        assert!(b.list.iter().find(|it| it.game == Some(2)).unwrap().title.starts_with("practice, from game 1"));
+        b.practice = false;
         // All of them: never ranked as one. Each scale's rows together (the scale with the most
         // rows first), best first within it.
         b.source = Source::All;

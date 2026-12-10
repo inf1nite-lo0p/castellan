@@ -142,7 +142,7 @@ pub fn round_of(what: &str) -> Option<i64> {
 /// A run's rounds of openings worked out from its index (games with an opening and a round).
 pub fn from_rows(rows: &[crate::runs::GameRow]) -> Vec<Round> {
     let mut by: Vec<(i64, Vec<(&str, f64)>, i64)> = Vec::new();
-    for g in rows.iter().filter(|g| g.id >= 0 && !g.opening.is_empty()) {
+    for g in rows.iter().filter(|g| g.id >= 0 && !g.practice && !g.opening.is_empty()) {
         let Some(r) = round_of(&g.ops) else { continue };
         match by.iter_mut().find(|x| x.0 == r) {
             Some(x) => {
@@ -257,6 +257,7 @@ mod tests {
             checks: [[-1; 2]; crate::runs::CHECKS],
             extra: Box::new([]),
             opening: opening.into(),
+            practice: false,
         };
         let r = from_rows(&[g(0, 0, "A", 1.0), g(1, 0, "B", 3.0), g(2, 0, "A", 5.0), g(3, 1, "A", 2.0)]);
         assert_eq!(r.len(), 2);

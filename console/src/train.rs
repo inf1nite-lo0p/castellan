@@ -201,7 +201,8 @@ impl Deep {
 /// A run's log charts, from its index. Games that lack a figure (older logs) add no point there.
 pub fn deep_of(games: Arc<Vec<runs::GameRow>>, rechecks: &[(f64, bool)]) -> Deep {
     let mut d = Deep::default();
-    let rows: Vec<&runs::GameRow> = games.iter().filter(|g| g.id >= 0).collect();
+    // (His own games: practice games are not his play.)
+    let rows: Vec<&runs::GameRow> = games.iter().filter(|g| g.id >= 0 && !g.practice).collect();
     let n = rows.len();
     let thin = n.div_ceil(1200).max(1);
     // A moving average over the last 300 games that have the figure.
@@ -418,6 +419,9 @@ pub struct Round {
     pub post: f64,
     pub idle: f64,
     pub short: Option<[f64; 3]>,
+    /// Practice games of the round (branches): how many, how many were forced as asked, how many
+    /// could not be (no tile), and their mean score. Not in `mean`.
+    pub branches: Option<[f64; 4]>,
 }
 
 /// rounds.jsonl. A line that does not read (the last one while it is being written) is passed
@@ -457,6 +461,7 @@ pub fn read_rounds(text: &str) -> Vec<Round> {
                 people: num("people"),
                 post: num("post"),
                 idle: num("idle"),
+                branches: v["branches"].as_object().map(|m| ["n", "forced", "not_possible", "mean"].map(|k| m.get(k).and_then(|x| x.as_f64()).unwrap_or(f64::NAN))),
                 short: v["short"].as_object().map(|m| ["post", "gold", "people"].map(|k| m.get(k).and_then(|x| x.as_f64()).unwrap_or(0.0))),
             })
         })
@@ -735,7 +740,7 @@ fn plan_ops<'a>(ops: impl Iterator<Item = &'a str>) -> Vec<String> {
 fn from_index(games: &[runs::GameRow]) -> Vec<Row> {
     games
         .iter()
-        .filter(|g| g.id >= 0)
+        .filter(|g| g.id >= 0 && !g.practice)
         .map(|g| Row { id: g.id as f64, time: 0.0, score: g.score as f64, gold: g.gold as f64, people: g.people as f64, peak: g.peak as f64, got: false, got_code: 0, cells: 0.0, ops: if g.ops.starts_with("round ") { Vec::new() } else { plan_ops(g.ops.split(' ')) } })
         .collect()
 }
@@ -928,7 +933,7 @@ mod tests {
                 checks[k] = [100 * p, *p];
             }
         }
-        runs::GameRow { id, off: 0, len: 0, score, gold: 0, people: 0, peak: 0, failed, parent: -1, ops: "".into(), steps, act, checks, extra: Box::new([]), opening: "".into() }
+        runs::GameRow { id, off: 0, len: 0, score, gold: 0, people: 0, peak: 0, failed, parent: -1, ops: "".into(), steps, act, checks, extra: Box::new([]), opening: "".into(), practice: false }
     }
 
     #[test]

@@ -626,6 +626,9 @@ fn tip_rounds(ui: &egui::Ui, k: usize, p: PlotPoint, yn: &str, runs: &[Arc<Chart
             if let (29, Some(t)) = (k, r.top) {
                 parts.push(format!("the round's best game {} ({} gold, {} people)", c.scale.fmt(t[0]), commas(t[1] as i64), t[2]));
             }
+            if let (29, Some(b)) = (k, r.branches) {
+                parts.push(format!("practice games (not in the figures above): {} played, {} forced as asked, {} could not be, mean {}", b[0], b[1], b[2], c.scale.fmt(b[3])));
+            }
             if k == 29 && r.post.is_finite() {
                 // The army goal's round figures.
                 let short = r.short.map(|s| format!(", held back by: no post {}, gold {}, people {} games", s[0], s[1], s[2])).unwrap_or_default();

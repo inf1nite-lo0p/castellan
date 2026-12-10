@@ -149,6 +149,8 @@ pub struct Story {
     pub score: Option<f64>,
     /// The run's parts of it, in the run's order: (label, value).
     pub parts: Vec<(String, String)>,
+    /// A practice game (a branch of one of his games): `parent` is the game it was played from.
+    pub practice: bool,
 }
 
 fn i(v: &Value) -> Option<i64> {
@@ -430,7 +432,7 @@ pub fn from_log_on(e: &Value, run: &str, setup: Option<&Setup>, scale: std::sync
     let sum = &e["summary"];
     st.peak = i(&sum["peak"]);
     st.stock = stock_of(&sum["stock"]);
-    st.parent = i(&e["parent"]);
+    st.parent = i(&e["parent"]).or_else(|| i(&e["branch"]["of"]));
     let genome = &e["genome"];
     let diag = &e["diag"];
 
@@ -514,9 +516,35 @@ pub fn from_log_on(e: &Value, run: &str, setup: Option<&Setup>, scale: std::sync
     }
     st.works = works_rows(&diag["works"]);
 
+    // A practice game: one of his games played again with one decision forced.
+    let b = &e["branch"];
+    if b.is_object() {
+        st.practice = true;
+        st.title = format!("{run} practice game {}", id.map(commas).unwrap_or_else(|| "?".into()));
+        let k = i(&b["k"]).map(|k| format!("decision {}", k + 1)).unwrap_or_else(|| "a decision".into());
+        let tick = i(&b["tick"]).map(|t| format!(" (tick {})", commas(t))).unwrap_or_default();
+        let forced = s(&b["action"]);
+        let drawn = s(&b["drawn"]);
+        let how = if b["not_possible"].as_bool() == Some(true) {
+            "the forced move was not possible (no tile): not learned from"
+        } else if b["forced"].as_bool() == Some(true) {
+            "forced as asked: learned from after that decision"
+        } else {
+            "not forced as asked: not learned from"
+        };
+        st.notes.insert(0, format!(
+            "A practice game, not his own play (not in the run's averages, best or score charts): game {} played again up to its {k}{tick}, where the move was forced to \"{forced}\" (he had drawn \"{drawn}\"); {how}.",
+            i(&b["of"]).map(commas).unwrap_or_else(|| "?".into())
+        ));
+    }
+
     // About the game.
+    let practice = st.practice;
     let mut fact = |k: &str, v: String| st.facts.push((k.to_string(), v));
-    if let Some(p) = st.parent {
+    if b.is_object() {
+        fact("practice", format!("from game {}, {}: forced {}, drawn {}", i(&b["of"]).map(commas).unwrap_or_else(|| "?".into()), i(&b["k"]).map(|k| format!("decision {}{}", k + 1, i(&b["tick"]).map(|t| format!(" at tick {}", commas(t))).unwrap_or_default())).unwrap_or_default(), s(&b["action"]), s(&b["drawn"])));
+    }
+    if let Some(p) = st.parent.filter(|_| !practice) {
         fact("changed from", format!("game {}", commas(p)));
     }
     if let Some(ops) = e["ops"].as_array() {
@@ -1004,6 +1032,19 @@ mod tests {
                      "ledger": {"wood": [100, 300, 0, 0, 120, 0], "iron": [0, 40, 0, 30]},
                      "works": {"goods": ["wood", "iron"], "rows": [[3, 10, 20, 50, 20, 10, 5, 30, 31, 820, 23000, 1], [0, 1, 1], [5, 30, 40, 10]]}}
         })
+    }
+
+    #[test]
+    fn a_practice_game_says_where_it_came_from() {
+        let e = json!({"id": 9, "round": 3, "score": [12.0, 100, 40], "what": "round 3 · 2 moves", "ops": ["branch"], "parent": null,
+            "genome": {"lanes": [], "timed": [[5, ["build", 54, 1, 1]]]},
+            "branch": {"of": 4, "k": 17, "tick": 1700, "a": 3, "action": "build 54 #1", "drawn": "nothing", "reseed": 5, "forced": true, "not_possible": false}});
+        let st = from_log_on(&e, "r", None, std::sync::Arc::new(crate::score::Scale::yours()));
+        assert!(st.practice && st.title == "r practice game 9" && st.parent == Some(4));
+        assert!(st.notes[0].contains("game 4 played again up to its decision 18 (tick 1,700)") && st.notes[0].contains("\"build 54 #1\"") && st.notes[0].contains("learned from"), "{}", st.notes[0]);
+        assert!(st.facts.iter().any(|(k, v)| k == "practice" && v.contains("from game 4")));
+        assert!(!st.facts.iter().any(|(k, _)| k == "changed from"));
+        assert!(st.to_text().contains("practice"));
     }
 
     #[test]
