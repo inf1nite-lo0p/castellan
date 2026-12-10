@@ -209,8 +209,31 @@ impl Console {
                 ("the game manager is not running".to_string(), RESEARCH)
             };
             ui.label(RichText::new(text).color(colour));
-            // The run written to last of the runs listed.
-            if let Some(c) = board.runs.iter().find(|c| self.shown.shows(&c.name)) {
+            // The run playing now, in its own words (RUN/now.json, written by the trainer after
+            // every game): its round, what it is doing and how far it is, and its pace.
+            if let Some(n) = now_playing().filter(|n| self.shown.shows(&n.run)) {
+                ui.separator();
+                let mut figure = |label: &str, value: String, colour: Color32| {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(label).color(DIM));
+                    ui.label(RichText::new(value).color(colour).strong());
+                };
+                // Right to left: the last one written is the leftmost.
+                if let Some(c) = board.runs.iter().find(|c| c.name == n.run) {
+                    figure("best", format!("{:.2}", c.best.0), TRAIN);
+                }
+                figure("games so far", commas(n.games), FG);
+                figure("/ min", if n.phase == "learning" { "-".to_string() } else { format!("{:.0}", n.per_min) }, FG);
+                let doing = match n.phase.as_str() {
+                    "learning" => "learning from the round".to_string(),
+                    "exam" => format!("exam {} / {}", n.played, n.of),
+                    "practice" => format!("practice games {} / {}", n.played, n.of),
+                    _ => format!("{} / {} games", n.played, n.of),
+                };
+                figure(&format!("round {}", n.round), doing, FG);
+                ui.label(RichText::new(n.run.clone()).color(TRAIN));
+            } else if let Some(c) = board.runs.iter().find(|c| self.shown.shows(&c.name)) {
+                // No run is playing: the run written to last of the runs listed.
                 ui.separator();
                 let mut figure = |label: &str, value: String, colour: Color32| {
                     ui.add_space(4.0);
@@ -526,6 +549,56 @@ impl browse::Browser {
     fn loaded_play(&self) -> Option<story::Play> {
         self.loaded_story().and_then(|s| s.play.clone())
     }
+}
+
+/// What a run says it is doing this minute (the trainer's RUN/now.json).
+#[derive(Clone)]
+struct Now {
+    run: String,
+    round: i64,
+    phase: String,
+    played: i64,
+    of: i64,
+    games: i64,
+    per_min: f64,
+}
+
+/// The run that wrote its now.json last, if that was in the last three minutes (a learning step
+/// writes nothing while it runs: half an hour). Looked up at most every two seconds.
+fn now_playing() -> Option<Now> {
+    static LAST: Mutex<Option<(Instant, Option<Now>)>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap();
+    if let Some((at, n)) = last.as_ref() {
+        if at.elapsed() < Duration::from_secs(2) {
+            return n.clone();
+        }
+    }
+    let found = (|| {
+        let dir = runs::runs_dir()?;
+        let mut best: Option<(f64, Now)> = None;
+        for e in std::fs::read_dir(dir).ok()?.flatten() {
+            let Ok(text) = std::fs::read_to_string(e.path().join("now.json")) else { continue };
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else { continue };
+            let t = v["time"].as_f64().unwrap_or(0.0);
+            let n = Now {
+                run: v["run"].as_str().unwrap_or("").to_string(),
+                round: v["round"].as_i64().unwrap_or(0),
+                phase: v["phase"].as_str().unwrap_or("").to_string(),
+                played: v["played"].as_i64().unwrap_or(0),
+                of: v["of"].as_i64().unwrap_or(0),
+                games: v["games"].as_i64().unwrap_or(0),
+                per_min: v["per_min"].as_f64().unwrap_or(0.0),
+            };
+            if best.as_ref().map(|b| t > b.0).unwrap_or(true) {
+                best = Some((t, n));
+            }
+        }
+        let (t, n) = best?;
+        let age = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs_f64() - t;
+        (age < if n.phase == "learning" { 1800.0 } else { 180.0 }).then_some(n)
+    })();
+    *last = Some((Instant::now(), found.clone()));
+    found
 }
 
 fn main() -> eframe::Result<()> {

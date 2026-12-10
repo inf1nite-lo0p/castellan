@@ -437,8 +437,32 @@ class Run:
             jobs.append(("branch", seed, path, (k, a, reseed)))
         return self.play_jobs(jobs)
 
+    def now(self, **kw):
+        """RUN/now.json, for the console's top bar: what the run is doing this minute (phase: exam,
+        playing, practice or learning; played of `of` games of the phase; games a minute over the
+        last two minutes of play; the round; the games learned from so far). Written whole each time."""
+        import threading
+        if not hasattr(self, "_now"):
+            self._now, self._ends, self._now_lock = {"run": os.path.basename(self.dir)}, [], threading.Lock()
+        with self._now_lock:
+            t = time.time()
+            if kw.pop("game", False):
+                self._ends.append(t)
+                self._now["played"] = self._now.get("played", 0) + 1
+            self._ends = [e for e in self._ends if t - e < 120]
+            self._now.update(kw, round=self.round, games=self.games, per_min=round(len(self._ends) / 2, 1), time=round(t, 1))
+            try:
+                tmp = os.path.join(self.dir, "now.json.tmp")
+                with open(tmp, "w") as f:
+                    json.dump(self._now, f)
+                os.replace(tmp, os.path.join(self.dir, "now.json"))
+            except OSError:
+                pass
+
     def play_jobs(self, jobs):
         todo, out = list(jobs), []
+        if jobs:
+            self.now(phase={"exam": "exam", "branch": "practice"}.get(jobs[-1][0], "playing"), played=0, of=len(jobs))
 
         def work(w):
             got = []
@@ -456,6 +480,7 @@ class Run:
                         res, _ = PP.play_policy(w, file, rec, seed=seed, greedy=kind == "greedy", **({"end": E.END + self.st["rest"]} if self.st.get("rest") else {}),
                                                 **({"force": force} if force else {}))
                         got.append((kind, seed, rec, res))
+                        self.now(game=True)
                         if self.progress:       # (a sign of life for the console: a round's rows are written at its end)
                             try:
                                 os.utime(self.progress.name)
@@ -712,6 +737,7 @@ def play(a):
         if run.round % run.EXAM_EVERY == 0:
             run.exam()
         played = run.play_round(run.st["games"])
+        run.now(phase="learning", played=0, of=0)
         line = run.learn_round(played)
         went, safe = run.safety(line.get("mean_plain") or line["mean"])
         rate = (run.games - g0) / (time.time() - t0) * 60
