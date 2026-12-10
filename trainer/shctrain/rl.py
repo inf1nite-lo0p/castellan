@@ -42,7 +42,11 @@ DEFAULTS = {"every": 100, "home": 100, "hidden": 256, "games": 128, "lr": 3e-4, 
             "army": False, "high": "",
             # moods: the spread of a game's lean for or against each group of moves (0: none; needs
             # tree); moody: the share of a round's games played with one (the rest are his plain play)
-            "moods": 0.0, "moody": 0.5}
+            "moods": 0.0, "moody": 0.5,
+            # goal: "" gold and people (search.value); "people": the people in his town at the end.
+            # warm: for a run's first rounds only the value network learns (a network brought from
+            # another goal: its sense of a town's worth must be learned again before it steers him)
+            "goal": "", "warm": 0}
 POST = 86               # the mercenary post (kind 8, 10 wood; trainer/atlas/mechanics/troops.md)
 BUILD_ANCHORS = 8
 
@@ -324,6 +328,8 @@ class Run:
     EXAM, EXAM_EVERY, EXAM_SEED = 64, 4, 77_000_000
 
     def score(self, res):
+        if self.st.get("goal") == "people":
+            return float(res.people)
         return army_score(res.army) if self.st.get("army") else S.value(res.gold, res.people)
 
     def exam(self):
@@ -399,6 +405,8 @@ class Run:
                 army = {"army": {"archers": int(score), "post": int(bool(a.get("post"))), "idle": a.get("idle"), "people": a.get("people"), "gold": a.get("gold"),
                                  # what held it back: no post, his gold, or his people
                                  "short": "post" if not a.get("post") else ("gold" if can < (a.get("people") or 0) else "people")}}
+            if self.st.get("goal") == "people":
+                g = {**g, "scores": np.append(g["people"].astype(np.float32), score)}
             mood = self.mood_of(seed) if kind == "play" else None
             if kind == "play":
                 games.append({**g, "end": (res.gold, res.people), "mood": mood})
@@ -426,7 +434,8 @@ class Run:
         b = L.batch(games, self.critic, self.device, curiosity=self.curious, weight=self.st["curiosity"], lam=self.st.get("lam", 0.95))
         plain = L.batch(games, self.critic, self.device, lam=self.st.get("lam", 0.95))
         fit = L.explained(plain, self.critic)
-        info = L.improve(self.policy, self.critic, self.opt, b, epochs=self.st["epochs"], size=self.st.get("batch", 4096), entropy=self.st["entropy"], target_kl=self.st.get("kl", 0.03), vopt=self.vopt)
+        info = L.improve(self.policy, self.critic, self.opt, b, epochs=self.st["epochs"], size=self.st.get("batch", 4096), entropy=self.st["entropy"],
+                         target_kl=-1.0 if self.round < self.st.get("warm", 0) else self.st.get("kl", 0.03), vopt=self.vopt)
         self.curious.learn(b["obs"])
         scores = sorted(r["score"][0] for r in rows if "id" in r)
         top = max((r for r in rows if "id" in r), key=lambda r: r["score"][0])
@@ -442,7 +451,7 @@ class Run:
                 "mean": round(float(np.mean(scores)), 2), "median": scores[len(scores) // 2], "top": top["score"], "greedy": greedy[0] if greedy else None,
                 "best": self.best, "value_fit": round(fit, 3),
                 # of all decisions, how many were "nothing"; and what a game that does nothing at all scores
-                "nothing": round(float((b["action"] == 0).float().mean()), 3), "idle_score": 0.0 if self.st.get("army") else S.value(2999, 4),
+                "nothing": round(float((b["action"] == 0).float().mean()), 3), "idle_score": 4.0 if self.st.get("goal") == "people" else 0.0 if self.st.get("army") else S.value(2999, 4),
                 # a game's moves: made, chosen but impossible (no ground: dropped and chosen again), refused by the game
                 "moves": round(float(np.mean([r["did"] for r in rows if "id" in r])), 1),
                 "dropped": round(float(np.mean([r["dropped"] for r in rows if "id" in r])), 1),
