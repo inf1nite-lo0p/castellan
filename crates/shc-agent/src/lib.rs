@@ -9,6 +9,7 @@
 mod actions;
 mod army;
 mod wealth;
+mod hands;
 mod building;
 mod gamethread;
 mod ledger;

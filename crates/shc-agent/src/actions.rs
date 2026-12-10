@@ -26,6 +26,15 @@ pub enum Action {
     /// The gap the policy keeps around the buildings it places from now (`policy gap`), as a
     /// plan step: the move `gap N` of `policy layout on`, replayed. Not the game's.
     Gap(i32),
+    /// `deleteof TYPE newest|oldest|idle`: delete one of his buildings of the type's kind picked
+    /// by the rule when it runs (`hands::picks`), as `delete` does.
+    DeleteOf { ty: i32, which: usize },
+    /// `make TYPE GOOD`: what the type's workshops make, from now (`hands::set`).
+    Make { ty: i32, good: u32 },
+    /// `side any|north|east|south|west`, `reach near|mid|far`: where the policy's later builds
+    /// look round their anchor (`policy hands on`), as a plan step. Not the game's.
+    Side(i32),
+    Reach(i32),
     Command { id: i32, params: [i32; 6] },
     /// A raw command about one of the local player's buildings, named by its kind and origin
     /// tile instead of its record: record numbers are shared by every player, so they differ
@@ -169,8 +178,8 @@ impl Action {
                 };
                 let good = good_arg(l, req.str(1, "good (name or number)")?)?;
                 let batches = if req.args.len() > 2 { req.int(2, "batches")? } else { 1 };
-                if !(1..=50).contains(&batches) {
-                    return Err("batches must be 1..=50".into());
+                if !(1..=100).contains(&batches) {
+                    return Err("batches must be 1..=100".into());
                 }
                 Action::Market { side, good, batches }
             }
@@ -195,6 +204,25 @@ impl Action {
                     return Err("gap must be 0, 1 or 2".into());
                 }
                 Action::Gap(n as i32)
+            }
+            "deleteof" => {
+                let ty = req.int(0, "building type")? as i32;
+                let w = req.str(1, "newest, oldest or idle")?;
+                let which = crate::hands::WHICH.iter().position(|&x| x == w).ok_or("deleteof TYPE newest|oldest|idle")?;
+                Action::DeleteOf { ty, which }
+            }
+            "make" => {
+                let ty = req.int(0, "building type")? as i32;
+                let good = good_arg(l, req.str(1, "good (name or number)")?)?;
+                Action::Make { ty, good: good.id }
+            }
+            "side" => {
+                let s = req.str(0, "any, north, east, south or west")?;
+                Action::Side(crate::policy::SIDES.iter().position(|&x| x == s).ok_or("side any|north|east|south|west")? as i32)
+            }
+            "reach" => {
+                let r = req.str(0, "near, mid or far")?;
+                Action::Reach(crate::policy::REACHES.iter().position(|x| x.0 == r).ok_or("reach near|mid|far")? as i32)
             }
             "command" => {
                 let id = req.int(0, "command id")?;
@@ -407,50 +435,9 @@ impl Action {
                 }
             }
             Action::Delete { id } => {
-                let last = Ty::I32.read(l.buildings).unwrap_or(0);
-                if !(1..=last).contains(&(id as i64)) {
-                    return Err(format!("no building {id}"));
-                }
+                delete_check(l, id)?;
                 let rec = l.buildings + id * l.building_stride;
-                let player = local_player(l)?;
-                if Ty::I16.read(rec + l.building.owner) != Some(player as i64) {
-                    return Err(format!("building {id} is not yours"));
-                }
                 let stamp = Ty::I32.read(rec + l.building.stamp).ok_or("cannot read the building")?;
-                // Ask the delete tool's own check, at the building's tile: some buildings (the
-                // keep and its parts) cannot be deleted, and the command does not check.
-                let x = Ty::I16.read(rec + l.building.x).unwrap_or(-1) as i32;
-                let y = Ty::I16.read(rec + l.building.y).unwrap_or(-1) as i32;
-                let read = |a: u32| Ty::I32.read(a).unwrap_or(-1);
-                let blocked = l.map + l.placement_blocked;
-                let (refused, reason, target) = unsafe {
-                    let hover = l.hover_building as usize as *mut i32;
-                    let was = hover.read_volatile();
-                    hover.write_volatile(id as i32);
-                    ((blocked + 4) as usize as *mut i32).write_volatile(0);
-                    ((l.map + l.delete_target) as usize as *mut i32).write_volatile(0);
-                    let check: unsafe extern "thiscall" fn(u32, i32, i32, i32) =
-                        std::mem::transmute(l.fn_check_delete as usize);
-                    check(l.map, player as i32, x, y);
-                    hover.write_volatile(was);
-                    (read(blocked), read(blocked + 4), read(l.map + l.delete_target))
-                };
-                if refused != 0 {
-                    let text = match u32::try_from(reason) {
-                        Ok(r) if r == l.placement_reason_alt => unsafe {
-                            game_text(l, l.placement_text_alt.0, l.placement_text_alt.1)
-                        },
-                        Ok(r) if r > 0 && r < 1000 => unsafe { game_text(l, l.placement_text, r) },
-                        _ => None,
-                    };
-                    return Err(format!(
-                        "the game will not delete building {id}: {}",
-                        text.unwrap_or_else(|| "the delete tool refuses it (no message)".into())
-                    ));
-                }
-                if target != id as i64 {
-                    return Err(format!("the delete tool would not pick building {id} (it picks {target})"));
-                }
                 crate::ledger::deleted(l);
                 queue(l, l.cmd_delete, &[id as i32, l.delete_param as i32, stamp as i32]);
                 Ok(Outcome::Delete { stamp })
@@ -514,6 +501,25 @@ impl Action {
             Action::Gap(n) => {
                 crate::policy::plan_gap(n);
                 Ok(Outcome::Command)
+            }
+            Action::Side(n) => {
+                crate::policy::plan_side(n);
+                Ok(Outcome::Command)
+            }
+            Action::Reach(n) => {
+                crate::policy::plan_reach(n);
+                Ok(Outcome::Command)
+            }
+            Action::Make { ty, good } => {
+                crate::hands::set(l, crate::why::kind_of(l, ty), good)?;
+                Ok(Outcome::Command)
+            }
+            Action::DeleteOf { ty, which } => {
+                let player = local_player(l)?;
+                let kind = crate::why::kind_of(l, ty);
+                let id = crate::hands::pick(l, player, kind, which)
+                    .ok_or_else(|| format!("no {} building of type {ty}", crate::hands::WHICH[which]))?;
+                Action::Delete { id }.apply(l)
             }
             Action::Command { id, params } => {
                 local_player(l)?;
@@ -690,6 +696,55 @@ impl Action {
 
 /// Whether a building of `kind` takes workers (the game's own per-kind figure); `None` when the
 /// kind is out of range or unreadable. Only these kinds have a sleep button.
+/// Whether the delete tool would remove building `id` now (its own check, at the building's
+/// tile): Err with the reason when not. Game thread.
+pub fn delete_check(l: &Layout, id: u32) -> Result<(), String> {
+    let last = Ty::I32.read(l.buildings).unwrap_or(0);
+    if !(1..=last).contains(&(id as i64)) {
+        return Err(format!("no building {id}"));
+    }
+    let rec = l.buildings + id * l.building_stride;
+    let player = local_player(l)?;
+    if Ty::I16.read(rec + l.building.owner) != Some(player as i64) {
+        return Err(format!("building {id} is not yours"));
+    }
+    // Ask the delete tool's own check, at the building's tile: some buildings (the
+    // keep and its parts) cannot be deleted, and the command does not check.
+    let x = Ty::I16.read(rec + l.building.x).unwrap_or(-1) as i32;
+    let y = Ty::I16.read(rec + l.building.y).unwrap_or(-1) as i32;
+    let read = |a: u32| Ty::I32.read(a).unwrap_or(-1);
+    let blocked = l.map + l.placement_blocked;
+    let (refused, reason, target) = unsafe {
+        let hover = l.hover_building as usize as *mut i32;
+        let was = hover.read_volatile();
+        hover.write_volatile(id as i32);
+        ((blocked + 4) as usize as *mut i32).write_volatile(0);
+        ((l.map + l.delete_target) as usize as *mut i32).write_volatile(0);
+        let check: unsafe extern "thiscall" fn(u32, i32, i32, i32) =
+            std::mem::transmute(l.fn_check_delete as usize);
+        check(l.map, player as i32, x, y);
+        hover.write_volatile(was);
+        (read(blocked), read(blocked + 4), read(l.map + l.delete_target))
+    };
+    if refused != 0 {
+        let text = match u32::try_from(reason) {
+            Ok(r) if r == l.placement_reason_alt => unsafe {
+                game_text(l, l.placement_text_alt.0, l.placement_text_alt.1)
+            },
+            Ok(r) if r > 0 && r < 1000 => unsafe { game_text(l, l.placement_text, r) },
+            _ => None,
+        };
+        return Err(format!(
+            "the game will not delete building {id}: {}",
+            text.unwrap_or_else(|| "the delete tool refuses it (no message)".into())
+        ));
+    }
+    if target != id as i64 {
+        return Err(format!("the delete tool would not pick building {id} (it picks {target})"));
+    }
+    Ok(())
+}
+
 pub fn takes_workers(l: &Layout, kind: u32) -> Option<bool> {
     if kind >= l.sleep_kinds {
         return None;

@@ -191,7 +191,7 @@ pub fn names(s: &Space) -> Vec<String> {
     v.extend(ANCHORS[..PLACE_ANCHORS].iter().map(|a| format!("own10_log:{a}")));
     v.extend(s.types.iter().map(|t| format!("can:{}", t.0)));
     v.extend(s.types.iter().map(|t| format!("short:{}", t.0)));
-    v.extend(move_kinds(s).iter().map(|k| format!("canmove:{k}")));
+    v.extend(super::core::info_kinds(s).iter().map(|k| format!("canmove:{k}")));
     let sizes = fit_sizes(s);
     for a in &ANCHORS[..PLACE_ANCHORS] {
         v.push(format!("room:{a}"));
@@ -311,7 +311,8 @@ pub fn values(s: &Space, t: &Town) -> Vec<f32> {
         let cost = s.costs.get(i).copied().unwrap_or_default();
         cost.iter().zip(m.have.iter()).filter(|(c, _)| **c > 0).map(|(&c, &h)| (c - h.max(0)).max(0) as f32 / c as f32).fold(0.0, f32::max)
     }));
-    v.extend((0..move_kinds(s).len()).map(|k| m.can_kind.get(k).copied().unwrap_or(false) as u8 as f32));
+    // (`can_kind` is over every kind of the list; info's are its first ones.)
+    v.extend((0..super::core::info_kinds(s).len()).map(|k| m.can_kind.get(k).copied().unwrap_or(false) as u8 as f32));
     let sizes = fit_sizes(s);
     for a in 0..PLACE_ANCHORS {
         v.push(slog(m.room[a], 20.0));
@@ -342,7 +343,16 @@ pub fn note_mask(s: &Space, acts: &[Act], mask: &[bool], t: &mut Town) {
 /// The largest free square: a free tile is on the map, walkable and without a building
 /// (`free`). Per anchor point clamped into home: the largest side among squares whose
 /// bottom-right tile is within `reach` of it, inside the home box. One pass over home.
-pub fn rooms(home: (i32, i32), r_home: i32, reach: i32, points: &[Option<(i32, i32)>], free: impl Fn(i32, i32) -> bool) -> Vec<i64> {
+/// The side of the largest free square ending at each tile of the home box (`rooms`).
+pub struct Squares {
+    x0: i32,
+    y0: i32,
+    x1: i32,
+    y1: i32,
+    dp: Vec<i32>,
+}
+
+pub fn squares(home: (i32, i32), r_home: i32, free: impl Fn(i32, i32) -> bool) -> Squares {
     let (x0, y0) = ((home.0 - r_home).max(0), (home.1 - r_home).max(0));
     let (x1, y1) = ((home.0 + r_home).min(399), (home.1 + r_home).min(399));
     let (w, h) = ((x1 - x0 + 1).max(0) as usize, (y1 - y0 + 1).max(0) as usize);
@@ -357,6 +367,12 @@ pub fn rooms(home: (i32, i32), r_home: i32, reach: i32, points: &[Option<(i32, i
             }
         }
     }
+    Squares { x0, y0, x1, y1, dp }
+}
+
+pub fn rooms(sq: &Squares, reach: i32, points: &[Option<(i32, i32)>]) -> Vec<i64> {
+    let Squares { x0, y0, x1, y1, ref dp } = *sq;
+    let w = (x1 - x0 + 1).max(0) as usize;
     points
         .iter()
         .map(|p| {
@@ -476,9 +492,10 @@ mod tests {
     fn the_largest_free_square_is_found_within_reach() {
         // Home 20x20 round (10, 10); a 6x6 free block at x 2..8, y 2..8; the rest built over.
         let free = |x: i32, y: i32| (2..8).contains(&x) && (2..8).contains(&y);
-        let r = rooms((10, 10), 10, 3, &[Some((5, 5)), Some((18, 18)), None, Some((40, 40))], free);
+        let sq = squares((10, 10), 10, free);
+        let r = rooms(&sq, 3, &[Some((5, 5)), Some((18, 18)), None, Some((40, 40))]);
         assert_eq!(r, [6, 0, 0, 0]);
-        let r = rooms((10, 10), 10, 8, &[Some((14, 14))], free);
+        let r = rooms(&sq, 8, &[Some((14, 14))]);
         assert_eq!(r, [6]);
     }
 }

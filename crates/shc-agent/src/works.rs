@@ -73,6 +73,13 @@ struct Seen {
     store: u32,
     x: i64,
     y: i64,
+    /// The tick it was last seen on another tile (or first seen), and whether it was walking now.
+    moved: i64,
+    walking: bool,
+    /// Its workplace's record and stamp, and its unit kind.
+    work: u32,
+    work_stamp: i32,
+    kind: i64,
 }
 
 #[derive(Clone, Default)]
@@ -99,6 +106,9 @@ pub struct Work {
     /// good): carried in less what the store took.
     pub dropped: i64,
     pub dropped_good: &'static str,
+    /// What the workers carried to a store at the deliveries booked (before what did not fit
+    /// came off): `delivered` is what the store took.
+    pub brought: i64,
 }
 
 struct Book {
@@ -201,14 +211,22 @@ pub fn tick(l: &Layout, tick: i64) {
         }
         let kind = w16(u + l.unit.kind);
         let rec = l.buildings + work as u32 * l.building_stride;
-        let s = Seen {
+        let mut s = Seen {
             stamp: w32(u + l.unit.stamp),
             hand: w16(u + HAND),
             step: w16(u + STEP),
             store: store(l, u, last),
             x: w16(u + l.unit.x),
             y: w16(u + l.unit.y),
+            moved: tick,
+            walking: w16(u + MOVING) == 2,
+            work: work as u32,
+            work_stamp: w32(rec + l.building.stamp),
+            kind,
         };
+        if let Some(a) = b.seen.get(&id).filter(|a| a.stamp == s.stamp && (a.x, a.y) == (s.x, s.y)) {
+            s.moved = a.moved;
+        }
         let w = b.works.entry(w32(rec + l.building.stamp)).or_insert_with(|| Work {
             kind: w16(rec + l.building.kind),
             x: w16(rec + l.building.x),
@@ -259,6 +277,7 @@ pub fn tick(l: &Layout, tick: i64) {
                 }
                 if got > 0 {
                     w.good = good;
+                    w.brought += if kind == MILLER { got } else { d * each };
                     w.delivered += got;
                     w.trips += 1;
                     if w.first == 0 {
@@ -402,18 +421,41 @@ pub fn json() -> String {
 /// looks that found one walking, looks that found one standing at its workplace with nothing to
 /// do, goods delivered]). Every count only grows through a game (a deleted building's stay), so the
 /// difference of two readings is what happened between them. Sorted by kind.
-pub fn by_kind() -> Vec<(i64, [i64; 4])> {
+pub fn by_kind() -> Vec<(i64, [i64; 8])> {
     let Ok(book) = BOOK.lock() else { return Vec::new() };
     let Some(b) = book.as_ref() else { return Vec::new() };
-    let mut out: std::collections::BTreeMap<i64, [i64; 4]> = std::collections::BTreeMap::new();
+    let mut out: std::collections::BTreeMap<i64, [i64; 8]> = std::collections::BTreeMap::new();
     for w in b.works.values() {
-        let e = out.entry(w.kind).or_insert([0; 4]);
+        let e = out.entry(w.kind).or_insert([0; 8]);
         e[0] += w.looks;
         e[1] += w.walking;
         e[2] += w.waiting;
         e[3] += w.delivered;
+        e[4] += w.loaded;
+        e[5] += w.tiles;
+        e[6] += w.trips;
+        e[7] += w.brought;
     }
     out.into_iter().collect()
+}
+
+/// Ticks a walking worker may stand on one tile before it counts as stuck: the game looks for a
+/// new path every 200 ticks (walking.md).
+pub const STUCK_AFTER: i64 = 200;
+
+/// The workers now, as the last look saw them: (workplace record, workplace stamp, unit kind, x,
+/// y, goods in hand, stuck: walking and on the same tile for `STUCK_AFTER` ticks or more).
+pub fn workers() -> Vec<(u32, i32, i64, i64, i64, i64, bool)> {
+    let Ok(book) = BOOK.lock() else { return Vec::new() };
+    let Some(b) = book.as_ref() else { return Vec::new() };
+    let mut v: Vec<_> = b.seen.values().map(|s| (s.work, s.work_stamp, s.kind, s.x, s.y, s.hand, s.walking && b.tick - s.moved >= STUCK_AFTER)).collect();
+    v.sort_unstable();
+    v
+}
+
+/// The good a worker of this unit kind carries, and how many one count of its hand is.
+pub fn carries(kind: i64) -> Option<(&'static str, i64)> {
+    job(kind).map(|j| (j.0, j.1))
 }
 
 /// Goods thrown away at full stores so far this game, by good name.

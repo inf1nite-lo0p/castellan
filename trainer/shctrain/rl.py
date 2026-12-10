@@ -54,7 +54,11 @@ DEFAULTS = {"every": 100, "home": 100, "hidden": 256, "games": 128, "lr": 3e-4, 
             "goal": "", "warm": 0, "rest": 0, "layout": False,
             # norm: his networks read each input levelled (less its usual value, over its usual
             # spread, taken from his own games each round: learn.Scaled); the agent's file is unchanged.
-            "norm": False}
+            "norm": False,
+            # info: the agent's `policy info` inputs; hands: the agent's `policy hands` moves
+            # (delete, make, side, reach, lots of 50 and 100, builds near trees2/trees3/stone2/iron2)
+            # and their inputs.
+            "info": False, "hands": False}
 POST = 86               # the mercenary post (kind 8, 10 wood; trainer/atlas/mechanics/troops.md)
 BUILD_ANCHORS = 8
 
@@ -110,8 +114,14 @@ def what_it_did(spec, g):
             out.append([int(t), ["market", w[1], w[2], int(w[3])]])
         elif w[0] == "sleep":
             out.append([int(t), ["sleep", int(w[1]), 1 if w[2] == "on" else 0]])
-        elif w[0] == "gap":
+        elif w[0] in ("gap",):
             out.append([int(t), ["gap", int(w[1])]])
+        elif w[0] in ("side", "reach"):
+            out.append([int(t), [w[0], w[1]]])
+        elif w[0] == "delete":
+            out.append([int(t), ["deleteof", int(w[1]), w[2]]])
+        elif w[0] == "make":
+            out.append([int(t), ["make", int(w[1]), w[2]]])
     return out
 
 
@@ -147,7 +157,8 @@ class Run:
         self.spec = None
         for w in self.windows:
             self.spec = PP.setup(w, self.space, every=self.st["every"], home=self.st["home"], army=bool(self.st.get("army")), high=self.high,
-                                 layout=bool(self.st.get("layout")), **({"wealth": True} if self.st.get("goal") == "wealth" else {}))
+                                 layout=bool(self.st.get("layout")), info=bool(self.st.get("info")), hands=bool(self.st.get("hands")),
+                                 **({"wealth": True} if self.st.get("goal") == "wealth" else {}))
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
         sj = os.path.join(self.dir, "spec.json")
         self.was = json.load(open(sj)) if os.path.exists(sj) else None      # the lists the saved network was made for

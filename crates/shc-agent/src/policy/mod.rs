@@ -48,6 +48,7 @@ pub mod core;
 mod detail;
 mod layout;
 pub mod info;
+pub mod view;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io::Write;
@@ -58,7 +59,8 @@ use std::time::Instant;
 use shc_core::addresses::Layout;
 use shc_core::json::{array, string, Obj};
 
-use self::core::{Act, Header, Net, Record, Refusal, Rng, Space, Town, A_HIGH, ANCHORS, BASE_ANCHORS};
+use self::core::{Act, Header, Net, Record, Refusal, Rng, Space, Town, A_HIGH, ANCHORS, BASE_ANCHORS, MORE_ANCHORS, N_ANCHORS};
+pub use self::core::{REACHES, SIDES};
 use crate::actions::{Action, Outcome};
 use crate::mem::Ty;
 use crate::schedule::What;
@@ -95,6 +97,11 @@ static ARMY: AtomicBool = AtomicBool::new(false);
 /// `policy wealth on`: the `wealth:goods` input in the next spec, and a `wealth` block in every
 /// snapshot (`wealth_on`).
 static WEALTH: AtomicBool = AtomicBool::new(false);
+
+/// `policy exact on` (a check, not for play): every cache of the readings (the layout's walks,
+/// the sites counts, the free squares) is thrown away before each reading, so every input is
+/// computed afresh. A game played with it on and off must give the same records.
+static EXACT: AtomicBool = AtomicBool::new(false);
 
 /// Whether snapshots carry the `wealth` block (wealth.rs): `policy wealth on`.
 pub fn wealth_on() -> bool {
@@ -135,6 +142,10 @@ struct State {
     layout: bool,
     /// `policy info on|off` (`Space::info`).
     info: bool,
+    /// `policy hands on|off` (`Space::hands`).
+    hands: bool,
+    /// `policy view on|off` (`Space::view`).
+    view: bool,
     /// `policy gap N` (0..=2): a policy build keeps N free tiles from every building (`gap_ok`).
     gap: i32,
     /// `policy high off | on [TYPE...]`: None off; Some(types) on, for those build types (empty:
@@ -172,6 +183,14 @@ struct Game {
     /// The gap the policy's builds keep (`core::gap_clear`): `policy gap` at the game's start,
     /// then what a `gap N` move (or plan step) set.
     gap: i32,
+    /// The side and reach the policy's builds look in (`core::SIDES`, `REACHES`; 0 0: all round,
+    /// from the anchor out): what a `side` / `reach` move (or plan step) set this game.
+    side: i32,
+    reach: i32,
+    /// `policy hands on`: the second stone and iron (made once a game, as `ores`).
+    ores2: Option<[Option<(i32, i32)>; 2]>,
+    /// `policy view on`: the walks searched at the last change of the buildings.
+    view: Option<view::Cache>,
     /// `policy layout on`: the walking searches, kept while no building record changes.
     layout: Option<layout::Cache>,
     /// `policy info on`: the decision interval (`policy every`), his last four moves (tick, kind),
@@ -186,6 +205,9 @@ struct Game {
     /// `policy until`, and the tick each of his buildings (by stamp) was first seen.
     until: i64,
     seen_at: BTreeMap<i32, i64>,
+    /// `info::squares` of the home box, and what it was made from (building records, standing
+    /// trees, home).
+    squares: Option<(u64, info::Squares)>,
     last: Option<(i32, i32)>,
     out: VecDeque<(Record, Option<Check>)>,
     /// Teacher: the "nothing" record of the last decision tick, written if the plan does nothing
@@ -225,6 +247,9 @@ struct Stats {
     info_reads: u64,
     info_ns: u64,
     info_sites: u64,
+    /// `policy view on`: its readings' time; every reading's time (`read_town`).
+    view_ns: u64,
+    read_ns: u64,
     /// `policy layout on`: readings, the ones that searched again, their time.
     layout_reads: u64,
     layout_searches: u64,
@@ -287,6 +312,8 @@ impl State {
             prefilter: true,
             layout: false,
             info: false,
+            hands: false,
+            view: false,
             gap: 0,
             high: None,
             force: None,
@@ -311,7 +338,36 @@ fn kind_name(a: Act) -> &'static str {
         Act::Market { .. } => "market",
         Act::Sleep { .. } => "sleep",
         Act::Gap(_) => "gap",
+        Act::Delete { .. } => "delete",
+        Act::Make { .. } => "make",
+        Act::Side(_) => "side",
+        Act::Reach(_) => "reach",
     }
+}
+
+/// The side or reach of later builds (a move, a plan step). Builds remembered to find no tile are
+/// forgotten (another side or reach may find one).
+fn set_zone(game: &mut Game, side: i32, reach: i32) {
+    if (game.side, game.reach) != (side, reach) {
+        (game.side, game.reach) = (side, reach);
+        game.fails = core::Failures::default();
+    }
+}
+
+/// A plan's `side S` step (game thread).
+pub fn plan_side(n: i32) {
+    with(|s| {
+        let r = s.game.reach;
+        set_zone(&mut s.game, n, r)
+    });
+}
+
+/// A plan's `reach R` step (game thread).
+pub fn plan_reach(n: i32) {
+    with(|s| {
+        let d = s.game.side;
+        set_zone(&mut s.game, d, n)
+    });
 }
 
 /// The game's gap from now (a `gap` move, a plan's `gap` step, `policy gap`). Builds remembered
@@ -402,12 +458,22 @@ fn nearest(to: (i32, i32), it: impl Iterator<Item = (i32, i32)>) -> Option<(i32,
 }
 
 /// The anchors' tiles (all but `same`, which depends on the type; `high` only with it on).
-type Anchors = [Option<(i32, i32)>; 9];
+type Anchors = [Option<(i32, i32)>; N_ANCHORS];
 
 /// Read the town: the numbers for the mask and the observation, and where the anchors are.
 /// Game thread. The same code for policy and teacher.
 fn read_town(l: &Layout, player: u32, spec: &Spec, game: &mut Game, r_home: i32, stats: &mut Stats) -> (Town, Anchors, Vec<(i64, i32, i32)>) {
+    let t0 = Instant::now();
+    let r = read_town_now(l, player, spec, game, r_home, stats);
+    stats.read_ns += t0.elapsed().as_nanos() as u64;
+    r
+}
+
+fn read_town_now(l: &Layout, player: u32, spec: &Spec, game: &mut Game, r_home: i32, stats: &mut Stats) -> (Town, Anchors, Vec<(i64, i32, i32)>) {
     let sp = &spec.space;
+    if EXACT.load(Ordering::Acquire) {
+        (game.layout, game.sites, game.squares, game.view) = (None, None, None, None);
+    }
     let trees: Vec<(i32, i32)> = crate::nature::standing().into_iter().map(|(x, y)| (x as i32, y as i32)).collect();
     let b = own(l, player);
     // (Buildings gone since the last reading: a remembered failed search depends on it.)
@@ -425,7 +491,7 @@ fn read_town(l: &Layout, player: u32, spec: &Spec, game: &mut Game, r_home: i32,
         game.home = pile.or(keep);
     }
     let home = game.home.unwrap_or((200, 200));
-    let mut anchors: Anchors = [None; 9];
+    let mut anchors: Anchors = [None; N_ANCHORS];
     anchors[core::A_KEEP] = keep;
     anchors[core::A_PILE] = pile;
     anchors[core::A_GRANARY] = first(GRANARY);
@@ -455,6 +521,30 @@ fn read_town(l: &Layout, player: u32, spec: &Spec, game: &mut Game, r_home: i32,
             game.high = Some(High::read(l, player, home));
         }
         anchors[A_HIGH] = game.high.as_ref().and_then(|h| h.tiles.first().copied());
+    }
+    if sp.hands {
+        let g = core::groves(&trees, home, anchors[core::A_TREES]);
+        anchors[core::A_TREES2] = g.first().copied();
+        anchors[core::A_TREES3] = g.get(1).copied();
+        let ores2 = *game.ores2.get_or_insert_with(|| {
+            let (mut stone, mut iron) = (Vec::new(), Vec::new());
+            for y in 0..crate::land::SIZE {
+                for x in 0..crate::land::SIZE {
+                    if crate::land::on_map(x, y) {
+                        let f = crate::land::flags(x, y) as u32;
+                        if f & crate::land::F_STONE != 0 {
+                            stone.push((x, y));
+                        }
+                        if f & crate::land::F_IRON != 0 {
+                            iron.push((x, y));
+                        }
+                    }
+                }
+            }
+            [core::second_patch(&stone, home), core::second_patch(&iron, home)]
+        });
+        anchors[core::A_STONE2] = ores2[0];
+        anchors[core::A_IRON2] = ores2[1];
     }
 
     let mut kinds: BTreeMap<i64, i64> = BTreeMap::new();
@@ -511,6 +601,19 @@ fn read_town(l: &Layout, player: u32, spec: &Spec, game: &mut Game, r_home: i32,
         goods: sp.goods.iter().map(|g| g.1).collect(),
         ..Town::default()
     };
+    if sp.hands {
+        let picks = crate::hands::picks(l, player);
+        t.del_ok = sp.types.iter().map(|ty| picks.get(&ty.1).map_or([false; 3], |p| p.map(|x| x.is_some()))).collect();
+        t.make_now = sp
+            .types
+            .iter()
+            .map(|ty| {
+                let now = crate::hands::making(ty.1);
+                crate::hands::products(ty.1).iter().position(|&g| Some(g) == now).unwrap_or(0)
+            })
+            .collect();
+        (t.side_now, t.reach_now) = (game.side as i64, game.reach as i64);
+    }
     detail::read(l, player, sp, game, r_home, &anchors, &trees, &mut t, stats);
     if sp.army {
         let a = crate::army::read(l, player);
@@ -518,6 +621,12 @@ fn read_town(l: &Layout, player: u32, spec: &Spec, game: &mut Game, r_home: i32,
     }
     if sp.wealth {
         t.wealth_goods = crate::wealth::read(l, player).goods;
+    }
+    if sp.view {
+        let t0 = Instant::now();
+        let sig = layout::signature(l);
+        view::read(l, player, sp, &mut game.view, sig, &anchors, &trees, &mut t);
+        stats.view_ns += t0.elapsed().as_nanos() as u64;
     }
     if sp.info {
         let t0 = Instant::now();
@@ -697,20 +806,35 @@ fn read_more(l: &Layout, player: u32, sp: &Space, game: &mut Game, r_home: i32, 
     }
     // The largest free square near each anchor with a point.
     let home = game.home.unwrap_or((200, 200));
-    let points: Vec<Option<(i32, i32)>> = anchors[..core::PLACE_ANCHORS].to_vec();
-    // (Free: on the map, walkable, no building, no standing tree, not stone or iron ground.)
-    let trees: std::collections::HashSet<(i64, i64)> = crate::nature::standing().into_iter().collect();
-    let rock = crate::land::F_STONE | crate::land::F_IRON;
-    let free = |x: i32, y: i32| {
-        crate::land::on_map(x, y)
-            && crate::land::building_at(x, y) == 0
-            && crate::land::walk(x, y) != 0
-            && crate::land::flags(x, y) as u32 & rock == 0
-            && !trees.contains(&(x as i64, y as i64))
-    };
-    let rooms = info::rooms(home, r_home, NEAR, &points, free);
+    let mut points: Vec<Option<(i32, i32)>> = anchors[..core::PLACE_ANCHORS].to_vec();
+    if sp.hands {
+        points.extend(MORE_ANCHORS.iter().map(|&a| anchors[a]));
+    }
+    // (Free: on the map, walkable, no building, no standing tree, not stone or iron ground. Made
+    // again only when one of those changes.)
+    let standing = crate::nature::standing();
+    let mut key = layout::signature(l) ^ ((home.0 as u64) << 40) ^ ((home.1 as u64) << 50) ^ r_home as u64;
+    for &(x, y) in &standing {
+        key = (key ^ (x as u64 * 400 + y as u64)).wrapping_mul(0x100000001b3);
+    }
+    if game.squares.as_ref().is_none_or(|c| c.0 != key) {
+        let trees: std::collections::HashSet<(i64, i64)> = standing.into_iter().collect();
+        let rock = crate::land::F_STONE | crate::land::F_IRON;
+        let free = |x: i32, y: i32| {
+            crate::land::on_map(x, y)
+                && crate::land::building_at(x, y) == 0
+                && crate::land::walk(x, y) != 0
+                && crate::land::flags(x, y) as u32 & rock == 0
+                && !trees.contains(&(x as i64, y as i64))
+        };
+        game.squares = Some((key, info::squares(home, r_home, free)));
+    }
+    let rooms = info::rooms(&game.squares.as_ref().expect("made above").1, NEAR, &points);
     for (a, r) in rooms.into_iter().enumerate() {
-        m.room[a] = r;
+        match a.checked_sub(core::PLACE_ANCHORS) {
+            None => m.room[a] = r,
+            Some(k) => t.more_anchor[k][4] = r,
+        }
     }
 }
 
@@ -989,9 +1113,9 @@ fn ring(r: i32, mut f: impl FnMut(i32, i32) -> bool) -> bool {
 /// (for checking; a type placed beside its own kind may then find nothing where the search beside
 /// it finds a tile further off).
 #[allow(clippy::too_many_arguments)]
-fn resolve(l: &Layout, player: u32, ty: i32, from: (i32, i32), home: (i32, i32), r_home: i32, grounds: Option<&Grounds>, b: &[(i64, i32, i32)], gap: i32, stats: &mut Stats) -> Option<(i32, i32)> {
+fn resolve(l: &Layout, player: u32, ty: i32, from: (i32, i32), home: (i32, i32), r_home: i32, grounds: Option<&Grounds>, b: &[(i64, i32, i32)], gap: i32, zone: (i32, i32), stats: &mut Stats) -> Option<(i32, i32)> {
     let t0 = Instant::now();
-    let r = search(l, player, ty, from, home, r_home, grounds, b, gap, stats);
+    let r = search(l, player, ty, from, home, r_home, grounds, b, gap, zone, stats);
     stats.searches += 1;
     stats.search_ns += t0.elapsed().as_nanos() as u64;
     if r.is_none() {
@@ -1001,7 +1125,11 @@ fn resolve(l: &Layout, player: u32, ty: i32, from: (i32, i32), home: (i32, i32),
 }
 
 #[allow(clippy::too_many_arguments)]
-fn search(l: &Layout, player: u32, ty: i32, from: (i32, i32), home: (i32, i32), r_home: i32, grounds: Option<&Grounds>, b: &[(i64, i32, i32)], gap: i32, stats: &mut Stats) -> Option<(i32, i32)> {
+///
+/// `zone` (side, reach; `policy hands on`): only tiles on that side of the anchor's start and at
+/// least that many rings out (`core::in_zone`); (0, 0): every tile, as before. Types placed
+/// beside their own kind keep their rule.
+fn search(l: &Layout, player: u32, ty: i32, from: (i32, i32), home: (i32, i32), r_home: i32, grounds: Option<&Grounds>, b: &[(i64, i32, i32)], gap: i32, zone: (i32, i32), stats: &mut Stats) -> Option<(i32, i32)> {
     let filter = grounds.is_some();
     let special = grounds.and_then(|g| need(ty).map(|k| (g, k)));
     let size = unsafe {
@@ -1039,7 +1167,7 @@ fn search(l: &Layout, player: u32, ty: i32, from: (i32, i32), home: (i32, i32), 
             order.sort_unstable();
             stats.skipped += (((x1 - x0 + 1) * (y1 - y0 + 1)) as usize - sites.len()) as u64;
             for (_, y, x) in order {
-                if !free(x, y) || !gap_ok(x, y, size, gap) {
+                if !core::in_zone(x - ax, y - ay, zone.0, zone.1) || !free(x, y) || !gap_ok(x, y, size, gap) {
                     stats.skipped += 1;
                     continue;
                 }
@@ -1054,10 +1182,11 @@ fn search(l: &Layout, player: u32, ty: i32, from: (i32, i32), home: (i32, i32), 
         }
     }
     let mut found = None;
-    for r in 0..=reach {
+    let first = core::REACHES.get(zone.1 as usize).map_or(0, |r| r.1);
+    for r in first..=reach {
         let hit = ring(r, |dx, dy| {
             let (x, y) = (ax + dx, ay + dy);
-            if x < x0 || x > x1 || y < y0 || y > y1 {
+            if x < x0 || x > x1 || y < y0 || y > y1 || !core::in_zone(dx, dy, zone.0, 0) {
                 return false;
             }
             if let Some((g, _)) = special {
@@ -1234,7 +1363,7 @@ fn drop_nowhere(l: &Layout, player: u32, spec: &Spec, game: &mut Game, b: &[(i64
         if !at.is_empty() {
             let grounds = game.grounds.get_or_insert_with(Grounds::read);
             stats.nowhere_checks += 1;
-            if search(l, player, ty, home, home, r_home, Some(grounds), b, gap, stats).is_none() {
+            if search(l, player, ty, home, home, r_home, Some(grounds), b, gap, (0, 0), stats).is_none() {
                 let (_, key) = fail_key(game, ty, b, 0, home, home, r_home, true);
                 game.fails.remember(t, None, key, tick);
                 for i in at {
@@ -1472,7 +1601,16 @@ fn action_of(l: &'static Layout, sp: &Space, a: Act, tile: Option<(i32, i32)>) -
         }
         Act::Sleep { k, on } => (Action::Sleep { kind: sp.sleep[k], on }, format!("sleep {} {}", sp.sleep[k], if on { "on" } else { "off" })),
         // (Not the game's: `decide` sets it.)
-        Act::Gap(_) => return None,
+        Act::Gap(_) | Act::Side(_) | Act::Reach(_) => return None,
+        Act::Delete { t, which } => {
+            let ty = sp.types[t].0;
+            (Action::DeleteOf { ty, which }, format!("deleteof {ty} {}", crate::hands::WHICH[which]))
+        }
+        Act::Make { t, p } => {
+            let (ty, kind) = sp.types[t];
+            let good = *crate::hands::products(kind).get(p)?;
+            (Action::Make { ty, good }, format!("make {ty} {}", good_of(l, good)?.name))
+        }
     })
 }
 
@@ -1517,6 +1655,15 @@ fn decide(l: &'static Layout, s: &mut State, player: u32) -> Option<String> {
     let gap = s.game.gap;
     let (a, dropped, flags) = core::draw(&scores, &mut mask, &mut rng, s.greedy, force.map(|f| f.a), |a, mask, remember_it| {
         tile = None;
+        if let Act::Delete { t, which } = spec.acts[a] {
+            // (The game's delete tool must take the building the rule picks; when it will not,
+            // not offered again this decision.)
+            let ok = crate::hands::pick(l, player, spec.space.types[t].1, which).is_some_and(|id| crate::actions::delete_check(l, id).is_ok());
+            if !ok {
+                mask[a] = false;
+            }
+            return ok;
+        }
         let Act::Build { t, anchor } = spec.acts[a] else { return true };
         let ty = spec.space.types[t].0;
         let from = anchor_at(&spec.space, &anchors, &b, home, t, anchor);
@@ -1531,7 +1678,8 @@ fn decide(l: &'static Layout, s: &mut State, player: u32) -> Option<String> {
                 s.game.grounds = Some(Grounds::read());
             }
             let grounds = if s.prefilter { s.game.grounds.as_ref() } else { None };
-            from.and_then(|from| resolve(l, player, ty, from, home, s.home, grounds, &b, gap, &mut s.stats))
+            let zone = (s.game.side, s.game.reach);
+            from.and_then(|from| resolve(l, player, ty, from, home, s.home, grounds, &b, gap, zone, &mut s.stats))
         };
         tile = found;
         if found.is_none() && remember_it {
@@ -1557,8 +1705,17 @@ fn decide(l: &'static Layout, s: &mut State, player: u32) -> Option<String> {
     }
     s.game.decisions += 1;
     s.game.rng = Some(rng);
-    if let Act::Gap(n) = spec.acts[a] {
-        set_gap(&mut s.game, n);
+    match spec.acts[a] {
+        Act::Gap(n) => set_gap(&mut s.game, n),
+        Act::Side(n) => {
+            let r = s.game.reach;
+            set_zone(&mut s.game, n, r)
+        }
+        Act::Reach(n) => {
+            let d = s.game.side;
+            set_zone(&mut s.game, d, n)
+        }
+        _ => {}
     }
     let decided = spec.acts[a];
     let lp = scores.logp(&mask, a) as f32;
@@ -1661,6 +1818,7 @@ pub fn before(l: &'static Layout, a: &Action) -> Option<Box<Watched>> {
                 }
             }
             Action::Tax(_) | Action::Rations(_) | Action::Sleep { .. } | Action::Gap(_) => {}
+            Action::DeleteOf { .. } | Action::Make { .. } | Action::Side(_) | Action::Reach(_) if spec.space.hands => {}
             _ => return None,
         }
         let (mut town, anchors, b) = read_town(l, player, spec, &mut s.game, s.home, &mut s.stats);
@@ -1682,7 +1840,7 @@ pub fn before(l: &'static Layout, a: &Action) -> Option<Box<Watched>> {
         // (Every allowed anchor's tile, as a decision would find it; one that finds none is
         // remembered and taken out of the record's mask, as in a decision.)
         let build = t_index.map(|t| {
-            let mut tiles = [None; 9];
+            let mut tiles = [None; N_ANCHORS];
             for anchor in 0..ANCHORS.len() {
                 let Some(i) = core::build_index(&spec.space, t, anchor) else { continue };
                 if !mask[i] {
@@ -1695,7 +1853,8 @@ pub fn before(l: &'static Layout, a: &Action) -> Option<Box<Watched>> {
                         _ => None,
                     }
                 } else {
-                    from.and_then(|from| resolve(l, player, spec.space.types[t].0, from, home, s.home, grounds, &b, 0, &mut s.stats))
+                    let zone = (s.game.side, s.game.reach);
+                    from.and_then(|from| resolve(l, player, spec.space.types[t].0, from, home, s.home, grounds, &b, 0, zone, &mut s.stats))
                 };
                 if let (None, Some(from)) = (tiles[anchor], from) {
                     mask[i] = false;
@@ -1798,6 +1957,13 @@ pub fn after(l: &'static Layout, a: &Action, w: Option<Box<Watched>>, r: &Result
                 find(Act::Sleep { k, on: *on })
             }
             (Action::Gap(n), _) => find(Act::Gap(*n)),
+            (Action::Side(n), _) => find(Act::Side(*n)),
+            (Action::Reach(n), _) => find(Act::Reach(*n)),
+            (Action::DeleteOf { ty, which }, _) => spec.space.types.iter().position(|t| t.0 == *ty).and_then(|t| find(Act::Delete { t, which: *which })),
+            (Action::Make { ty, good }, _) => spec.space.types.iter().position(|t| t.0 == *ty).and_then(|t| {
+                let p = crate::hands::products(spec.space.types[t].1).iter().position(|g| g == good)?;
+                find(Act::Make { t, p })
+            }),
             _ => None,
         };
         let Some(index) = index else {
@@ -1842,6 +2008,8 @@ pub fn command(args: &[&str]) -> Result<String, String> {
                 space.layout = with(|s| s.layout);
                 space.wealth = wealth_on();
                 space.info = with(|s| s.info);
+                space.hands = with(|s| s.hands);
+                space.view = with(|s| s.view);
                 let kinds: Vec<(i32, i64)> = space.types.clone();
                 let got = crate::gamethread::run(move || kinds.iter().map(|t| (t.0, t.1, crate::why::kind_of(l, t.0))).collect::<Vec<_>>())?;
                 if let Some(bad) = got.iter().find(|g| g.1 != g.2) {
@@ -1965,6 +2133,11 @@ pub fn command(args: &[&str]) -> Result<String, String> {
             activate(l)?;
             Ok(status())
         }
+        Some("exact") => {
+            let on = onoff(1)?;
+            EXACT.store(on, Ordering::Release);
+            Ok(status())
+        }
         Some("prefilter") => {
             let on = onoff(1)?;
             with(|s| s.prefilter = on);
@@ -2011,6 +2184,29 @@ pub fn command(args: &[&str]) -> Result<String, String> {
             let space = with(|s| {
                 s.info = on;
                 s.spec.as_ref().filter(|sp| sp.space.info != on).map(|sp| Space { info: on, ..sp.space.clone() })
+            });
+            if let Some(space) = space {
+                set_space(space);
+            }
+            Ok(status())
+        }
+        Some("view") => {
+            let on = onoff(1)?;
+            crate::nature::MARKING.store(on, Ordering::Release);
+            let space = with(|s| {
+                s.view = on;
+                s.spec.as_ref().filter(|sp| sp.space.view != on).map(|sp| Space { view: on, ..sp.space.clone() })
+            });
+            if let Some(space) = space {
+                set_space(space);
+            }
+            Ok(status())
+        }
+        Some("hands") => {
+            let on = onoff(1)?;
+            let space = with(|s| {
+                s.hands = on;
+                s.spec.as_ref().filter(|sp| sp.space.hands != on).map(|sp| Space { hands: on, ..sp.space.clone() })
             });
             if let Some(space) = space {
                 set_space(space);
@@ -2186,7 +2382,7 @@ fn spec_json() -> Result<String, String> {
             .int("home", s.home as i64)
             .int("near", NEAR as i64)
             .int("hash", spec.hash as i64)
-            .raw("anchors", &array(ANCHORS[..if spec.space.has_high() { ANCHORS.len() } else { BASE_ANCHORS }].iter().map(|a| string(a))))
+            .raw("anchors", &array(ANCHORS.iter().enumerate().filter(|&(i, _)| i < BASE_ANCHORS || (i == A_HIGH && spec.space.has_high()) || (MORE_ANCHORS.contains(&i) && spec.space.hands)).map(|(_, a)| string(a))))
             .raw("obs", &array(spec.names.iter().map(|n| string(n))))
             .raw("actions", &array(spec.texts.iter().map(|t| string(t))));
         // (The `high` types, only with it on: off, the reply is as before it existed.)
@@ -2220,7 +2416,7 @@ fn status() -> String {
             Some(types) if types.is_empty() => o.str("high", "all"),
             Some(types) => o.raw("high", &array(types.iter().map(|t| t.to_string()))),
         };
-        let o = o.bool("army", army_on()).bool("layout", s.layout).bool("wealth", wealth_on()).bool("info", s.info);
+        let o = o.bool("army", army_on()).bool("layout", s.layout).bool("wealth", wealth_on()).bool("info", s.info).bool("hands", s.hands).bool("view", s.view);
         let o = match s.force {
             Some(f) => o.raw(
                 "force",
@@ -2258,6 +2454,8 @@ fn stats_json() -> String {
             .bool("ok", true)
             .int("decisions", st.decisions as i64)
             .int("decide_us", (st.decide_ns / 1000) as i64)
+            .int("read_us", (st.read_ns / 1000) as i64)
+            .int("view_us", (st.view_ns / 1000) as i64)
             .int("max_decide_us", (st.max_decide_ns / 1000) as i64)
             .int("searches", st.searches as i64)
             .int("search_us", (st.search_ns / 1000) as i64)

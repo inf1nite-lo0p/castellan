@@ -17,7 +17,8 @@ A step is a list: ["build", TYPE, X, Y] (or with a fifth item R: on the nearest 
 ["market", "buy"|"sell", GOOD, BATCHES], ["sleep", KIND, 0|1], ["gap", 0|1|2] (the gap the policy keeps
 around the buildings it places from then on: the move of `policy layout on`, replayed; not the game's),
 ["delete", KIND, X, Y] (the building of that kind built at X, Y), ["choose", KIND, X, Y, CHOICE]
-(what a workshop at X, Y makes: the game's production choice), and waits (lanes only):
+(what a workshop at X, Y makes: the game's production choice); with `policy hands on`'s moves replayed:
+["deleteof", TYPE, "newest"|"oldest"|"idle"], ["make", TYPE, GOOD], ["side", SIDE], ["reach", REACH]; and waits (lanes only):
 ["wait", WHAT, N] holds the lane until WHAT is at least N, ["wait", WHAT, N, "below"|"up"|"down"|"still"]
 until it is under N, has risen / fallen by N since the step's turn came, or has not changed for N
 ticks. WHAT is "tick", "people", a good, or another number a player reads off the screen: see
@@ -59,6 +60,12 @@ def command(step):
         return f"sleep {step[1]} {'on' if step[2] else 'off'}"
     if k == "gap":
         return f"gap {step[1]}"
+    if k in ("side", "reach"):      # ["side", any|north|east|south|west], ["reach", near|mid|far]
+        return f"{k} {step[1]}"
+    if k == "deleteof":             # ["deleteof", TYPE, newest|oldest|idle]
+        return f"deleteof {step[1]} {step[2]}"
+    if k == "make":                 # ["make", TYPE, GOOD]: what the type's workshops make from now
+        return f"make {step[1]} {step[2]}"
     if k == "delete":       # game command 29 [record, 50, stamp]: the agent fills record and stamp
         return f"commandat {step[1]} {step[2]} {step[3]} 29 0 50 0"
     if k == "choose":       # game command 33 [record, choice, stamp]

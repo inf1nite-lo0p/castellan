@@ -666,6 +666,7 @@ fn load_pending(before: bool) -> bool {
     crate::ledger::reset();
     crate::works::reset();
     crate::building::reset();
+    crate::hands::reset();
     crate::econ::reset();
     crate::prints::reset();
     crate::people::reset();
@@ -772,6 +773,7 @@ unsafe extern "thiscall" fn tick_hook(this: u32) {
                 crate::ledger::tick(&*l, tick);
                 crate::works::tick(&*l, tick);
                 crate::building::tick(&*l, tick);
+                crate::hands::tick(&*l, tick);
                 crate::prints::tick(&*l, tick);
                 crate::nature::tick(&*l, tick);
                 crate::econ::tick(&*l, tick);
@@ -1119,6 +1121,7 @@ pub fn disarm() -> usize {
         crate::events::reset();
         crate::works::reset();
         crate::building::reset();
+        crate::hands::reset();
     }
     with(|p| {
         p.armed = false;

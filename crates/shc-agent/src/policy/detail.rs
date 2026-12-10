@@ -94,7 +94,7 @@ fn buildings(l: &Layout, player: u32) -> Vec<[i64; 5]> {
 }
 
 /// works.rs's totals by kind ((kind, [looks, walking, waiting, delivered]), sorted by kind).
-pub(super) type Totals = Vec<(i64, [i64; 4])>;
+pub(super) type Totals = Vec<(i64, [i64; 8])>;
 
 /// What is kept at each window step: works.rs's totals; people.rs's peasants come, peasants that
 /// left, workers gone and those by workplace kind; the people and the gold then.
@@ -286,7 +286,7 @@ pub(super) fn read(l: &Layout, player: u32, sp: &Space, game: &mut Game, r_home:
         let by = |v: &[(&'static str, i64)], name: &str| v.iter().find(|e| e.0 == name).map_or(0, |e| e.1);
         t.more.dropped = sp.goods.iter().map(|g| by(&now_all.dropped, &g.0) - by(&bd, &g.0)).collect();
     }
-    let total = |v: &[(i64, [i64; 4])], k: i64| v.iter().find(|e| e.0 == k).map_or([0; 4], |e| e.1);
+    let total = |v: &[(i64, [i64; 8])], k: i64| v.iter().find(|e| e.0 == k).map_or([0; 8], |e| e.1);
     let stores: Vec<Vec<(i64, i64, i64)>> = STORES
         .iter()
         .map(|&(kind, ty)| {
@@ -316,7 +316,7 @@ pub(super) fn read(l: &Layout, player: u32, sp: &Space, game: &mut Game, r_home:
         t.need.push(mine().map(|r| r[3]).sum());
         t.have.push(mine().map(|r| r[4]).sum());
         let (a, z) = (total(&now, kind), total(&base, kind));
-        t.window.push(Window { looks: a[0] - z[0], walking: a[1] - z[1], waiting: a[2] - z[2], delivered: a[3] - z[3] });
+        t.window.push(Window { looks: a[0] - z[0], walking: a[1] - z[1], waiting: a[2] - z[2], delivered: a[3] - z[3], loaded: a[4] - z[4], tiles: a[5] - z[5], trips: a[6] - z[6], brought: a[7] - z[7] });
         let parts = walks(ty);
         let walk = if parts.is_empty() {
             None
@@ -377,6 +377,19 @@ pub(super) fn read(l: &Layout, player: u32, sp: &Space, game: &mut Game, r_home:
         t.high_free10 = hs.count(ax, ay, 10);
         t.high_free40 = hs.count(ax, ay, 40);
         t.high_own10 = b.iter().filter(|r| (r[1] - ax as i64).abs().max((r[2] - ay as i64).abs()) <= 10).count() as i64;
+    }
+    if sp.hands {
+        for (k, &a) in core::MORE_ANCHORS.iter().enumerate() {
+            let m = &mut t.more_anchor[k];
+            let Some((ax, ay)) = anchors[a] else {
+                (m[0], m[1], m[2], m[3]) = (0, 0, 0, 0);
+                continue;
+            };
+            m[0] = ((ax - home.0).abs().max((ay - home.1).abs())) as i64;
+            m[1] = hs.count(ax, ay, 10);
+            m[2] = hs.count(ax, ay, 40);
+            m[3] = b.iter().filter(|r| (r[1] - ax as i64).abs().max((r[2] - ay as i64).abs()) <= 10).count() as i64;
+        }
     }
     lap(stats, 2);
 

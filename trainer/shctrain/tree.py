@@ -2,9 +2,10 @@
 count weight beta: the trainer's copy of the agent's `core::joint` (crates/shc-agent/src/policy/core.rs).
 
 The tree is `groups(actions)` (the same as `learn.groups`): kinds nothing, build, tax, rations,
-market buy, market sell, sleep, gap, each numbered in the order it first appears in the list; middle
+market buy, market sell, sleep, gap (and with `policy hands on` delete, make, side, reach), each numbered in the order it first appears in the list; middle
 groups one per build type (all its anchors, `high` included), per good bought, per good sold, per
-sleep kind, also in order of first appearance; nothing, tax, rations and gap hang straight under
+sleep kind, per type deleted, per workshop type, also in order of first appearance; nothing, tax,
+rations, gap, side and reach hang straight under
 their kind (middle group: none, given as -1 or as any number >= the group count, so `learn.groups`'s
 "len(mids)" works too).
 
@@ -31,7 +32,7 @@ def groups(actions):
         p = a.split()
         market = p[0] == "market"
         k = " ".join(p[:2]) if market else p[0]
-        m = None if k in ("nothing", "tax", "rations", "gap") else f"{k} {p[2] if market else p[1]}"
+        m = None if k in ("nothing", "tax", "rations", "gap", "side", "reach") else f"{k} {p[2] if market else p[1]}"
         if k not in kinds:
             kinds.append(k)
         if m is not None and m not in mids:
