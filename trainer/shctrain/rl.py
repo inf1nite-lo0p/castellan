@@ -241,6 +241,12 @@ class Run:
                     except Exception as e:      # (a window that lost a game plays it again)
                         print(f"  game failed on {w.pid} ({str(e)[:120]}), again", flush=True)
                         w.clean = False
+                        if "shcman is not running" in str(e):       # the manager is away: wait for it (up to
+                            from shcbot import man                  # ten minutes) before the game's next try
+                            end = time.time() + 600
+                            while time.time() < end and not man.up():
+                                time.sleep(2)
+                            time.sleep(3)
                 else:
                     got.append((kind, seed, rec, None))
 
