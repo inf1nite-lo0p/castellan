@@ -708,13 +708,16 @@ fn read_info(l: &Layout, player: u32, sp: &Space, game: &mut Game, r_home: i32, 
         *m = game.moves.get(k).map(|&(at, kind)| (kind, (t.tick - at) / every));
     }
     t.since = [since(game.last_move[0]), since(game.last_move[1]), since(game.last_move[2]), since(game.last_move[3]), since(game.people_changed)];
-    // Sites left at home per special type, counted again when a building record changes.
+    // Sites left at home per special type, counted at every reading: the game's placement check
+    // also answers differently with no building record changed (seen with `policy exact` at
+    // `policy every 50`: a quarry site refused, then allowed, under one key), and counting costs
+    // about 0.5 ms.
     let Some(home) = game.home else {
         t.sites = vec![0; core::special_types(sp).len()];
         return;
     };
     let sig = layout::signature(l) ^ (game.gap as u64).wrapping_mul(0x9E3779B97F4A7C15);
-    if game.sites.as_ref().is_none_or(|c| c.0 != sig) {
+    {
         let grounds = game.grounds.get_or_insert_with(Grounds::read);
         let counts = core::special_types(sp).iter().map(|&i| count_sites(l, player, sp.types[i].0, home, r_home, grounds, b, game.gap)).collect();
         game.sites = Some((sig, counts));
