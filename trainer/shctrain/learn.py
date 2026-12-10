@@ -103,25 +103,37 @@ class Policy(nn.Module):
             self.register_buffer("kind_of", torch.as_tensor(kind_of), persistent=False)
             self.register_buffer("mid_of", torch.as_tensor(mid_of), persistent=False)
 
-    def logits(self, obs):
+    def moods(self):
+        """How many groups a game's mood has a number for (the kinds, then the middle groups)."""
+        return 0 if self.kind is None else self.kind.out_features + self.mid.out_features
+
+    def logits(self, obs, mood=None):
+        """mood [.., moods()]: a game's lean for or against each group, added to the group's say
+        (the same all game: he is keener on some kinds of move in that game)."""
         h = self.body[:-1](obs)
         l = self.body[-1](h)
         if self.kind is not None:
-            mid = torch.cat([self.mid(h), l.new_zeros(l.shape[:-1] + (1,))], -1)       # (the last: "no middle group")
-            l = l + self.kind(h)[..., self.kind_of] + mid[..., self.mid_of]
+            k, m = self.kind(h), self.mid(h)
+            if mood is not None:
+                k, m = k + mood[..., :k.shape[-1]], m + mood[..., k.shape[-1]:]
+            mid = torch.cat([m, l.new_zeros(l.shape[:-1] + (1,))], -1)       # (the last: "no middle group")
+            l = l + k[..., self.kind_of] + mid[..., self.mid_of]
         return l
 
-    def dist(self, obs, mask):
+    def dist(self, obs, mask, mood=None):
         """The choice among the possible actions (mask: 1 possible)."""
-        return torch.distributions.Categorical(logits=self.logits(obs).masked_fill(mask < 0.5, -1e9))
+        return torch.distributions.Categorical(logits=self.logits(obs, mood).masked_fill(mask < 0.5, -1e9))
 
-    def layers(self):
+    def layers(self, mood=None):
         """[(weight rows x cols, bias)] in order, for the agent's file (policy_io): with a tree,
-        the last is the three folded into one."""
+        the last is the three folded into one (and a game's mood [moods()] into its bias)."""
         out = [(m.weight.detach().cpu(), m.bias.detach().cpu()) for m in self.body if isinstance(m, nn.Linear)]
         if self.kind is not None:
             w, b = out[-1]
             kw, kb, mw, mb = (x.detach().cpu() for x in (self.kind.weight, self.kind.bias, self.mid.weight, self.mid.bias))
+            if mood is not None:
+                mood = torch.as_tensor(mood, dtype=torch.float32)
+                kb, mb = kb + mood[:len(kb)], mb + mood[len(kb):]
             mw, mb = torch.cat([mw, torch.zeros(1, mw.shape[1])]), torch.cat([mb, torch.zeros(1)])
             k, m = self.kind_of.cpu(), self.mid_of.cpu()
             out[-1] = (w + kw[k] + mw[m], b + kb[k] + mb[m])
@@ -129,11 +141,15 @@ class Policy(nn.Module):
 
 
 class Critic(nn.Module):
-    def __init__(self, obs, hidden=256):
+    def __init__(self, obs, hidden=256, extra=0):
+        """extra: more inputs after the town's (a game's mood; nothing given: zeros)."""
         super().__init__()
-        self.body = nn.Sequential(nn.Linear(obs, hidden), nn.Tanh(), nn.Linear(hidden, hidden), nn.Tanh(), nn.Linear(hidden, 1))
+        self.extra = extra
+        self.body = nn.Sequential(nn.Linear(obs + extra, hidden), nn.Tanh(), nn.Linear(hidden, hidden), nn.Tanh(), nn.Linear(hidden, 1))
 
-    def forward(self, obs):
+    def forward(self, obs, mood=None):
+        if self.extra:
+            obs = torch.cat([obs, mood if mood is not None else obs.new_zeros(obs.shape[:-1] + (self.extra,))], -1)
         return self.body(obs).squeeze(-1)
 
 
@@ -192,15 +208,23 @@ class Curiosity(nn.Module):
 def batch(games, critic, device="cpu", curiosity=None, weight=0.0, lam=0.95):
     """Decisions of many games as one set of tensors. games: [{obs [T, D], mask [T, N], action [T],
     logp [T], gold [T], people [T], end: (gold, people)}] (arrays or tensors); or, in place of
-    gold, people and end, scores [T + 1].
+    gold, people and end, scores [T + 1]. A game may have a mood [G] (Policy.logits): the set then
+    has "mood" [n, G] (zeros for a game without).
     curiosity, weight: each decision's reward also gets weight x the bonus of the town it led to
     (the next decision's; the last decision gets none)."""
     f = lambda a: torch.as_tensor(a, dtype=torch.float32)
     out = {k: [] for k in ("obs", "mask", "action", "logp", "adv", "ret")}
+    width = max([len(g["mood"]) for g in games if g.get("mood") is not None], default=0)
+    if width:
+        out["mood"] = []
     for g in games:
         obs = f(g["obs"])
+        mood = None
+        if width:
+            mood = (f(g["mood"]) if g.get("mood") is not None else torch.zeros(width)).expand(len(obs), width)
+            out["mood"].append(mood)
         with torch.no_grad():
-            val = critic(obs.to(device)).cpu()
+            val = critic(obs.to(device), mood.to(device) if width and getattr(critic, "extra", 0) else None).cpu()
         # (A game that brings its own scores, one per decision and the end's, is rewarded by
         # those: another goal than gold and people.)
         rew = rewards_of(g["scores"]) if "scores" in g else rewards(g["gold"], g["people"], *g["end"])
@@ -264,6 +288,10 @@ def improve(policy, critic, opt, b, epochs=10, size=512, clip=0.2, entropy=0.01,
     adv = (b["adv"] - b["adv"].mean()) / (b["adv"].std() + 1e-8)
     info, steps, moved, over = {}, 0, 0.0, False
     nets = (policy, opt) if vopt else (policy, critic, opt)
+    mood = b.get("mood")
+    at = lambda idx: None if mood is None else mood[idx]
+    seen = lambda idx: at(idx) if getattr(critic, "extra", 0) else None      # (the value network's view of the mood)
+    everything = slice(None)
 
     # Both ways round, over every action and not only the one he chose: the old policy's
     # surprise at the new one (which catches an action he made less likely) and the new one's
@@ -271,19 +299,19 @@ def improve(policy, critic, opt, b, epochs=10, size=512, clip=0.2, entropy=0.01,
     # a chance that goes from 0.001% to 0.4% is nothing by the first measure and a great deal
     # by the second). The larger of the two is the distance.
     with torch.no_grad():
-        old = torch.log_softmax(policy.dist(b["obs"], b["mask"]).logits, -1)
+        old = torch.log_softmax(policy.dist(b["obs"], b["mask"], at(everything)).logits, -1)
         old_p = old.exp()
 
     def kl():
         with torch.no_grad():
-            new = torch.log_softmax(policy.dist(b["obs"], b["mask"]).logits, -1)
+            new = torch.log_softmax(policy.dist(b["obs"], b["mask"], at(everything)).logits, -1)
             diff = (old - new).masked_fill(b["mask"] < 0.5, 0.0)
             fwd = (old_p * diff).sum(-1).mean().item()
             rev = (new.exp() * -diff).sum(-1).mean().item()
             return max(fwd, rev)
 
     def value_step(idx):
-        vloss = ((critic(b["obs"][idx]) - b["ret"][idx]) ** 2).mean()
+        vloss = ((critic(b["obs"][idx], seen(idx)) - b["ret"][idx]) ** 2).mean()
         vopt.zero_grad()
         vloss.backward()
         nn.utils.clip_grad_norm_(critic.parameters(), 0.5)
@@ -297,14 +325,14 @@ def improve(policy, critic, opt, b, epochs=10, size=512, clip=0.2, entropy=0.01,
                 info["value_loss"] = value_step(idx)
             if over:
                 continue
-            d = policy.dist(b["obs"][idx], b["mask"][idx])
+            d = policy.dist(b["obs"][idx], b["mask"][idx], at(idx))
             logp = d.log_prob(b["action"][idx])
             ratio = torch.exp(logp - b["logp"][idx])
             gain = torch.min(ratio * adv[idx], ratio.clamp(1 - clip, 1 + clip) * adv[idx]).mean()
             ent = d.entropy().mean()
             loss = -gain - entropy * ent
             if not vopt:
-                vloss = ((critic(b["obs"][idx]) - b["ret"][idx]) ** 2).mean()
+                vloss = ((critic(b["obs"][idx], seen(idx)) - b["ret"][idx]) ** 2).mean()
                 loss = loss + 0.5 * vloss
             before = [copy.deepcopy(x.state_dict()) for x in nets]
             opt.zero_grad()
@@ -329,7 +357,7 @@ def improve(policy, critic, opt, b, epochs=10, size=512, clip=0.2, entropy=0.01,
         if over and not vopt:
             break
     with torch.no_grad():       # how many decisions ended outside the clip, and the last step's gradient size
-        r = torch.exp(policy.dist(b["obs"], b["mask"]).log_prob(b["action"]) - b["logp"])
+        r = torch.exp(policy.dist(b["obs"], b["mask"], at(everything)).log_prob(b["action"]) - b["logp"])
         info["clipped"] = ((r - 1).abs() > clip).float().mean().item()
     info["grad"] = float(sum((p.grad ** 2).sum() for p in policy.parameters() if p.grad is not None) ** 0.5)
     info.update(kl=moved, epochs=passes or epoch + 1, steps=steps)
@@ -339,6 +367,6 @@ def improve(policy, critic, opt, b, epochs=10, size=512, clip=0.2, entropy=0.01,
 def explained(b, critic):
     """How much of the spread of the games' returns the value network explains (1: all, 0: none)."""
     with torch.no_grad():
-        v = critic(b["obs"])
+        v = critic(b["obs"], b.get("mood") if getattr(critic, "extra", 0) else None)
     var = b["ret"].var()
     return float("nan") if var == 0 else 1 - ((b["ret"] - v).var() / var).item()

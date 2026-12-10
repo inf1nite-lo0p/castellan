@@ -39,7 +39,10 @@ DEFAULTS = {"every": 100, "home": 100, "hidden": 256, "games": 128, "lr": 3e-4, 
             # army: the goal is the horse archers he could hire at the end (the agent's `policy army`),
             # and the mercenary post is in his list; high: types he may also build on cut-off high
             # ground ("54,77"; "" none)
-            "army": False, "high": ""}
+            "army": False, "high": "",
+            # moods: the spread of a game's lean for or against each group of moves (0: none; needs
+            # tree); moody: the share of a round's games played with one (the rest are his plain play)
+            "moods": 0.0, "moody": 0.5}
 POST = 86               # the mercenary post (kind 8, 10 wood; trainer/atlas/mechanics/troops.md)
 BUILD_ANCHORS = 8
 
@@ -133,7 +136,9 @@ class Run:
             self.spec = json.load(open(os.path.join(self.dir, "spec.json")))
         torch.manual_seed(self.st["seed"])
         d, a, h = self.spec["n_obs"], self.spec["n_act"], self.st["hidden"]
-        self.policy, self.critic, self.curious = L.Policy(d, a, h, quiet=self.st.get("quiet"), tree=L.groups(self.spec["actions"]) if self.st.get("tree") else None).to(self.device), L.Critic(d, h).to(self.device), L.Curiosity(d).to(self.device)
+        self.policy, self.critic, self.curious = L.Policy(d, a, h, quiet=self.st.get("quiet"), tree=L.groups(self.spec["actions"]) if self.st.get("tree") else None).to(self.device), L.Critic(d, h, extra=0).to(self.device), L.Curiosity(d).to(self.device)
+        if self.st.get("moods") and self.policy.moods():
+            self.critic = L.Critic(d, h, extra=self.policy.moods()).to(self.device)        # (the value network is told the game's mood)
         self.opt = torch.optim.Adam(self.policy.parameters(), self.st["lr"])
         self.vopt = torch.optim.Adam(self.critic.parameters(), self.st["lr"])
         self.round, self.games, self.best = 0, 0, None
@@ -183,7 +188,7 @@ class Run:
             shutil.copyfile(self.net, os.path.join(self.dir, f"net-fell-r{self.round:04d}.pt"))
             b = torch.load(best, map_location=self.device, weights_only=False)
             self.policy.load_state_dict(b["policy"])
-            self.critic.load_state_dict(b["critic"])
+            self.critic.load_state_dict(self.wide(b["critic"])[0])
             self.opt = torch.optim.Adam(self.policy.parameters(), self.st["lr"])
             self.vopt = torch.optim.Adam(self.critic.parameters(), self.st["lr"])
             self.save()
@@ -213,7 +218,8 @@ class Run:
         else:
             grown = self.st.get("tree") and "kind.weight" not in s["policy"]
             self.policy.load_state_dict(s["policy"], strict=not grown)
-            self.critic.load_state_dict(s["critic"])
+            cst, widened = self.wide(s["critic"])
+            self.critic.load_state_dict(cst)
             self.curious.load_state_dict(s["curious"])
             if "vopt" in s:                           # (an older save: one optimiser for both, begun again)
                 if grown:
@@ -223,10 +229,43 @@ class Run:
                     s["opt"]["param_groups"][0]["params"] = list(range(len(list(self.policy.parameters()))))
                     print("the tree was added: the groups start with no say", flush=True)
                 self.opt.load_state_dict(s["opt"])
-                self.vopt.load_state_dict(s["vopt"])
+                if widened:
+                    print("the value network was widened for the moods: its optimiser starts again", flush=True)
+                else:
+                    self.vopt.load_state_dict(s["vopt"])
             self.curious.opt.load_state_dict(s["copt"])
         self.round, self.games, self.best = s["round"], s["games"], s["best"]
         print(f"went on from round {self.round}, {self.games} games, best {self.best}", flush=True)
+
+    def wide(self, st):
+        """A saved value network for this one: one saved before the moods gets their inputs, with
+        no say. (state, whether it was widened)"""
+        w, want = st["body.0.weight"], self.critic.body[0].weight.shape[1]
+        if w.shape[1] == want:
+            return st, False
+        return {**st, "body.0.weight": torch.cat([w, torch.zeros(w.shape[0], want - w.shape[1], device=w.device)], 1)}, True
+
+    def mood_of(self, seed):
+        """The mood of the game with this seed (None: his plain play): one number for each group
+        of moves, the same all game. Drawn from the seed, so a game played again has the same."""
+        n, spread = self.policy.moods(), self.st.get("moods") or 0
+        if not (n and spread):
+            return None
+        rng = np.random.default_rng(seed)
+        if rng.random() >= self.st.get("moody", 0.5):
+            return None
+        return (rng.standard_normal(n) * spread).astype(np.float32)
+
+    def mood_weights(self, mood, path):
+        """The round's weights file with a mood folded in: only the last layer's bias differs."""
+        n = self.spec["n_act"]
+        k, m = self.policy.kind_of.cpu().numpy(), self.policy.mid_of.cpu().numpy()
+        nk = self.policy.kind.out_features
+        lean = mood[:nk][k] + np.append(mood[nk:], 0.0)[m]
+        bias = np.frombuffer(self.base[-4 * n:], dtype="<f4") + lean
+        with open(path, "wb") as f:
+            f.write(self.base[:-4 * n] + bias.astype("<f4").tobytes())
+        return path
 
     def write_weights(self, path=None):
         P.write_weights(path or self.weights, [(w.tolist(), b.tolist()) for w, b in self.policy.layers()], spec_hash=self.spec["hash"])
@@ -236,6 +275,7 @@ class Run:
         """n games with the dice and `greedy` games without (his first choice every time: what he
         would do if asked to play his best), over the windows. [(kind, seed, record path, result)]"""
         self.write_weights()
+        self.base = open(self.weights, "rb").read()
         jobs = [("greedy", self.round, os.path.join(self.dir, "rec", f"r{self.round:05d}-greedy.rec"))][:greedy]
         jobs += [("play", self.st["seed"] * 1_000_000 + self.games + i, os.path.join(self.dir, "rec", f"g{self.games + i:07d}.rec")) for i in range(n)]
         return self.play_jobs(jobs)
@@ -252,7 +292,9 @@ class Run:
                     return got
                 for attempt in range(3):
                     try:
-                        res, _ = PP.play_policy(w, self.weights, rec, seed=seed, greedy=kind == "greedy")
+                        mood = self.mood_of(seed) if kind == "play" else None
+                        file = self.weights if mood is None else self.mood_weights(mood, os.path.join(self.dir, f"weights-{w.pid}.bin"))
+                        res, _ = PP.play_policy(w, file, rec, seed=seed, greedy=kind == "greedy")
                         got.append((kind, seed, rec, res))
                         if self.progress:       # (a sign of life for the console: a round's rows are written at its end)
                             try:
@@ -357,8 +399,9 @@ class Run:
                 army = {"army": {"archers": int(score), "post": int(bool(a.get("post"))), "idle": a.get("idle"), "people": a.get("people"), "gold": a.get("gold"),
                                  # what held it back: no post, his gold, or his people
                                  "short": "post" if not a.get("post") else ("gold" if can < (a.get("people") or 0) else "people")}}
+            mood = self.mood_of(seed) if kind == "play" else None
             if kind == "play":
-                games.append({**g, "end": (res.gold, res.people)})
+                games.append({**g, "end": (res.gold, res.people), "mood": mood})
                 if self.progress:
                     self.progress.write(f"{self.games},{int(time.time())},{score},{res.gold},{res.people},{int(max(g['people'].max(), res.people))},0,0,policy\n")
                 results[self.games] = res
@@ -375,7 +418,7 @@ class Run:
                              # dropped: builds he chose that had no ground and were chosen again
                              "dropped": int(g["dropped"].sum()),
                              "decisions": int(g["n"]), "did": int((g["action"] > 0).sum()), "refused": int(((g["action"] > 0) & (g["accepted"] == 0)).sum()),
-                             "genome": {"lanes": [], "timed": did}, "ops": ["policy"], "parent": None, **army, **extra})
+                             "genome": {"lanes": [], "timed": did}, "ops": ["policy"], "parent": None, **({"mood": True} if mood is not None else {}), **army, **extra})
                 self.games += 1
             else:
                 rows.append({"round": self.round, "greedy": True, "score": [score, res.gold, res.people],
@@ -410,6 +453,11 @@ class Run:
                 "gold_builds": round(float(np.mean([sum((self.space.types[st[1]].get("cost") or [0])[-1] for _, st in r["genome"]["timed"] if st[0] == "build") for r in rows if "id" in r])), 1),
                 "adv_mean": round(float(b["adv"].mean()), 4), "adv_std": round(float(b["adv"].std()), 4),
                 **{k: round(v, 4) for k, v in info.items()}}
+        if self.st.get("moods") and self.policy.moods():
+            # His plain games and the games played in a mood, apart: the plain ones are what he is.
+            for key, want in (("mean_plain", False), ("mean_mood", True)):
+                v = [r["score"][0] for r in rows if "id" in r and bool(r.get("mood")) == want]
+                line[key] = round(float(np.mean(v)), 2) if v else None
         if self.st.get("army"):
             arm = [r["army"] for r in rows if "id" in r]
             line.update(gold=round(float(np.mean([r["score"][1] for r in rows if "id" in r]))), people=round(float(np.mean([r["score"][2] for r in rows if "id" in r])), 1),
@@ -458,7 +506,7 @@ def play(a):
             run.exam()
         played = run.play_round(run.st["games"])
         line = run.learn_round(played)
-        went, safe = run.safety(line["mean"])
+        went, safe = run.safety(line.get("mean_plain") or line["mean"])
         rate = (run.games - g0) / (time.time() - t0) * 60
         print(f"round {line['round']}: {line['games']} games, {rate:.0f}/min, mean {line['mean']}, top {line['top'][0]}, "
               f"his best play {line['greedy'][0] if line['greedy'] else '-'}, best ever {line['best'][0]}, nothing {line['nothing']:.0%}, moves {line['moves']} (+{line['dropped']} impossible, {line['refused']} refused), "

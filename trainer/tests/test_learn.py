@@ -246,3 +246,52 @@ class OwnScores(unittest.TestCase):
         b = L.batch([g], critic, lam=1.0)
         self.assertEqual([round(x, 4) for x in b["ret"].tolist()], [4.0, 3.0, 3.0])       # (what is still to come, from each decision)
 
+
+@unittest.skipIf(torch is None, "torch is not installed")
+class Moods(unittest.TestCase):
+    ACTIONS = ["nothing", "build 50 near keep", "build 50 near trees", "build 54 near keep", "tax 0", "tax 1",
+               "market buy wood 1", "market buy wood 5", "market sell wood 1", "sleep 3 on", "sleep 3 off"]
+
+    def test_a_mood_folded_into_the_file_is_the_mood_given_to_the_network(self):
+        torch.manual_seed(1)
+        p = L.Policy(6, len(self.ACTIONS), 8, tree=L.groups(self.ACTIONS))
+        for q in (p.kind, p.mid):
+            nn_init = torch.nn.init.normal_
+            nn_init(q.weight, std=0.3), nn_init(q.bias, std=0.3)
+        mood = torch.randn(p.moods())
+        obs = torch.randn(5, 6)
+        want = p.logits(obs, mood.expand(5, -1))
+        layers = p.layers(mood)
+        h = obs
+        for i, (w, b) in enumerate(layers):
+            h = h @ w.T + b
+            if i < len(layers) - 1:
+                h = torch.tanh(h)
+        self.assertLess((h - want).abs().max().item(), 1e-5)
+        self.assertGreater((p.logits(obs) - want).abs().max().item(), 1e-3)       # (and it is not no mood)
+
+    def test_games_with_and_without_a_mood_learn_together(self):
+        torch.manual_seed(2)
+        n = len(self.ACTIONS)
+        p = L.Policy(6, n, 8, tree=L.groups(self.ACTIONS))
+        c = L.Critic(6, 8, extra=p.moods())
+        games = []
+        for i in range(4):
+            obs, mask = torch.randn(7, 6), torch.ones(7, n)
+            mood = torch.randn(p.moods()) if i % 2 else None
+            with torch.no_grad():
+                d = p.dist(obs, mask, None if mood is None else mood.expand(7, -1))
+                a = d.sample()
+            games.append({"obs": obs, "mask": mask, "action": a, "logp": d.log_prob(a), "scores": torch.arange(8.0) * (i + 1), "mood": mood})
+        b = L.batch(games, c)
+        self.assertEqual(tuple(b["mood"].shape), (28, p.moods()))
+        self.assertEqual(float(b["mood"][:7].abs().sum()), 0.0)
+        # The recorded chances are the mood's own: before any step nothing is off.
+        with torch.no_grad():
+            r = torch.exp(p.dist(b["obs"], b["mask"], b["mood"]).log_prob(b["action"]) - b["logp"])
+        self.assertLess((r - 1).abs().max().item(), 1e-5)
+        opt, vopt = torch.optim.Adam(p.parameters(), 1e-3), torch.optim.Adam(c.parameters(), 1e-3)
+        info = L.improve(p, c, opt, b, epochs=2, size=8, target_kl=0.05, vopt=vopt)
+        self.assertLessEqual(info["kl"], 0.05)
+        self.assertTrue(all(v == v for v in info.values()))
+
