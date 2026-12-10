@@ -529,6 +529,16 @@ class Run:
                     f.write(json.dumps(r) + "\n")
         with open(os.path.join(self.dir, "rounds.jsonl"), "a") as f:
             f.write(json.dumps(line) + "\n")
+        try:        # (his openings this round: a measurement for us, openings.py; never an input of his)
+            from . import openings as O
+            played = [r for r in rows if "id" in r and not r.get("branch")]
+            if played:
+                fam = O.families(played, {t: v["name"] for t, v in self.space.types.items()})
+                with open(os.path.join(self.dir, "openings.jsonl"), "a") as f:
+                    f.write(json.dumps({"round": self.round, "games": self.games, "until": O.OPENING, "top": O.TOP, "openings": fam}) + "\n")
+                print(f"openings in round {self.round}: {len(fam)} kinds: {O.in_a_line(fam)}", flush=True)
+        except Exception as err:
+            print(f"openings: not written ({err})", flush=True)
         if self.progress:
             self.progress.flush()
         self.round += 1
