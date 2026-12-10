@@ -381,7 +381,7 @@ def clone_any(policy, opt, obs, mask, ok, size=2048):
 HALVINGS = 4            # how often a round may halve its pace after a step that went past the limit
 
 
-PIECE, KL_ROWS = 8192, 65536
+PIECE, KL_ROWS = 8192, 16384
 
 
 def improve(policy, critic, opt, b, epochs=10, size=512, clip=0.2, entropy=0.01, target_kl=0.03, vopt=None):
@@ -419,28 +419,30 @@ def improve(policy, critic, opt, b, epochs=10, size=512, clip=0.2, entropy=0.01,
     # by the second). The larger of the two is the distance.
     # Measured over the round's decisions a piece at a time (PIECE rows: the whole round at once
     # does not fit a graphics card's memory once a round has 100,000 decisions of 1,000 moves),
-    # and over at most KL_ROWS of them, drawn once (as many as a round used to have).
+    # and over at most KL_ROWS of them, drawn once (the measure is a mean: 16,384 decisions give it closely).
     if n > KL_ROWS:
         ref = torch.randperm(n, generator=torch.Generator().manual_seed(n))[:KL_ROWS].sort().values.to(b["obs"].device)
     else:
         ref = torch.arange(n, device=b["obs"].device)
-    pieces = ref.split(PIECE)
+    # (Each piece's rows are taken out once: the measure is made after every step.)
+    pieces = [(b["obs"][idx], b["mask"][idx], at(idx), b["mask"][idx] < 0.5) for idx in ref.split(PIECE)]
 
-    def logs(idx):
-        return torch.log_softmax(policy.dist(b["obs"][idx], b["mask"][idx], at(idx)).logits, -1)
+    def logs(piece):
+        return torch.log_softmax(policy.dist(piece[0], piece[1], piece[2]).logits, -1)
 
     with torch.no_grad():
-        old = [logs(idx) for idx in pieces]
+        old = [logs(piece) for piece in pieces]
+        old_p = [o.exp() for o in old]
 
     def kl():
         fwd = rev = 0.0
         with torch.no_grad():
-            for idx, o in zip(pieces, old):
-                new = logs(idx)
-                diff = (o - new).masked_fill(b["mask"][idx] < 0.5, 0.0)
-                fwd += (o.exp() * diff).sum(-1).sum().item()
-                rev += (new.exp() * -diff).sum(-1).sum().item()
-        return max(fwd, rev) / len(ref)
+            for piece, o, op in zip(pieces, old, old_p):
+                new = logs(piece)
+                diff = (o - new).masked_fill(piece[3], 0.0)
+                fwd = fwd + (op * diff).sum()
+                rev = rev + (new.exp() * -diff).sum()
+        return max(float(fwd), float(rev)) / len(ref)
 
     def value_step(idx):
         vloss = ((critic(b["obs"][idx], seen(idx)) - b["ret"][idx]) ** 2).mean()

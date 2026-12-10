@@ -67,7 +67,10 @@ DEFAULTS = {"every": 100, "home": 100, "hidden": 256, "games": 128, "lr": 3e-4, 
             "branches": 0,
             # beta: the count weight (with tree; learn.Policy, tree.py): 1 the number of moves a
             # kind has counts in full (as without it), 0 every kind of move starts alike.
-            "beta": 1.0}
+            "beta": 1.0,
+            # vlr: the value network's own pace (0: the same as lr). His choices' pace has to be
+            # small where his inputs are levelled (norm): every input then counts for much more.
+            "vlr": 0.0}
 def view_setting(v):
     """rl's "view" setting as policy_play.setup's view: "" off, "all" every picture, else the names."""
     v = str(v or "").strip()
@@ -259,13 +262,15 @@ class Run:
         if self.st.get("moods") and self.policy.moods():
             self.critic = L.Critic(d, h, extra=self.policy.moods()).to(self.device)        # (the value network is told the game's mood)
         self.opt = torch.optim.Adam(self.policy.parameters(), self.st["lr"])
-        self.vopt = torch.optim.Adam(self.critic.parameters(), self.st["lr"])
+        self.vopt = torch.optim.Adam(self.critic.parameters(), self.st.get("vlr") or self.st["lr"])
         self.round, self.games, self.best = 0, 0, None
         self.net = os.path.join(self.dir, "net.pt")
         if os.path.exists(self.net):
             self.load()
-            for g in self.opt.param_groups + self.vopt.param_groups:          # the settings file decides the pace, not the saved optimiser
+            for g in self.opt.param_groups:          # the settings file decides the pace, not the saved optimiser
                 g["lr"] = self.st["lr"]
+            for g in self.vopt.param_groups:
+                g["lr"] = self.st.get("vlr") or self.st["lr"]
         self.weights = os.path.join(self.dir, "weights.bin")
         # (The console's Training tab follows this file while a run plays; its windows get the run's name.)
         from shcbot import man
@@ -309,7 +314,7 @@ class Run:
             self.policy.load_state_dict(b["policy"])
             self.critic.load_state_dict(self.wide(b["critic"])[0])
             self.opt = torch.optim.Adam(self.policy.parameters(), self.st["lr"])
-            self.vopt = torch.optim.Adam(self.critic.parameters(), self.st["lr"])
+            self.vopt = torch.optim.Adam(self.critic.parameters(), self.st.get("vlr") or self.st["lr"])
             self.save()
             went, s["means"] = s["round"], []
         json.dump(s, open(f, "w"))
