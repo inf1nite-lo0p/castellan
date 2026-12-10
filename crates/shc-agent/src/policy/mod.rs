@@ -146,6 +146,8 @@ struct State {
     hands: bool,
     /// `policy view on|off` (`Space::view`).
     view: bool,
+    /// `policy view on ANCHOR...`: the anchors pictured (empty: all).
+    pictures: Vec<usize>,
     /// `policy gap N` (0..=2): a policy build keeps N free tiles from every building (`gap_ok`).
     gap: i32,
     /// `policy high off | on [TYPE...]`: None off; Some(types) on, for those build types (empty:
@@ -317,6 +319,7 @@ impl State {
             info: false,
             hands: false,
             view: false,
+            pictures: Vec::new(),
             gap: 0,
             high: None,
             force: None,
@@ -2018,6 +2021,7 @@ pub fn command(args: &[&str]) -> Result<String, String> {
                 space.info = with(|s| s.info);
                 space.hands = with(|s| s.hands);
                 space.view = with(|s| s.view);
+                space.pictures = with(|s| s.pictures.clone());
                 let kinds: Vec<(i32, i64)> = space.types.clone();
                 let got = crate::gamethread::run(move || kinds.iter().map(|t| (t.0, t.1, crate::why::kind_of(l, t.0))).collect::<Vec<_>>())?;
                 if let Some(bad) = got.iter().find(|g| g.1 != g.2) {
@@ -2200,10 +2204,24 @@ pub fn command(args: &[&str]) -> Result<String, String> {
         }
         Some("view") => {
             let on = onoff(1)?;
+            let mut pictures: Vec<usize> = Vec::new();
+            for a in &args[2..] {
+                let i = view::picture_index(a).ok_or_else(|| format!("policy view on [ANCHOR...]: not an anchor with a place: {a:?}"))?;
+                if !pictures.contains(&i) {
+                    pictures.push(i);
+                }
+            }
+            if !on && !pictures.is_empty() {
+                return Err("policy view off takes no anchors".into());
+            }
+            pictures.sort_unstable();
             crate::nature::MARKING.store(on, Ordering::Release);
             let space = with(|s| {
-                s.view = on;
-                s.spec.as_ref().filter(|sp| sp.space.view != on).map(|sp| Space { view: on, ..sp.space.clone() })
+                (s.view, s.pictures) = (on, pictures.clone());
+                s.spec
+                    .as_ref()
+                    .filter(|sp| sp.space.view != on || sp.space.pictures != pictures)
+                    .map(|sp| Space { view: on, pictures: pictures.clone(), ..sp.space.clone() })
             });
             if let Some(space) = space {
                 set_space(space);
@@ -2391,6 +2409,7 @@ fn spec_json() -> Result<String, String> {
             .int("near", NEAR as i64)
             .int("hash", spec.hash as i64)
             .raw("anchors", &array(ANCHORS.iter().enumerate().filter(|&(i, _)| i < BASE_ANCHORS || (i == A_HIGH && spec.space.has_high()) || (MORE_ANCHORS.contains(&i) && spec.space.hands)).map(|(_, a)| string(a))))
+            .raw("pictures", &array(if spec.space.view { view::anchors(&spec.space) } else { Vec::new() }.into_iter().map(|i| string(ANCHORS[i]))))
             .raw("obs", &array(spec.names.iter().map(|n| string(n))))
             .raw("actions", &array(spec.texts.iter().map(|t| string(t))));
         // (The `high` types, only with it on: off, the reply is as before it existed.)
@@ -2424,7 +2443,7 @@ fn status() -> String {
             Some(types) if types.is_empty() => o.str("high", "all"),
             Some(types) => o.raw("high", &array(types.iter().map(|t| t.to_string()))),
         };
-        let o = o.bool("army", army_on()).bool("layout", s.layout).bool("wealth", wealth_on()).bool("info", s.info).bool("hands", s.hands).bool("view", s.view);
+        let o = o.bool("army", army_on()).bool("layout", s.layout).bool("wealth", wealth_on()).bool("info", s.info).bool("hands", s.hands).bool("view", s.view).raw("pictures", &array(s.pictures.iter().map(|&i| string(ANCHORS[i]))));
         let o = match s.force {
             Some(f) => o.raw(
                 "force",

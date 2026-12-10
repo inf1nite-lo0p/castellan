@@ -237,7 +237,8 @@ pub fn names(s: &Space) -> Vec<String> {
 }
 
 /// The anchors pictured: every one a build can use with a place of its own (not `same`), `high`
-/// when on, the hands' when on.
+/// when on, the hands' when on; with `pictures` named (`policy view on ANCHOR...`), those of them
+/// named, in that same order.
 pub fn anchors(s: &Space) -> Vec<usize> {
     let mut v: Vec<usize> = (0..PLACE_ANCHORS).collect();
     if s.has_high() {
@@ -246,7 +247,15 @@ pub fn anchors(s: &Space) -> Vec<usize> {
     if s.hands {
         v.extend(MORE_ANCHORS);
     }
+    if !s.pictures.is_empty() {
+        v.retain(|a| s.pictures.contains(a));
+    }
     v
+}
+
+/// The anchors a picture may be asked for by name: all but `same`.
+pub fn picture_index(name: &str) -> Option<usize> {
+    ANCHORS.iter().position(|&a| a == name).filter(|&i| i != super::core::A_SAME)
 }
 
 /// Round trip and its detour: 2 x steps, steps / straight (1 when straight is 0).
@@ -521,6 +530,30 @@ mod tests {
         assert_eq!(new[17 + 49], "view:keep:other:0:0");
         assert_eq!(new.last().unwrap(), "view:last:traffic:6:6");
         assert_eq!(anchors(&Space { hands: true, high: vec![0], ..on.clone() }).len(), 7 + 1 + 4);
+    }
+
+    #[test]
+    fn named_pictures_keep_only_those_anchors_in_their_usual_order_and_the_rest_as_before() {
+        let all = space(true);
+        let ix = |n: &str| picture_index(n).unwrap();
+        let four = Space { pictures: vec![ix("keep"), ix("stockpile"), ix("trees"), ix("last")], ..all.clone() };
+        assert_eq!(anchors(&four), [0, 1, 3, 6]);
+        let (n_all, n_four) = (names(&all), names(&four));
+        let pics = |n: &[String]| n.iter().filter(|x| x.starts_with("view:")).count();
+        assert_eq!(pics(&n_four), 4 * 6 * 49);
+        assert_eq!(pics(&n_all), 7 * 6 * 49);
+        // The movement inputs are the same; the pictures follow in anchor order.
+        assert_eq!(n_four.iter().filter(|x| !x.starts_with("view:")).collect::<Vec<_>>(), n_all.iter().filter(|x| !x.starts_with("view:")).collect::<Vec<_>>());
+        assert_eq!(n_four.iter().filter(|x| x.starts_with("view:")).map(|x| x.split(':').nth(1).unwrap()).collect::<std::collections::BTreeSet<_>>().len(), 4);
+        assert_eq!(n_four.last().unwrap(), "view:last:traffic:6:6");
+        // A named anchor not in the lists (high off) is no picture; `same` has no place.
+        assert_eq!(anchors(&Space { pictures: vec![ix("high"), 0], ..all.clone() }), [0]);
+        assert_eq!(picture_index("same"), None);
+        let h = |s: &Space| spec_hash(&obs_names(s), &actions(s).iter().map(|&a| text(s, a)).collect::<Vec<_>>());
+        assert_ne!(h(&all), h(&four));
+        // With the view off the names do nothing.
+        let off = space(false);
+        assert_eq!(obs_names(&Space { pictures: vec![0], ..off.clone() }), obs_names(&off));
     }
 
     #[test]

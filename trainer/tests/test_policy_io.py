@@ -124,3 +124,28 @@ class TestSpace(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestSetupView(unittest.TestCase):
+    """policy_play.setup's view argument as the agent's command (a stand-in window keeps what it is told)."""
+
+    def test_view_off_all_or_named_anchors_become_one_command(self):
+        try:
+            from shctrain import policy_play as PP
+        except Exception as err:        # (evaluator needs the manager's modules)
+            self.skipTest(f"policy_play does not import here: {err}")
+
+        class W:
+            def __init__(self):
+                self.said = []
+
+            def a(self, cmd):
+                self.said.append(cmd)
+                return {"ok": True}
+
+        sp = space.Space()
+        for view, want in [(False, "policy view off"), (True, "policy view on"),
+                           (["keep", "stockpile", "trees", "last"], "policy view on keep stockpile trees last")]:
+            w = W()
+            PP.setup(w, sp, view=view)
+            self.assertEqual([c for c in w.said if c.startswith("policy view")], [want])

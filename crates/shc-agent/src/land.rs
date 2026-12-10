@@ -143,21 +143,24 @@ pub fn bfs(sources: &[(i32, i32)]) -> Vec<i32> {
     bfs_on(&Walks::read(), sources)
 }
 
-/// The walk bits of every tile, by `y * 400 + x` (0 off the map), read once for several walks.
+/// The walk bits of every tile, by `y * 400 + x` (0 off the map), read once for several walks,
+/// and whether each tile is on the map (`on_map`, kept here so a walk need not read it again).
 #[derive(Clone, PartialEq)]
-pub struct Walks(Vec<u8>);
+pub struct Walks(Vec<u8>, Vec<bool>);
 
 impl Walks {
     pub fn read() -> Walks {
         let mut v = vec![0u8; (SIZE * SIZE) as usize];
+        let mut on = vec![false; (SIZE * SIZE) as usize];
         for y in 0..SIZE {
             for x in 0..SIZE {
                 if on_map(x, y) {
                     v[(y * SIZE + x) as usize] = walk(x, y) as u8;
+                    on[(y * SIZE + x) as usize] = true;
                 }
             }
         }
-        Walks(v)
+        Walks(v, on)
     }
 
     /// A hash of every tile's walk bits (FNV-1a over 8-byte words), to tell when they changed.
@@ -177,14 +180,16 @@ impl Walks {
     /// (tiles on either axis) to the nearest source, over the map's tiles.
     pub fn open() -> Walks {
         let mut v = vec![0u8; (SIZE * SIZE) as usize];
+        let mut on = vec![false; (SIZE * SIZE) as usize];
         for y in 0..SIZE {
             for x in 0..SIZE {
                 if on_map(x, y) {
                     v[(y * SIZE + x) as usize] = 0xFF;
+                    on[(y * SIZE + x) as usize] = true;
                 }
             }
         }
-        Walks(v)
+        Walks(v, on)
     }
 
     /// The walk bits of a tile (0 off the map).
@@ -232,7 +237,7 @@ pub fn bfs_until(w: &Walks, sources: &[(i32, i32)], wanted: &[usize]) -> Vec<i32
             let (nx, ny) = (x + dx, y + dy);
             if m >> k & 1 == 1 && (0..SIZE).contains(&nx) && (0..SIZE).contains(&ny) {
                 let j = (ny * SIZE + nx) as usize;
-                if dist[j] < 0 && on_map(nx, ny) {
+                if dist[j] < 0 && w.1[j] {
                     dist[j] = d;
                     q.push(j as u32);
                     if want[j] {
@@ -274,7 +279,7 @@ pub fn bfs_on(w: &Walks, sources: &[(i32, i32)]) -> Vec<i32> {
             let (nx, ny) = (x + dx, y + dy);
             if m >> k & 1 == 1 && (0..SIZE).contains(&nx) && (0..SIZE).contains(&ny) {
                 let j = (ny * SIZE + nx) as usize;
-                if dist[j] < 0 && on_map(nx, ny) {
+                if dist[j] < 0 && w.1[j] {
                     dist[j] = d;
                     q.push(j as u32);
                 }
@@ -530,12 +535,13 @@ mod tests {
     fn the_walk_key_changes_with_any_tile_s_bits_and_only_then() {
         let mut v = vec![0u8; (SIZE * SIZE) as usize];
         v[5] = 0xFF;
-        let a = Walks(v.clone());
-        assert_eq!(a.key(), Walks(v.clone()).key());
+        let on = vec![true; v.len()];
+        let a = Walks(v.clone(), on.clone());
+        assert_eq!(a.key(), Walks(v.clone(), on.clone()).key());
         for i in [0usize, 5, 7, 8, 80_001, (SIZE * SIZE) as usize - 1] {
             let mut w = v.clone();
             w[i] ^= 0x10;
-            assert_ne!(a.key(), Walks(w).key(), "tile {i}");
+            assert_ne!(a.key(), Walks(w, on.clone()).key(), "tile {i}");
         }
     }
 }

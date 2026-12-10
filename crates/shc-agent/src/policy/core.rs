@@ -230,6 +230,9 @@ pub struct Space {
     pub hands: bool,
     /// `policy view on`: the inputs `view::names` (appended last, after the hands').
     pub view: bool,
+    /// `policy view on ANCHOR...`: the anchors pictured (indices into `ANCHORS`); empty: every
+    /// one `view::anchors` offers.
+    pub pictures: Vec<usize>,
     pub sizes: Vec<i32>,
     pub costs: Vec<[i64; 5]>,
 }
@@ -1883,6 +1886,7 @@ mod tests {
             workers: vec![],
             hands: false,
             view: false,
+            pictures: Vec::new(),
             sizes: vec![],
             costs: vec![],
         }
@@ -2325,6 +2329,7 @@ mod tests {
             workers: vec![],
             hands: false,
             view: false,
+            pictures: Vec::new(),
             sizes: vec![],
             costs: vec![],
         }
