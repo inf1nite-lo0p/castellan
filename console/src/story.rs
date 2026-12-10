@@ -482,7 +482,10 @@ pub fn from_log_on(e: &Value, run: &str, setup: Option<&Setup>, scale: std::sync
             st.events.push(event(None, Some(*li), cmd, Status::Failed(None)));
         }
     }
-    // Steps on exact ticks: the log does not say whether they worked (a saved replay does: `merge`).
+    // Steps on exact ticks. A learning run's game lists the moves the game accepted (rl.what_it_did:
+    // it has "decisions"), so they ran; of an older plan's the log does not say (a saved replay
+    // does: `merge`).
+    let ran = if e["decisions"].is_number() { Status::Ran } else { Status::Unknown };
     let mut timed: Vec<(i64, &Value)> = genome["timed"].as_array().map(|t| t.iter().filter_map(|x| Some((i(&x[0])?, &x[1]))).collect()).unwrap_or_default();
     timed.sort_by_key(|t| t.0);
     for (t, step) in timed {
@@ -490,7 +493,7 @@ pub fn from_log_on(e: &Value, run: &str, setup: Option<&Setup>, scale: std::sync
             continue;
         }
         if let Some(cmd) = step_command(step) {
-            st.events.push(event(Some(t), None, &cmd, Status::Unknown));
+            st.events.push(event(Some(t), None, &cmd, ran.clone()));
         }
     }
     sort_events(&mut st.events);

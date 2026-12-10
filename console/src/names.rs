@@ -272,6 +272,30 @@ pub fn describe(cmd: &str) -> (Act, String) {
                 _ => (Act::Other, format!("Game command {id} on the {} at {x},{y}", kind(k))),
             }
         }
+        // His own moves in a learning run (genome.command). TYPE is a building type.
+        "deleteof" => {
+            let which = match p.get(2).copied().unwrap_or("") {
+                "idle" => "an idle".to_string(),
+                w => format!("the {w}"),
+            };
+            (Act::Delete, format!("Delete {which} {}", building(num(&p, 1))))
+        }
+        "make" => (Act::Choose, format!("Every {} makes {} from now on", building(num(&p, 1)), good(p.get(2).unwrap_or(&"?")))),
+        "gap" => (Act::Other, match num(&p, 1) {
+            0 => "Spacing: new buildings may touch others".to_string(),
+            1 => "Spacing: new buildings one tile apart from others".to_string(),
+            n => format!("Spacing: new buildings {n} tiles apart from others"),
+        }),
+        "side" => (Act::Other, match p.get(1).copied().unwrap_or("any") {
+            "any" => "Side: new buildings on any side of their landmark".to_string(),
+            s => format!("Side: new buildings on the {s} side of their landmark"),
+        }),
+        "reach" => (Act::Other, match p.get(1).copied().unwrap_or("") {
+            "near" => "Distance: new buildings close to their landmark".to_string(),
+            "mid" => "Distance: new buildings a little way from their landmark".to_string(),
+            "far" => "Distance: new buildings far from their landmark".to_string(),
+            r => format!("Distance: {r}"),
+        }),
         "wait" => {
             // wait WHAT N, or wait WHAT MODE N
             let what = p.get(1).copied().unwrap_or("?");
