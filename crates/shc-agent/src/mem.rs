@@ -17,11 +17,45 @@ use shc_core::win;
 /// The game image base: SHC 1.1 has no relocations, so it is always here.
 pub const IMAGE_BASE: u32 = 0x0040_0000;
 
-/// Copy `buf.len()` bytes from `addr`; false if any of them cannot be read.
+/// The game's `.data` section (start, end): part of its image, so mapped and readable for as
+/// long as the game runs (the save copies it whole the same way). Read from the image's headers
+/// once, with the checked read.
+fn data_bounds() -> Option<(u32, u32)> {
+    static AT: std::sync::OnceLock<Option<(u32, u32)>> = std::sync::OnceLock::new();
+    *AT.get_or_init(|| {
+        let mut header = vec![0u8; 0x1000];
+        if !read_checked(IMAGE_BASE, &mut header) {
+            return None;
+        }
+        let (_, secs) = version::parse_header(IMAGE_BASE, &header)?;
+        secs.into_iter().find(|s| s.name == ".data").map(|s| (s.start, s.start + s.size))
+    })
+}
+
+/// Copy `buf.len()` bytes from `addr`; false if any of them cannot be read. Inside the game's
+/// `.data` section the bytes are copied directly (the same bytes; a checked read is a system
+/// call, about a microsecond each, and the agent makes millions of them a game); elsewhere (the
+/// heap, any address that may not be mapped) through the checked read.
 pub fn read_into(addr: u32, buf: &mut [u8]) -> bool {
     if buf.is_empty() {
         return true;
     }
+    if let Some((lo, hi)) = data_bounds() {
+        if inside(addr, buf.len(), lo, hi) {
+            unsafe { std::ptr::copy_nonoverlapping(addr as usize as *const u8, buf.as_mut_ptr(), buf.len()) };
+            return true;
+        }
+    }
+    read_checked(addr, buf)
+}
+
+/// Whether all of [addr, addr + len) lies in [lo, hi) (counted in 64 bits: no wrap past 4 GB).
+fn inside(addr: u32, len: usize, lo: u32, hi: u32) -> bool {
+    addr >= lo && addr as u64 + len as u64 <= hi as u64
+}
+
+/// `read_into` through `ReadProcessMemory`: false, never a fault, where nothing is mapped.
+fn read_checked(addr: u32, buf: &mut [u8]) -> bool {
     let mut got = 0usize;
     let ok = unsafe {
         win::ReadProcessMemory(
@@ -277,5 +311,28 @@ mod tests {
         let zeros = std::hint::black_box(vec![0u8; MAX_HITS + 1024]);
         assert!(Candidates::scan(Ty::U8, 0, Area::All).is_err());
         drop(zeros);
+    }
+}
+
+#[cfg(test)]
+mod direct_read_tests {
+    use super::inside;
+
+    #[test]
+    fn only_a_range_wholly_inside_the_section_is_copied_directly() {
+        let (lo, hi) = (0x0058_C000u32, 0x0058_C000u32 + 25_256_796);
+        assert!(inside(lo, 4, lo, hi));
+        assert!(inside(hi - 4, 4, lo, hi));
+        assert!(inside(hi - 1, 1, lo, hi));
+        // Straddling or past the end, before the start, or straddling the start: the checked read.
+        assert!(!inside(hi - 3, 4, lo, hi));
+        assert!(!inside(hi - 1, 2, lo, hi));
+        assert!(!inside(hi, 1, lo, hi));
+        assert!(!inside(lo - 1, 1, lo, hi));
+        assert!(!inside(lo - 2, 4, lo, hi));
+        // No wrap: an address near 4 GB with a length that would wrap a 32-bit sum.
+        assert!(!inside(u32::MAX - 1, 4, lo, u32::MAX));
+        assert!(!inside(u32::MAX, 1, 0, u32::MAX));
+        assert!(!inside(lo, usize::MAX, lo, hi));
     }
 }
