@@ -785,6 +785,18 @@ fn handle(req: &Request, store: &mut Store) -> Result<(String, After), String> {
             }
             done(ok().int("kind", kind as i64).bool("asleep", now).finish())
         }
+        "deletecheck" => {
+            // deletecheck ID [X Y]: whether the game's delete tool takes building ID, hovered at
+            // tile X Y (default: its record's tile). Research; deletes nothing.
+            let l = layout()?;
+            let id = req.int(0, "id")? as u32;
+            let at = if req.args.len() >= 3 { Some((req.int(1, "x")? as i32, req.int(2, "y")? as i32)) } else { None };
+            let r = gamethread::run(move || crate::actions::delete_check_at(l, id, at))?;
+            done(match r {
+                Ok(()) => ok().bool("deletable", true).finish(),
+                Err(e) => ok().bool("deletable", false).str("why", &e).finish(),
+            })
+        }
         "delete" => {
             // delete ID: remove one of your buildings, as the delete tool does (half its cost
             // comes back).
@@ -1333,6 +1345,7 @@ const HELP: &[&str] = &[
     "ledger                        your goods this game by cause: start, made, bought, sold, built (spent on buildings), used",
     "market buy|sell GOOD [N]      trade N batches at your marketplace (offline only)",
     "sleep [KIND [on|off]]         put every building of a kind to sleep or wake it, like ZZZ (offline only)",
+    "deletecheck ID [X Y]          whether the game's delete tool would take building ID, hovered at tile X Y (default: its record's tile); deletes nothing",
     "delete ID                     delete one of your buildings; half its cost comes back (offline only)",
     "rations LEVEL                 set rations: 0 none, 1 half, 2 normal, 3 extra, 4 double (offline only)",
     "gap N                         the gap (0, 1, 2) the policy keeps around the buildings it places, from now, this game only: the plan step of the move gap N (policy layout on). Not the game's",
@@ -1374,6 +1387,7 @@ const HELP: &[&str] = &[
     "deleteof TYPE newest|oldest|idle   delete one of your buildings of the type's kind by that rule (as delete)",
     "make TYPE GOOD                what the type's workshops make, from now: every one you have and every later one (player command 33)",
     "side any|north|east|south|west   reach near|mid|far   where the policy's later builds look round their anchor, this game (the plan steps of the moves; not the game's)",
+    "policy dropwhy on|off              research (off by default; no record changes): every build drawn and dropped is searched again to say why (zone: a tile with side/reach any; gap: with gap 0 too; other_anchor; nowhere; no_anchor; searched_all for high and beside-their-kind types) and what the failure memory had (first, expired, settings_changed, building_gone, kin_changed, anchor_moved, same_key); policy stats drops: [type, anchor, side, reach, gap, why, memory, count]",
     "policy view every N | layout every N  N ticks (0, the default: every reading). The view's inputs / the layout's inputs are made only at the first reading of each N-tick period (tick / N) and held between (as of that reading); the mask, placement and other inputs stay current. Not a cache: policy exact keeps them. Not in the spec",
     "policy view off | on [ANCHOR...]  off (default): as before. on: how his workers walk and what they carry (trip, detour, farthest, walkshare, stuck, away, load, load_brought per work type; stuck, walk_steps_win, detour_all, carry_share, crowd_max, crowd_tiles, to_work_walk; carried:GOOD) and a 7x7 picture of 5x5-tile cells round each anchor named (none named: every anchor with a place, high and the hands' when on; `same` has none): own, other, trees, free, walk, traffic. Inputs appended last; changes the spec (and its hash)",
     "policy exact on|off           off (default); on: every cached reading is made afresh at every decision (for checking that the caches change no input)",

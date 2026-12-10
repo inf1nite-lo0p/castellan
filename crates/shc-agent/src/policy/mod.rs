@@ -112,6 +112,11 @@ static EXACT: AtomicBool = AtomicBool::new(false);
 static VIEW_EVERY: AtomicI64 = AtomicI64::new(0);
 static LAYOUT_EVERY: AtomicI64 = AtomicI64::new(0);
 
+/// `policy dropwhy on|off` (research, off by default; changes no record): for every build drawn
+/// and dropped, searched again to say why (`Stats::drops`).
+static DROP_WHY: AtomicBool = AtomicBool::new(false);
+const RECHECK_AFTER: i64 = 10;
+
 /// The layout's inputs held between refreshes: (n, boxed, free, unreached), the walks from the
 /// piles and the granaries per anchor slot.
 type LayoutInputs = ([i64; 4], [i64; core::PLACE_ANCHORS + 1], [i64; core::PLACE_ANCHORS + 1]);
@@ -217,6 +222,11 @@ struct Game {
     /// `policy view` or `layout on`: what both search (`land::Searched`), for the buildings and
     /// walk bits of the last reading.
     found: Option<crate::land::Searched>,
+    /// `policy dropwhy`: the tick and key of the last drop of each (type, anchor).
+    last_drop: BTreeMap<(usize, usize), (i64, core::FailKey, i32, i32, i32)>,
+    /// `policy dropwhy`: dropped searches to make again `RECHECK_AFTER` ticks later (due tick,
+    /// type, start, side, reach, gap, why).
+    recheck: Vec<(i64, i32, (i32, i32), (i32, i32), i32, &'static str)>,
     /// `policy view every N` / `layout every N`: the period (tick / N) the held inputs were made in,
     /// and those inputs (`VIEW_EVERY`).
     view_held: Option<(i64, Vec<f32>)>,
@@ -296,6 +306,13 @@ struct Stats {
     search_ns: u64,
     /// Searches that found no tile, by build type.
     failed: BTreeMap<i32, u64>,
+    /// `policy dropwhy on` (research): dropped builds by (type, anchor, side, reach, gap, why,
+    /// what the memory had).
+    drops: BTreeMap<(i32, &'static str, i32, i32, i32, &'static str, &'static str), u64>,
+    /// `policy dropwhy`: those searches made again `RECHECK_AFTER` ticks later: by why, (found, not).
+    drops_later: BTreeMap<&'static str, (u64, u64)>,
+    /// `policy dropwhy`: deletes drawn and dropped, by (building kind, rule, the refusal).
+    delete_drops: BTreeMap<(i64, usize, String), u64>,
     skipped: u64,
     dropped: u64,
     /// Builds left out of the mask because their search is known to fail (`core::Failures`).
@@ -639,7 +656,12 @@ fn read_town_now(l: &Layout, player: u32, spec: &Spec, game: &mut Game, r_home: 
     };
     if sp.hands {
         let picks = crate::hands::picks(l, player);
-        t.del_ok = sp.types.iter().map(|ty| picks.get(&ty.1).map_or([false; 3], |p| p.map(|x| x.is_some()))).collect();
+        // (A delete is offered only when the game's delete tool takes the building its rule picks:
+        // the check the draw makes, made here so that no delete is drawn and dropped; once per
+        // building picked.)
+        let mut ok: BTreeMap<u32, bool> = BTreeMap::new();
+        let mut deletable = |id: u32| *ok.entry(id).or_insert_with(|| crate::actions::delete_check(l, id).is_ok());
+        t.del_ok = sp.types.iter().map(|ty| picks.get(&ty.1).map_or([false; 3], |p| p.map(|x| x.is_some_and(&mut deletable)))).collect();
         t.make_now = sp
             .types
             .iter()
@@ -1202,6 +1224,12 @@ fn resolve(l: &Layout, player: u32, ty: i32, from: (i32, i32), home: (i32, i32),
 /// least that many rings out (`core::in_zone`); (0, 0): every tile, as before. Types placed
 /// beside their own kind keep their rule.
 fn search(l: &Layout, player: u32, ty: i32, from: (i32, i32), home: (i32, i32), r_home: i32, grounds: Option<&Grounds>, b: &[(i64, i32, i32)], gap: i32, zone: (i32, i32), stats: &mut Stats) -> Option<(i32, i32)> {
+    search_with(l, player, ty, from, home, r_home, grounds, b, gap, zone, stats, &mut |_, _, _| {})
+}
+
+/// `search`, telling `refused` of every tile asked of the game and refused (x, y, size).
+#[allow(clippy::too_many_arguments)]
+fn search_with(l: &Layout, player: u32, ty: i32, from: (i32, i32), home: (i32, i32), r_home: i32, grounds: Option<&Grounds>, b: &[(i64, i32, i32)], gap: i32, zone: (i32, i32), stats: &mut Stats, refused: &mut dyn FnMut(i32, i32, i32)) -> Option<(i32, i32)> {
     let filter = grounds.is_some();
     let special = grounds.and_then(|g| need(ty).map(|k| (g, k)));
     let size = unsafe {
@@ -1244,10 +1272,10 @@ fn search(l: &Layout, player: u32, ty: i32, from: (i32, i32), home: (i32, i32), 
                     continue;
                 }
                 stats.placements += 1;
-                if let Ok(Placement::Allowed(size)) = unsafe { placement(l, player as i32, ty, x, y) } {
-                    if !taken_near(now, x, y, size, gap) {
-                        return Some((x, y));
-                    }
+                match unsafe { placement(l, player as i32, ty, x, y) } {
+                    Ok(Placement::Allowed(size)) if !taken_near(now, x, y, size, gap) => return Some((x, y)),
+                    Ok(Placement::Allowed(_)) => {}
+                    _ => refused(x, y, size),
                 }
             }
             return None;
@@ -1275,11 +1303,13 @@ fn search(l: &Layout, player: u32, ty: i32, from: (i32, i32), home: (i32, i32), 
                 return false;
             }
             stats.placements += 1;
-            if let Ok(Placement::Allowed(size)) = unsafe { placement(l, player as i32, ty, x, y) } {
-                if !taken_near(now, x, y, size, gap) {
+            match unsafe { placement(l, player as i32, ty, x, y) } {
+                Ok(Placement::Allowed(size)) if !taken_near(now, x, y, size, gap) => {
                     found = Some((x, y));
                     return true;
                 }
+                Ok(Placement::Allowed(_)) => {}
+                _ => refused(x, y, size),
             }
             false
         });
@@ -1459,6 +1489,91 @@ fn drop_nowhere(l: &Layout, player: u32, spec: &Spec, game: &mut Game, b: &[(i64
     n
 }
 
+/// `policy dropwhy`: why build (t, anchor) found no tile. First the same search again, noting the
+/// tiles the game refused: "no_candidate" (no tile at this anchor/side/reach/gap to ask about),
+/// "units_all" / "units_some" (all / some of the refused footprints had a unit standing in them),
+/// "found_on_second_search"; else, searched again with fewer limits:
+/// "zone" (a tile at this anchor with side and reach any), "gap" (one with gap 0 too), "other_anchor"
+/// (none at this anchor, one from another anchor's start), "nowhere" (none from any anchor),
+/// "no_anchor"; `high` and types placed beside their own kind: "searched_all" (their search
+/// covers their whole ground). Reads only.
+#[allow(clippy::too_many_arguments)]
+fn drop_why(l: &Layout, player: u32, spec: &Spec, game: &Game, anchors: &Anchors, b: &[(i64, i32, i32)], home: (i32, i32), r_home: i32, t: usize, anchor: usize, from: Option<(i32, i32)>, gap: i32) -> &'static str {
+    let ty = spec.space.types[t].0;
+    let Some(from) = from else { return "no_anchor" };
+    if anchor == A_HIGH || beside_kind(ty, b).is_some() {
+        return "searched_all";
+    }
+    let mut st = Stats::default();
+    let g = game.grounds.as_ref();
+    // The search as it was made (side, reach, gap in force): its candidates, and which of those the
+    // game refused with a unit standing in the footprint.
+    let units = unit_tiles(l);
+    let (mut asked, mut with_unit) = (0u64, 0u64);
+    let zone = (game.side, game.reach);
+    let again = search_with(l, player, ty, from, home, r_home, g, b, gap, zone, &mut st, &mut |x, y, size| {
+        asked += 1;
+        with_unit += (y..y + size).any(|v| (x..x + size).any(|u| units.contains(&(u, v)))) as u64;
+    });
+    if again.is_some() {
+        return "found_on_second_search";
+    }
+    if st.placements == 0 {
+        return "no_candidate";
+    }
+    if with_unit > 0 {
+        return if with_unit == asked { "units_all" } else { "units_some" };
+    }
+    if search(l, player, ty, from, home, r_home, g, b, gap, (0, 0), &mut st).is_some() {
+        return "zone";
+    }
+    if gap != 0 && search(l, player, ty, from, home, r_home, g, b, 0, (0, 0), &mut st).is_some() {
+        return "gap";
+    }
+    for a in 0..core::PLACE_ANCHORS {
+        if let Some(f) = anchor_at(&spec.space, anchors, b, home, t, a).filter(|_| a != anchor) {
+            if search(l, player, ty, f, home, r_home, g, b, 0, (0, 0), &mut st).is_some() {
+                return "other_anchor";
+            }
+        }
+    }
+    "nowhere"
+}
+
+/// `policy dropwhy`: make the dropped searches due by `tick` again (reads only).
+fn recheck_drops(l: &Layout, s: &mut State, tick: i64) {
+    let Ok(player) = crate::server::local_player(l) else { return };
+    let due: Vec<_> = s.game.recheck.iter().copied().filter(|r| r.0 <= tick).collect();
+    if due.is_empty() {
+        return;
+    }
+    s.game.recheck.retain(|r| r.0 > tick);
+    let b = own(l, player);
+    let home = s.game.home.unwrap_or((200, 200));
+    let mut st = Stats::default();
+    for (_, ty, from, zone, gap, why) in due {
+        let found = search(l, player, ty, from, home, s.home, s.game.grounds.as_ref(), &b, gap, zone, &mut st).is_some();
+        let e = s.stats.drops_later.entry(why).or_insert((0, 0));
+        if found {
+            e.0 += 1;
+        } else {
+            e.1 += 1;
+        }
+    }
+}
+
+/// The tiles a live unit (any player's, animals too) stands on.
+fn unit_tiles(l: &Layout) -> std::collections::HashSet<(i32, i32)> {
+    let mut out = std::collections::HashSet::new();
+    for id in 1..l.unit_count {
+        let u = l.units + id * l.unit_stride;
+        if w16(u + l.unit.state) == 2 {
+            out.insert((w16(u + l.unit.x) as i32, w16(u + l.unit.y) as i32));
+        }
+    }
+    out
+}
+
 /// Remember that build (t, anchor) from `from` found no tile.
 #[allow(clippy::too_many_arguments)]
 fn remember(spec: &Spec, game: &mut Game, b: &[(i64, i32, i32)], t: usize, anchor: usize, from: (i32, i32), r_home: i32, tick: i64, prefilter: bool) {
@@ -1592,6 +1707,9 @@ pub fn tick(l: &'static Layout, tick: i64) {
         s.game.every = s.every.max(1) as i64;
         s.game.until = s.until as i64;
         detail::keep_totals(l, &mut s.game, tick, info);
+        if !s.game.recheck.is_empty() {
+            recheck_drops(l, s, tick);
+        }
         if !s.game.out.is_empty() {
             flush(l, s, tick, false);
         }
@@ -1730,9 +1848,17 @@ fn decide(l: &'static Layout, s: &mut State, player: u32) -> Option<String> {
         if let Act::Delete { t, which } = spec.acts[a] {
             // (The game's delete tool must take the building the rule picks; when it will not,
             // not offered again this decision.)
-            let ok = crate::hands::pick(l, player, spec.space.types[t].1, which).is_some_and(|id| crate::actions::delete_check(l, id).is_ok());
+            let kind = spec.space.types[t].1;
+            let ok = crate::hands::pick(l, player, kind, which).is_some_and(|id| crate::actions::delete_check(l, id).is_ok());
             if !ok {
                 mask[a] = false;
+                if DROP_WHY.load(Ordering::Relaxed) {
+                    let why = match crate::hands::pick(l, player, kind, which) {
+                        None => "no building picked".to_string(),
+                        Some(id) => crate::actions::delete_check(l, id).err().unwrap_or_default().replace(&id.to_string(), "N"),
+                    };
+                    *s.stats.delete_drops.entry((kind, which, why)).or_insert(0) += 1;
+                }
             }
             return ok;
         }
@@ -1754,6 +1880,35 @@ fn decide(l: &'static Layout, s: &mut State, player: u32) -> Option<String> {
             from.and_then(|from| resolve(l, player, ty, from, home, s.home, grounds, &b, gap, zone, &mut s.stats))
         };
         tile = found;
+        if found.is_none() && remember_it && DROP_WHY.load(Ordering::Relaxed) {
+            let why = drop_why(l, player, spec, &s.game, &anchors, &b, home, s.home, t, anchor, from, gap);
+            let key = from.map(|f| fail_key(&s.game, ty, &b, anchor, f, home, s.home, s.prefilter).1);
+            let zone = (s.game.side, s.game.reach);
+            let mem = match (s.game.last_drop.get(&(t, anchor)), key) {
+                (None, _) | (_, None) => "first",
+                (Some(&(at, _, ..)), _) if town.tick - at >= core::FORGET_AFTER => "expired",
+                (Some(&(_, k, g, sd, rc)), Some(now)) => {
+                    if (g, sd, rc) != (gap, zone.0, zone.1) {
+                        "settings_changed"
+                    } else if k.gone != now.gone {
+                        "building_gone"
+                    } else if k.kin != now.kin {
+                        "kin_changed"
+                    } else if k.from != now.from {
+                        "anchor_moved"
+                    } else {
+                        "same_key"
+                    }
+                }
+            };
+            if let Some(k) = key {
+                s.game.last_drop.insert((t, anchor), (town.tick, k, gap, zone.0, zone.1));
+            }
+            *s.stats.drops.entry((ty, ANCHORS[anchor], zone.0, zone.1, gap, why, mem)).or_insert(0) += 1;
+            if let (Some(f), false) = (from, anchor == A_HIGH || beside_kind(ty, &b).is_some()) {
+                s.game.recheck.push((town.tick + RECHECK_AFTER, ty, f, zone, gap, why));
+            }
+        }
         if found.is_none() && remember_it {
             mask[a] = false;
             if let Some(from) = from {
@@ -2230,6 +2385,10 @@ pub fn command(args: &[&str]) -> Result<String, String> {
             });
             Ok(status())
         }
+        Some("dropwhy") => {
+            DROP_WHY.store(onoff(1)?, Ordering::Release);
+            Ok(status())
+        }
         Some("layout" | "view") if args.get(1) == Some(&"every") => {
             let n: i64 = args.get(2).and_then(|v| v.parse().ok()).filter(|&n| n >= 0).ok_or_else(|| "policy view|layout every N: N ticks, 0 or more (0: every reading)".to_string())?;
             (if args[0] == "view" { &VIEW_EVERY } else { &LAYOUT_EVERY }).store(n, Ordering::Release);
@@ -2569,6 +2728,15 @@ fn stats_json() -> String {
                 o.finish()
             })
             .int("dropped_builds", st.dropped as i64)
+            .raw("drops_later", &{
+                let mut o = Obj::new();
+                for (k, v) in &st.drops_later {
+                    o = o.raw(k, &format!("[{},{}]", v.0, v.1));
+                }
+                o.finish()
+            })
+            .raw("delete_drops", &array(st.delete_drops.iter().map(|(k, n)| format!("[{},{},{},{}]", k.0, k.1, string(&k.2), n))))
+            .raw("drops", &array(st.drops.iter().map(|(k, n)| format!("[{},{},{},{},{},{},{},{}]", k.0, string(k.1), k.2, k.3, k.4, string(k.5), string(k.6), n))))
             .int("known_failed", st.known_failed as i64)
             .int("nowhere", st.nowhere as i64)
             .int("nowhere_checks", st.nowhere_checks as i64)

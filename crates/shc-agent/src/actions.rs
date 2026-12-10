@@ -699,6 +699,11 @@ impl Action {
 /// Whether the delete tool would remove building `id` now (its own check, at the building's
 /// tile): Err with the reason when not. Game thread.
 pub fn delete_check(l: &Layout, id: u32) -> Result<(), String> {
+    delete_check_at(l, id, None)
+}
+
+/// `delete_check`, the tool hovered at `at` (default: the record's tile).
+pub fn delete_check_at(l: &Layout, id: u32, at: Option<(i32, i32)>) -> Result<(), String> {
     let last = Ty::I32.read(l.buildings).unwrap_or(0);
     if !(1..=last).contains(&(id as i64)) {
         return Err(format!("no building {id}"));
@@ -712,6 +717,7 @@ pub fn delete_check(l: &Layout, id: u32) -> Result<(), String> {
     // keep and its parts) cannot be deleted, and the command does not check.
     let x = Ty::I16.read(rec + l.building.x).unwrap_or(-1) as i32;
     let y = Ty::I16.read(rec + l.building.y).unwrap_or(-1) as i32;
+    let (x, y) = at.unwrap_or((x, y));
     let read = |a: u32| Ty::I32.read(a).unwrap_or(-1);
     let blocked = l.map + l.placement_blocked;
     let (refused, reason, target) = unsafe {
