@@ -73,7 +73,10 @@ DEFAULTS = {"every": 100, "home": 100, "hidden": 256, "games": 128, "lr": 3e-4, 
             "beta": 1.0,
             # vlr: the value network's own pace (0: the same as lr). His choices' pace has to be
             # small where his inputs are levelled (norm): every input then counts for much more.
-            "vlr": 0.0}
+            "vlr": 0.0,
+            # skip: building types left out of his list (ids, comma-separated). For kinds that do
+            # the same thing as one kept (the good things, the bad things): one of each is enough.
+            "skip": ""}
 def view_setting(v):
     """rl's "view" setting as policy_play.setup's view: "" off, "all" every picture, else the names."""
     v = str(v or "").strip()
@@ -85,9 +88,10 @@ POST = 86               # the mercenary post (kind 8, 10 wood; trainer/atlas/mec
 BUILD_ANCHORS = 8
 
 
-def the_space(army=False):
+def the_space(army=False, skip=()):
     SPACE.TWINS = False
     sp = SPACE.Space()
+    sp.buildable = [t for t in sp.buildable if t not in set(skip)]
     if army and POST not in sp.types:
         sp.types[POST] = {"name": "Mercenary Post", "kind": 8, "size": 5, "cost": [10, 0, 0, 0, 0]}
         sp.sites[POST] = sp.sites[77]       # (the marketplace's: the same footprint on ordinary ground)
@@ -240,7 +244,7 @@ class Run:
                 json.dump(self.st, f)
             os.replace(sp + ".tmp", sp)
         print("settings:", {k: v for k, v in self.st.items() if k != "score"}, flush=True)
-        self.space = the_space(self.st.get("army"))
+        self.space = the_space(self.st.get("army"), [int(t) for t in str(self.st.get("skip") or "").split(",") if t])
         self.high = [int(t) for t in str(self.st.get("high") or "").split(",") if t]
         SPACE.HOME = None
         self.windows = [E.Window(p) for p in pids]
@@ -335,6 +339,14 @@ class Run:
             if not was and os.path.exists(old):
                 was = json.load(open(old))
             n = len(was["obs"]) if was else 0
+            if was and self.cut(s, was):
+                self.round, self.games, self.best = s["round"], s["games"], s["best"]
+                print(f"went on from round {self.round}, {self.games} games, best {self.best}", flush=True)
+                self.save()
+                if os.path.exists(os.path.join(self.dir, "net-best.pt")):       # (the safety net's copy has to fit too)
+                    shutil.copyfile(os.path.join(self.dir, "net-best.pt"), os.path.join(self.dir, f"net-best-{s['hash']}.pt"))
+                    shutil.copyfile(self.net, os.path.join(self.dir, "net-best.pt"))
+                return
             if not (was and was["actions"] == self.spec["actions"] and self.spec["obs"][:n] == was["obs"] and len(self.spec["obs"]) > n):
                 sys.exit(f"{self.net} was made for another list of inputs and actions (hash {s['hash']}, now {self.spec['hash']})")
             for net, key in ((self.policy, "policy"), (self.critic, "critic")):
@@ -364,6 +376,67 @@ class Run:
             self.curious.opt.load_state_dict(s["copt"])
         self.round, self.games, self.best = s["round"], s["games"], s["best"]
         print(f"went on from round {self.round}, {self.games} games, best {self.best}", flush=True)
+
+    def cut(self, s, was, rest=None):
+        """A saved network made for a longer list, where every input and action of this list was
+        in that one (types left out: `skip`): each kept input and action keeps its own weights,
+        by name. An input left out is taken to stay at `rest` (its value in a town with none of
+        those buildings: a game's first reading; one row of the old inputs), which goes into the
+        first layer's bias: so he plays as he did in such a town. The optimisers start again.
+        False if this list is not a part of that one."""
+        obs, acts = self.spec["obs"], self.spec["actions"]
+        if not (set(obs) <= set(was["obs"]) and set(acts) <= set(was["actions"]) and (len(obs) < len(was["obs"]) or len(acts) < len(was["actions"]))):
+            return False
+        dev = self.device
+        oi = torch.tensor([was["obs"].index(n) for n in obs], device=dev)
+        ai = torch.tensor([was["actions"].index(a) for a in acts], device=dev)
+        pst, cst, ust = dict(s["policy"]), dict(s["critic"]), dict(s["curious"])
+        gone = torch.tensor([i for i, n in enumerate(was["obs"]) if n not in set(obs)], dtype=torch.long, device=dev)
+        if rest is None:
+            rest = self.rest_row(len(was["obs"]))
+        for st in (pst, cst):
+            if len(gone) and rest is not None:
+                at = (torch.as_tensor(rest, dtype=torch.float32, device=dev)[gone] - st["mu"][gone]) / st["sd"][gone]
+                st["body.0.bias"] = st["body.0.bias"] + st["body.0.weight"][:, gone] @ at
+            st["mu"], st["sd"] = st["mu"][oi], st["sd"][oi]
+        pst["body.0.weight"] = pst["body.0.weight"][:, oi]
+        last = max(int(k.split(".")[1]) for k in pst if k.startswith("body.") and k.endswith(".weight"))
+        pst[f"body.{last}.weight"], pst[f"body.{last}.bias"] = pst[f"body.{last}.weight"][ai], pst[f"body.{last}.bias"][ai]
+        cols = [oi]
+        if "kind.weight" in pst:
+            _, _, k0, m0 = L.groups(was["actions"])
+            _, _, k1, m1 = L.groups(acts)
+            ki = torch.tensor([k0.index(k) for k in k1], device=dev)
+            mi = torch.tensor([m0.index(m) for m in m1], device=dev)
+            pst["kind.weight"], pst["kind.bias"] = pst["kind.weight"][ki], pst["kind.bias"][ki]
+            pst["mid.weight"], pst["mid.bias"] = pst["mid.weight"][mi], pst["mid.bias"][mi]
+            if cst["body.0.weight"].shape[1] == len(was["obs"]) + len(k0) + len(m0):     # (the value network is told the mood)
+                cols += [len(was["obs"]) + ki, len(was["obs"]) + len(k0) + mi]
+        cst["body.0.weight"] = cst["body.0.weight"][:, torch.cat(cols)]
+        for k in ("mean", "var"):
+            if k in ust and ust[k].shape == (len(was["obs"]),):
+                ust[k] = ust[k][oi]
+        for k in ("target.0.weight", "guess.0.weight"):
+            ust[k] = ust[k][:, oi]
+        self.policy.load_state_dict(pst)
+        self.critic.load_state_dict(self.wide(cst)[0])
+        self.curious.load_state_dict(ust)
+        print(f"the network was cut to the shorter lists: {len(was['obs'])} inputs -> {len(obs)}, {len(was['actions'])} actions -> {len(acts)} "
+              f"(each kept one keeps its own weights; the optimisers start again)", flush=True)
+        return True
+
+    def rest_row(self, n):
+        """A game's first reading from this run's records (the inputs of a town with nothing built
+        yet), if one with n inputs is there."""
+        import glob
+        for f in sorted(glob.glob(os.path.join(self.dir, "rec", "g*.rec")), key=os.path.getmtime, reverse=True)[:20]:
+            try:
+                h, g = game(f)
+            except Exception:
+                continue
+            if g["obs"].shape[1] == n and len(g["obs"]):
+                return g["obs"][0]
+        return None
 
     def wide(self, st):
         """A saved value network for this one: one saved before the moods gets their inputs, with
