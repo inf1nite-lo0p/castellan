@@ -195,3 +195,42 @@ class RareMoves(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipIf(torch is None, "torch is not installed")
+class Tree(unittest.TestCase):
+    ACTS = ["nothing", "build 50 near keep", "build 50 near trees", "build 51 near keep", "tax 0", "tax 1", "rations 0",
+            "market buy wood 1", "market buy wood 5", "market sell wood 1", "market buy stone 1", "sleep 1 on", "sleep 1 off"]
+
+    def test_the_groups_are_the_kinds_and_what_they_act_on(self):
+        kind_of, mid_of, kinds, mids = L.groups(self.ACTS)
+        self.assertEqual(kinds, ["nothing", "build", "tax", "rations", "market buy", "market sell", "sleep"])
+        self.assertEqual(mids, ["build 50", "build 51", "market buy wood", "market sell wood", "market buy stone", "sleep 1"])
+        self.assertEqual(kind_of, [0, 1, 1, 1, 2, 2, 3, 4, 4, 5, 4, 6, 6])
+        self.assertEqual(mid_of, [6, 0, 0, 1, 6, 6, 6, 2, 2, 3, 4, 5, 5])
+
+    def test_a_new_tree_changes_nothing_and_folds_to_the_same_file(self):
+        torch.manual_seed(0)
+        flat = L.Policy(9, len(self.ACTS), 16)
+        tree = L.Policy(9, len(self.ACTS), 16, tree=L.groups(self.ACTS))
+        tree.load_state_dict(flat.state_dict(), strict=False)
+        obs = torch.randn(40, 9)
+        self.assertTrue(torch.equal(flat.logits(obs), tree.logits(obs)))
+        for (w, b), (w2, b2) in zip(flat.layers(), tree.layers()):
+            self.assertTrue(torch.equal(w, w2) and torch.equal(b, b2))
+
+    def test_a_learned_tree_folds_to_the_logits_it_gives(self):
+        torch.manual_seed(1)
+        tree = L.Policy(9, len(self.ACTS), 16, tree=L.groups(self.ACTS))
+        with torch.no_grad():
+            for p in list(tree.kind.parameters()) + list(tree.mid.parameters()):
+                p.normal_()
+        obs = torch.randn(40, 9)
+        (w1, b1), (w2, b2), (w3, b3) = tree.layers()
+        folded = torch.tanh(torch.tanh(obs @ w1.T + b1) @ w2.T + b2) @ w3.T + b3
+        self.assertTrue(torch.allclose(folded, tree.logits(obs), atol=1e-5))
+        # what is learned about one buy moves every buy: the kind's own weights get a gradient
+        mask = torch.ones(40, len(self.ACTS))
+        tree.dist(obs, mask).log_prob(torch.full((40,), 7)).sum().backward()
+        self.assertGreater(tree.kind.bias.grad.abs().sum().item(), 0)
+

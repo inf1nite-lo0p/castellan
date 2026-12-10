@@ -35,7 +35,7 @@ from . import space as SPACE
 from .paths import RUNS
 
 DEFAULTS = {"every": 100, "home": 100, "hidden": 256, "games": 128, "lr": 3e-4, "entropy": 0.01,
-            "curiosity": 0.003, "epochs": 10, "batch": 512, "quiet": 0.9, "seed": 5, "kl": 0.01, "lam": 0.95}
+            "curiosity": 0.003, "epochs": 10, "batch": 512, "quiet": 0.9, "seed": 5, "kl": 0.01, "lam": 0.95, "tree": False}
 BUILD_ANCHORS = 8
 
 
@@ -117,7 +117,7 @@ class Run:
             self.spec = json.load(open(os.path.join(self.dir, "spec.json")))
         torch.manual_seed(self.st["seed"])
         d, a, h = self.spec["n_obs"], self.spec["n_act"], self.st["hidden"]
-        self.policy, self.critic, self.curious = L.Policy(d, a, h, quiet=self.st.get("quiet")).to(self.device), L.Critic(d, h).to(self.device), L.Curiosity(d).to(self.device)
+        self.policy, self.critic, self.curious = L.Policy(d, a, h, quiet=self.st.get("quiet"), tree=L.groups(self.spec["actions"]) if self.st.get("tree") else None).to(self.device), L.Critic(d, h).to(self.device), L.Curiosity(d).to(self.device)
         self.opt = torch.optim.Adam(self.policy.parameters(), self.st["lr"])
         self.vopt = torch.optim.Adam(self.critic.parameters(), self.st["lr"])
         self.round, self.games, self.best = 0, 0, None
@@ -195,10 +195,17 @@ class Run:
                 net.load_state_dict(st)
             print(f"the network was widened: {n} inputs -> {len(self.spec['obs'])} (the new ones start with no say)", flush=True)
         else:
-            self.policy.load_state_dict(s["policy"])
+            grown = self.st.get("tree") and "kind.weight" not in s["policy"]
+            self.policy.load_state_dict(s["policy"], strict=not grown)
             self.critic.load_state_dict(s["critic"])
             self.curious.load_state_dict(s["curious"])
             if "vopt" in s:                           # (an older save: one optimiser for both, begun again)
+                if grown:
+                    # A network saved without the tree: the groups start with no say, so he plays
+                    # exactly as he did. The optimiser keeps what it knew of the old weights; the
+                    # groups' own state begins at their first step.
+                    s["opt"]["param_groups"][0]["params"] = list(range(len(list(self.policy.parameters()))))
+                    print("the tree was added: the groups start with no say", flush=True)
                 self.opt.load_state_dict(s["opt"])
                 self.vopt.load_state_dict(s["vopt"])
             self.curious.opt.load_state_dict(s["copt"])

@@ -49,8 +49,28 @@ def advantages(rew, val, gamma=1.0, lam=0.95):
     return adv, adv + val
 
 
+def groups(actions):
+    """The tree over the action list (the spec's names): each action's kind (nothing, build, tax,
+    rations, market buy, market sell, sleep) and its middle group (a build's type, a good bought,
+    a good sold, a building kind put to sleep; none for nothing, tax and rations).
+    -> (kind of each action, middle group of each action (the count of groups: none), kinds, groups)"""
+    kinds, mids, kind_of, mid_of = [], [], [], []
+    for a in actions:
+        p = a.split()
+        market = p[0] == "market"
+        k = " ".join(p[:2]) if market else p[0]
+        m = None if k in ("nothing", "tax", "rations") else f"{k} {p[2] if market else p[1]}"
+        if k not in kinds:
+            kinds.append(k)
+        if m is not None and m not in mids:
+            mids.append(m)
+        kind_of.append(kinds.index(k))
+        mid_of.append(mids.index(m) if m is not None else -1)
+    return kind_of, [len(mids) if m < 0 else m for m in mid_of], kinds, mids
+
+
 class Policy(nn.Module):
-    def __init__(self, obs, actions, hidden=256, quiet=None, usual=190):
+    def __init__(self, obs, actions, hidden=256, quiet=None, usual=190, tree=None):
         """quiet: the chance a new network gives "nothing" (action 0) at a decision with `usual`
         possible actions; None: the same as any other action. It says how OFTEN he acts at
         first, not what he does: with 239 decisions a game and every one an action, no single
@@ -62,15 +82,44 @@ class Policy(nn.Module):
             self.body[-1].weight.mul_(0.01)      # (start close to "every possible action is as likely")
             if quiet:
                 self.body[-1].bias[0] = math.log(quiet / (1 - quiet) * (usual - 1))
+        # tree (groups(actions)): an action's logit is its own plus its kind's plus its middle
+        # group's, each read from the same body. What is learned about one buy then holds for
+        # every buy. The groups start with no say (0), so the choice is at first exactly the one
+        # without them; and since the last layer is a sum of straight lines, the three fold into
+        # one for the agent's file (layers), which needs no change.
+        self.kind = self.mid = None
+        if tree:
+            kind_of, mid_of, kinds, mids = tree
+            self.kind, self.mid = nn.Linear(hidden, len(kinds)), nn.Linear(hidden, len(mids))
+            for m in (self.kind, self.mid):
+                nn.init.zeros_(m.weight)
+                nn.init.zeros_(m.bias)
+            self.register_buffer("kind_of", torch.as_tensor(kind_of), persistent=False)
+            self.register_buffer("mid_of", torch.as_tensor(mid_of), persistent=False)
+
+    def logits(self, obs):
+        h = self.body[:-1](obs)
+        l = self.body[-1](h)
+        if self.kind is not None:
+            mid = torch.cat([self.mid(h), l.new_zeros(l.shape[:-1] + (1,))], -1)       # (the last: "no middle group")
+            l = l + self.kind(h)[..., self.kind_of] + mid[..., self.mid_of]
+        return l
 
     def dist(self, obs, mask):
         """The choice among the possible actions (mask: 1 possible)."""
-        logits = self.body(obs).masked_fill(mask < 0.5, -1e9)
-        return torch.distributions.Categorical(logits=logits)
+        return torch.distributions.Categorical(logits=self.logits(obs).masked_fill(mask < 0.5, -1e9))
 
     def layers(self):
-        """[(weight rows x cols, bias)] in order, for the agent's file (policy_io)."""
-        return [(m.weight.detach().cpu(), m.bias.detach().cpu()) for m in self.body if isinstance(m, nn.Linear)]
+        """[(weight rows x cols, bias)] in order, for the agent's file (policy_io): with a tree,
+        the last is the three folded into one."""
+        out = [(m.weight.detach().cpu(), m.bias.detach().cpu()) for m in self.body if isinstance(m, nn.Linear)]
+        if self.kind is not None:
+            w, b = out[-1]
+            kw, kb, mw, mb = (x.detach().cpu() for x in (self.kind.weight, self.kind.bias, self.mid.weight, self.mid.bias))
+            mw, mb = torch.cat([mw, torch.zeros(1, mw.shape[1])]), torch.cat([mb, torch.zeros(1)])
+            k, m = self.kind_of.cpu(), self.mid_of.cpu()
+            out[-1] = (w + kw[k] + mw[m], b + kb[k] + mb[m])
+        return out
 
 
 class Critic(nn.Module):
