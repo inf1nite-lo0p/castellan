@@ -112,6 +112,10 @@ static EXACT: AtomicBool = AtomicBool::new(false);
 static VIEW_EVERY: AtomicI64 = AtomicI64::new(0);
 static LAYOUT_EVERY: AtomicI64 = AtomicI64::new(0);
 
+/// `policy dropwhy on|off` (research, off by default; changes no record): for every build drawn
+/// and dropped, searched again to say why (`Stats::drops`).
+static DROP_WHY: AtomicBool = AtomicBool::new(false);
+
 /// The layout's inputs held between refreshes: (n, boxed, free, unreached), the walks from the
 /// piles and the granaries per anchor slot.
 type LayoutInputs = ([i64; 4], [i64; core::PLACE_ANCHORS + 1], [i64; core::PLACE_ANCHORS + 1]);
@@ -217,6 +221,8 @@ struct Game {
     /// `policy view` or `layout on`: what both search (`land::Searched`), for the buildings and
     /// walk bits of the last reading.
     found: Option<crate::land::Searched>,
+    /// `policy dropwhy`: the tick and key of the last drop of each (type, anchor).
+    last_drop: BTreeMap<(usize, usize), (i64, core::FailKey, i32, i32, i32)>,
     /// `policy view every N` / `layout every N`: the period (tick / N) the held inputs were made in,
     /// and those inputs (`VIEW_EVERY`).
     view_held: Option<(i64, Vec<f32>)>,
@@ -296,6 +302,9 @@ struct Stats {
     search_ns: u64,
     /// Searches that found no tile, by build type.
     failed: BTreeMap<i32, u64>,
+    /// `policy dropwhy on` (research): dropped builds by (type, anchor, side, reach, gap, why,
+    /// what the memory had).
+    drops: BTreeMap<(i32, &'static str, i32, i32, i32, &'static str, &'static str), u64>,
     skipped: u64,
     dropped: u64,
     /// Builds left out of the mask because their search is known to fail (`core::Failures`).
@@ -1459,6 +1468,36 @@ fn drop_nowhere(l: &Layout, player: u32, spec: &Spec, game: &mut Game, b: &[(i64
     n
 }
 
+/// `policy dropwhy`: why build (t, anchor) found no tile, searched again with fewer limits:
+/// "zone" (a tile at this anchor with side and reach any), "gap" (one with gap 0 too), "other_anchor"
+/// (none at this anchor, one from another anchor's start), "nowhere" (none from any anchor),
+/// "no_anchor"; `high` and types placed beside their own kind: "searched_all" (their search
+/// covers their whole ground). Reads only.
+#[allow(clippy::too_many_arguments)]
+fn drop_why(l: &Layout, player: u32, spec: &Spec, game: &Game, anchors: &Anchors, b: &[(i64, i32, i32)], home: (i32, i32), r_home: i32, t: usize, anchor: usize, from: Option<(i32, i32)>, gap: i32) -> &'static str {
+    let ty = spec.space.types[t].0;
+    let Some(from) = from else { return "no_anchor" };
+    if anchor == A_HIGH || beside_kind(ty, b).is_some() {
+        return "searched_all";
+    }
+    let mut st = Stats::default();
+    let g = game.grounds.as_ref();
+    if search(l, player, ty, from, home, r_home, g, b, gap, (0, 0), &mut st).is_some() {
+        return "zone";
+    }
+    if gap != 0 && search(l, player, ty, from, home, r_home, g, b, 0, (0, 0), &mut st).is_some() {
+        return "gap";
+    }
+    for a in 0..core::PLACE_ANCHORS {
+        if let Some(f) = anchor_at(&spec.space, anchors, b, home, t, a).filter(|_| a != anchor) {
+            if search(l, player, ty, f, home, r_home, g, b, 0, (0, 0), &mut st).is_some() {
+                return "other_anchor";
+            }
+        }
+    }
+    "nowhere"
+}
+
 /// Remember that build (t, anchor) from `from` found no tile.
 #[allow(clippy::too_many_arguments)]
 fn remember(spec: &Spec, game: &mut Game, b: &[(i64, i32, i32)], t: usize, anchor: usize, from: (i32, i32), r_home: i32, tick: i64, prefilter: bool) {
@@ -1754,6 +1793,32 @@ fn decide(l: &'static Layout, s: &mut State, player: u32) -> Option<String> {
             from.and_then(|from| resolve(l, player, ty, from, home, s.home, grounds, &b, gap, zone, &mut s.stats))
         };
         tile = found;
+        if found.is_none() && remember_it && DROP_WHY.load(Ordering::Relaxed) {
+            let why = drop_why(l, player, spec, &s.game, &anchors, &b, home, s.home, t, anchor, from, gap);
+            let key = from.map(|f| fail_key(&s.game, ty, &b, anchor, f, home, s.home, s.prefilter).1);
+            let zone = (s.game.side, s.game.reach);
+            let mem = match (s.game.last_drop.get(&(t, anchor)), key) {
+                (None, _) | (_, None) => "first",
+                (Some(&(at, _, ..)), _) if town.tick - at >= core::FORGET_AFTER => "expired",
+                (Some(&(_, k, g, sd, rc)), Some(now)) => {
+                    if (g, sd, rc) != (gap, zone.0, zone.1) {
+                        "settings_changed"
+                    } else if k.gone != now.gone {
+                        "building_gone"
+                    } else if k.kin != now.kin {
+                        "kin_changed"
+                    } else if k.from != now.from {
+                        "anchor_moved"
+                    } else {
+                        "same_key"
+                    }
+                }
+            };
+            if let Some(k) = key {
+                s.game.last_drop.insert((t, anchor), (town.tick, k, gap, zone.0, zone.1));
+            }
+            *s.stats.drops.entry((ty, ANCHORS[anchor], zone.0, zone.1, gap, why, mem)).or_insert(0) += 1;
+        }
         if found.is_none() && remember_it {
             mask[a] = false;
             if let Some(from) = from {
@@ -2230,6 +2295,10 @@ pub fn command(args: &[&str]) -> Result<String, String> {
             });
             Ok(status())
         }
+        Some("dropwhy") => {
+            DROP_WHY.store(onoff(1)?, Ordering::Release);
+            Ok(status())
+        }
         Some("layout" | "view") if args.get(1) == Some(&"every") => {
             let n: i64 = args.get(2).and_then(|v| v.parse().ok()).filter(|&n| n >= 0).ok_or_else(|| "policy view|layout every N: N ticks, 0 or more (0: every reading)".to_string())?;
             (if args[0] == "view" { &VIEW_EVERY } else { &LAYOUT_EVERY }).store(n, Ordering::Release);
@@ -2569,6 +2638,7 @@ fn stats_json() -> String {
                 o.finish()
             })
             .int("dropped_builds", st.dropped as i64)
+            .raw("drops", &array(st.drops.iter().map(|(k, n)| format!("[{},{},{},{},{},{},{},{}]", k.0, string(k.1), k.2, k.3, k.4, string(k.5), string(k.6), n))))
             .int("known_failed", st.known_failed as i64)
             .int("nowhere", st.nowhere as i64)
             .int("nowhere_checks", st.nowhere_checks as i64)
