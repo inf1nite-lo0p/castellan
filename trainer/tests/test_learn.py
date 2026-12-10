@@ -360,3 +360,55 @@ class CountWeight(unittest.TestCase):
         self.assertEqual(tuple(wg.shape), (p.moods(), 16))
         self.assertLess(float((bg - torch.cat([p.kind.bias, p.mid.bias]) - mood).abs().max()), 1e-6)
         self.assertEqual(tuple(layers[-1][0].shape), (len(self.ACTS), 16))
+
+
+@unittest.skipIf(torch is None, "torch is not installed here")
+class MoodStep(unittest.TestCase):
+    """The game-level step: slopes along the moods' leans, from mood games; clear ones move the groups' numbers."""
+
+    ACTIONS = ["nothing", "build 1 keep", "build 1 trees", "build 2 keep", "build 3 keep", "tax 4", "tax 5", "market buy wood 5", "market sell wood 5"]
+
+    def run_with(self, tmp, games):
+        import json, os
+        from shctrain import rl
+        run = rl.Run.__new__(rl.Run)
+        run.st = {**rl.DEFAULTS, "moods": 0.5, "moody": 1.0, "mood_step": 0.01, "mood_cap": 0.02, "mood_z": 3.0, "mood_rounds": 5}
+        run.dir, run.round, run.moodlog = tmp, 4, None
+        run.spec = {"actions": self.ACTIONS}
+        run.policy = L.Policy(6, len(self.ACTIONS), 8, tree=L.groups(self.ACTIONS))
+        with open(os.path.join(tmp, "games.jsonl"), "w") as f:
+            for i, (seed, score, mood) in enumerate(games):
+                f.write(json.dumps({"id": i, "round": i % 5, "seed": seed, "score": [score, 0, 0], **({"mood": True} if mood else {})}) + "\n")
+        return run
+
+    def test_a_clear_slope_moves_only_its_group(self):
+        import tempfile
+        import numpy as np
+        _, _, kinds, mids = L.groups(self.ACTIONS)
+        n, which = len(kinds) + len(mids), len(kinds) + mids.index("build 2")
+        games = [(10_000 + i, 50.0, False) for i in range(40)]
+        for i in range(400):
+            rng = np.random.default_rng(i)
+            rng.random()
+            z = rng.standard_normal(n)
+            games.append((i, 50.0 - 6.0 + 3.0 * z[which] + 0.5 * np.random.default_rng(90_000 + i).standard_normal(), True))
+        with tempfile.TemporaryDirectory() as tmp:
+            run = self.run_with(tmp, games)
+            before = torch.cat([run.policy.kind.bias, run.policy.mid.bias]).detach().clone()
+            did = run.mood_step()
+            moved = (torch.cat([run.policy.kind.bias, run.policy.mid.bias]).detach() - before).numpy()
+        self.assertEqual(list(did["moved"]), ["build 2"])
+        step, slope, z = did["moved"]["build 2"]
+        self.assertAlmostEqual(slope, 6.0, delta=0.3)             # 3 points a unit of lean, the spread 0.5: 6 a logit
+        self.assertEqual(step, 0.02)                              # 0.01 x 6 = 0.06, held to the cap
+        self.assertAlmostEqual(float(moved[which]), 0.02, places=6)
+        self.assertEqual(int((moved != 0).sum()), 1)
+
+    def test_noise_moves_nothing_and_few_games_do_nothing(self):
+        import tempfile
+        import numpy as np
+        noise = [(i, 50.0 + 5.0 * np.random.default_rng(70_000 + i).standard_normal(), i % 4 != 0) for i in range(400)]
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(self.run_with(tmp, noise).mood_step()["moved"], {})
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(self.run_with(tmp, noise[:16]).mood_step()["moved"], {})

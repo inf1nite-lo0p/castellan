@@ -68,6 +68,13 @@ DEFAULTS = {"every": 100, "home": 100, "hidden": 256, "games": 128, "lr": 3e-4, 
             # "use B"): practice in towns he seldom reaches. Only the decisions after the forced one
             # are learned from; the games stay out of the round's scores (0: none, as before).
             "branches": 0,
+            # mood_step: a second, game-level learning step from the mood games (0: off). A mood is
+            # a random lean on each group of moves for a whole game, so the mood games of the last
+            # mood_rounds rounds are experiments: the score's slope along each group's lean is
+            # measured (a least-squares fit over all groups at once), and a group whose slope is
+            # clear (|z| >= mood_z) has its own number moved mood_step logits a point-per-logit of
+            # slope, at most mood_cap a round. Every group is treated alike; none is named.
+            "mood_step": 0.0, "mood_cap": 0.02, "mood_z": 3.0, "mood_rounds": 22,
             # beta: the count weight (with tree; learn.Policy, tree.py): 1 the number of moves a
             # kind has counts in full (as without it), 0 every kind of move starts alike.
             "beta": 1.0,
@@ -511,6 +518,64 @@ class Run:
             return None
         return (rng.standard_normal(n) * spread).astype(np.float32)
 
+    def mood_slopes(self, games, spread, ridge=1.0):
+        """The score's slope along each group's lean, from mood games: games [(seed, score above
+        the round's plain mean)]. -> (points a logit [n], z [n]); None with too few games."""
+        n = self.policy.moods()
+        if len(games) < 3 * n:
+            return None
+        Z = np.empty((len(games), n + 1))
+        Z[:, n] = 1.0
+        for i, (seed, _) in enumerate(games):
+            rng = np.random.default_rng(seed)
+            rng.random()                                    # (mood_of's first draw: is it a mood game)
+            Z[i, :n] = rng.standard_normal(n)
+        y = np.array([s for _, s in games], dtype=np.float64)
+        G = Z.T @ Z + ridge * np.eye(n + 1)
+        inv = np.linalg.inv(G)
+        b = inv @ Z.T @ y
+        e = y - Z @ b
+        se = np.sqrt(np.diag(inv) * e.var() * len(y) / max(len(y) - n - 1, 1))
+        return b[:n] / spread, b[:n] / se[:n]
+
+    def mood_step(self):
+        """The game-level step (DEFAULTS "mood_step"): moves the groups' own numbers along the
+        clear slopes of the last rounds' mood games. -> what it did, for the round's line."""
+        lr, spread = self.st.get("mood_step") or 0, self.st.get("moods") or 0
+        if not (lr and spread and self.policy.moods()):
+            return None
+        if getattr(self, "moodlog", None) is None:          # (after a start: the log's own last games)
+            import subprocess
+            self.moodlog = []
+            tail = subprocess.run(["tail", "-n", "6000", os.path.join(self.dir, "games.jsonl")], capture_output=True, text=True).stdout.splitlines()
+            for l in tail:
+                try:
+                    r = json.loads(l)
+                except ValueError:
+                    continue
+                if "id" in r and "branch" not in r and "seed" in r:
+                    self.moodlog.append((r["round"], r["seed"], float(r["score"][0]), bool(r.get("mood"))))
+        since = self.round - int(self.st.get("mood_rounds", 22)) + 1
+        self.moodlog = [g for g in self.moodlog if g[0] >= since]
+        plain = {}
+        for rd, _, s, mood in self.moodlog:
+            if not mood:
+                plain.setdefault(rd, []).append(s)
+        games = [(seed, s - float(np.mean(plain[rd]))) for rd, seed, s, mood in self.moodlog if mood and rd in plain]
+        fit = self.mood_slopes(games, spread)
+        if fit is None:
+            return {"games": len(games), "moved": {}}
+        slope, z = fit
+        cap = float(self.st.get("mood_cap", 0.02))
+        step = np.where(np.abs(z) >= float(self.st.get("mood_z", 3.0)), np.clip(lr * slope, -cap, cap), 0.0).astype(np.float32)
+        nk = self.policy.kind.out_features
+        with torch.no_grad():
+            self.policy.kind.bias += torch.as_tensor(step[:nk], device=self.policy.kind.bias.device)
+            self.policy.mid.bias += torch.as_tensor(step[nk:], device=self.policy.mid.bias.device)
+        _, _, kinds, mids = L.groups(self.spec["actions"])
+        names = ["kind " + k for k in kinds] + list(mids)
+        return {"games": len(games), "moved": {names[i]: [round(float(step[i]), 4), round(float(slope[i]), 2), round(float(z[i]), 1)] for i in np.nonzero(step)[0]}}
+
     def mood_weights(self, mood, path):
         """The round's weights file with a mood folded in: only the last layer's bias differs."""
         if self.policy.beta != 1.0:         # (a tree file ends with the groups' bias: kinds, then middle groups)
@@ -875,6 +940,17 @@ class Run:
             print(f"openings: not written ({err})", flush=True)
         if self.progress:
             self.progress.flush()
+        if self.st.get("mood_step"):
+            if getattr(self, "moodlog", None) is not None:
+                self.moodlog += [(self.round, r["seed"], float(r["score"][0]), bool(r.get("mood"))) for r in rows if "id" in r and "branch" not in r]
+            try:
+                did = self.mood_step()
+            except Exception as err:
+                did = {"error": str(err)[:200]}
+            if did is not None:
+                with open(os.path.join(self.dir, "moodsteps.jsonl"), "a") as f:
+                    f.write(json.dumps({"round": self.round, **did}) + "\n")
+                print(f"mood step in round {self.round}: {did}", flush=True)
         self.round += 1
         self.save()
         if self.round % 5 == 0:                         # every fifth round his whole state is kept
