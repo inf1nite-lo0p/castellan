@@ -573,6 +573,12 @@ class Run:
 
     def learn_round(self, played):
         games, rows, results = [], [], {}
+        took, t0 = {}, [time.time()]
+
+        def lap(name):      # (seconds each part of the round's learning took: rounds.jsonl "took")
+            t = time.time()
+            took[name] = round(took.get(name, 0.0) + t - t0[0], 1)
+            t0[0] = t
         for kind, seed, rec, res in played:
             if res is None:
                 continue
@@ -632,16 +638,21 @@ class Run:
             else:
                 rows.append({"round": self.round, "greedy": True, "score": [score, res.gold, res.people],
                              "genome": {"lanes": [], "timed": what_it_did(self.spec, g)}})
+        lap("read")
         if self.st.get("norm") and games:
             seen = np.concatenate([np.asarray(g["obs"], dtype=np.float32) for g in games])
             self.policy.fit(seen)
             self.critic.fit(seen)
+        lap("level")
         b = L.batch(games, self.critic, self.device, curiosity=self.curious, weight=self.st["curiosity"], lam=self.st.get("lam", 0.95))
         plain = L.batch(games, self.critic, self.device, lam=self.st.get("lam", 0.95))
         fit = L.explained(plain, self.critic)
+        lap("batch")
         info = L.improve(self.policy, self.critic, self.opt, b, epochs=self.st["epochs"], size=self.st.get("batch", 4096), entropy=self.st["entropy"],
                          target_kl=-1.0 if self.round < self.st.get("warm", 0) else self.st.get("kl", 0.03), vopt=self.vopt)
+        lap("improve")
         self.curious.learn(b["obs"])
+        lap("curious")
         # (The round's figures, its best game and the safety net are his own games': no branch game.)
         mine = [r for r in rows if "id" in r and "branch" not in r]
         scores = sorted(r["score"][0] for r in mine)
@@ -685,15 +696,18 @@ class Run:
             # score beside the round's)
             line["branches"] = {"n": len(br), "forced": sum(x["forced"] for x in br), "not_possible": sum(x["not_possible"] for x in br),
                                 "mean": round(float(np.mean([r["score"][0] for r in rows if "branch" in r])), 2)}
+        lap("figures")
         try:
             now = self.drift()
             line["chance_gold_builds"] = round(sum(v for k, v in now.items() if k in self.gold_kinds()), 5)
         except Exception as err:
             print(f"  drift: {err}", flush=True)
+        lap("drift")
         with open(os.path.join(self.dir, "games.jsonl"), "a") as f:
             for r in rows:
                 if "id" in r:
                     f.write(json.dumps(r) + "\n")
+        lap("games")
         # Each game's full record (the town, stores and popularity at every checkpoint, what each
         # step did), one gzip member a game, as the plan searches keep it.
         import gzip
@@ -704,6 +718,8 @@ class Run:
                     rec = {"id": r["id"], "checks": res.checks, "frames": getattr(res, "frames", {}), "trace": res.trace,
                            "once": getattr(res, "once", {}), "whys": getattr(res, "whys", []), "saws": getattr(res, "saws", []), "prints": getattr(res, "prints", [])}
                     f.write(gzip.compress((json.dumps(rec, separators=(",", ":")) + "\n").encode(), 6))
+        lap("frames")
+        line["took"] = took
         with open(os.path.join(self.dir, "greedy.jsonl"), "a") as f:
             for r in rows:
                 if r.get("greedy"):
