@@ -324,3 +324,39 @@ class Levelled(unittest.TestCase):
             # A network saved before there was scaling still loads.
             old = {k: v for k, v in L.Policy(12, len(acts), 16, tree=tree).state_dict().items() if k not in ("mu", "sd", "fitted")}
             L.Policy(12, len(acts), 16, tree=tree).load_state_dict(old)
+
+
+@unittest.skipIf(torch is None, "torch is not installed")
+class CountWeight(unittest.TestCase):
+    ACTS = ["nothing", "build 54 near keep", "build 54 near trees", "build 55 near keep", "tax 3", "tax 4",
+            "market buy wood 5", "market buy wood 20", "market buy stone 5", "market sell wood 5"]
+
+    def test_at_one_the_choice_is_the_flat_one_and_at_nought_kinds_start_alike(self):
+        torch.manual_seed(1)
+        x, mask = torch.rand(6, 9), torch.ones(6, len(self.ACTS))
+        mask[:, 3] = 0
+        flat = L.Policy(9, len(self.ACTS), 16, tree=L.groups(self.ACTS))
+        one = L.Policy(9, len(self.ACTS), 16, tree=L.groups(self.ACTS), beta=1.0)
+        one.load_state_dict(flat.state_dict())
+        self.assertLess(float((flat.dist(x, mask).probs - one.dist(x, mask).probs).abs().max()), 1e-6)
+        p = L.Policy(9, len(self.ACTS), 16, tree=L.groups(self.ACTS), beta=0.0)
+        with torch.no_grad():
+            p.body[-1].weight.zero_()
+        pr = p.dist(x, mask).probs
+        kinds = L.groups(self.ACTS)[0]
+        by = torch.stack([pr[:, [a for a in range(len(self.ACTS)) if kinds[a] == k]].sum(-1) for k in range(5)], -1)
+        self.assertLess(float((by - 0.2).abs().max()), 1e-5)          # five kinds, a fifth each
+        self.assertLess(float(pr[:, 3].abs().max()), 1e-8)            # (the masked build stays impossible)
+        self.assertLess(float((p.dist(x[0], mask[0]).probs - pr[0]).abs().max()), 1e-6)     # one row alone
+
+    def test_quiet_holds_with_a_count_weight_and_the_tree_file_has_the_mood(self):
+        p = L.Policy(9, len(self.ACTS), 16, tree=L.groups(self.ACTS), beta=0.0, quiet=0.9, usual=len(self.ACTS))
+        with torch.no_grad():
+            p.body[-1].weight.zero_()
+        pr = p.dist(torch.rand(3, 9), torch.ones(3, len(self.ACTS))).probs
+        self.assertLess(float((pr[:, 0] - 0.9).abs().max()), 1e-4)
+        mood = torch.arange(p.moods(), dtype=torch.float32)
+        layers, (wg, bg) = p.tree_layers(mood)
+        self.assertEqual(tuple(wg.shape), (p.moods(), 16))
+        self.assertLess(float((bg - torch.cat([p.kind.bias, p.mid.bias]) - mood).abs().max()), 1e-6)
+        self.assertEqual(tuple(layers[-1][0].shape), (len(self.ACTS), 16))
