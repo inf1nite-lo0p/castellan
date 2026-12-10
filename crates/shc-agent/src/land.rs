@@ -195,6 +195,38 @@ fn around(l: &Layout, ids: &[i64]) -> Vec<(i32, i32)> {
     out
 }
 
+/// The tiles within `reach` tiles (on both axes) of the footprints of all of player `player`'s
+/// keeps, campfires, stockpile piles and granaries (the buildings `map`'s `players` rows name). A
+/// footprint is the tiles whose building is the record, looked for within 20 tiles of the record's
+/// tile on both axes. Measured on Aw-Lub: the Sultan's keep floor (381..387, 194..200) is a walking
+/// region of its own, and the east plateau's tiles stop at x 379, one unwalkable column (380) away:
+/// touching alone does not reach the plateau, 2 tiles do.
+pub fn base_tiles(l: &Layout, player: i64, reach: i32) -> Vec<(i32, i32)> {
+    let mut foot = std::collections::BTreeSet::new();
+    for id in [KEEP, CAMPFIRE, PILE, GRANARY].iter().flat_map(|&k| all_of(l, player, k)) {
+        let rec = l.buildings + id as u32 * l.building_stride;
+        let (bx, by) = (r16(rec + l.building.x) as i32, r16(rec + l.building.y) as i32);
+        for y in by - 20..=by + 20 {
+            for x in bx - 20..=bx + 20 {
+                if on_map(x, y) && r16(BUILDING + 2 * index(x, y)) == id {
+                    foot.insert((x, y));
+                }
+            }
+        }
+    }
+    let mut out = std::collections::BTreeSet::new();
+    for &(x, y) in &foot {
+        for v in y - reach..=y + reach {
+            for u in x - reach..=x + reach {
+                if on_map(u, v) {
+                    out.insert((u, v));
+                }
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
 /// Steps from a player's keep to every tile (as `from_home`'s first).
 pub fn from_keep(l: &Layout, player: i64) -> Vec<i32> {
     bfs(&around(l, &all_of(l, player, KEEP)))

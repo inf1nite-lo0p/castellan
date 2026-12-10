@@ -36,8 +36,8 @@
 //!
 //! The `high` anchor (`policy high on`; off by default, and off the lists are exactly as before):
 //! the ground a walker cannot reach from the keep (`High`: walking regions of at least
-//! `core::HIGH_REGION_MIN` tiles that the keep's breadth-first walk does not reach; on Aw-Lub the
-//! two plateaus). A build near `high` goes on the allowed tile of that ground nearest to home, not
+//! `core::HIGH_REGION_MIN` tiles that the keep's breadth-first walk does not reach and that hold
+//! no other player's base; on Aw-Lub the west plateau, the east one being the Sultan's). A build near `high` goes on the allowed tile of that ground nearest to home, not
 //! limited to home nor to `NEAR` (a type on special ground: on its ground there; one placed beside
 //! its own kind: beside those there). Its builds and inputs are appended at the lists' ends.
 //!
@@ -110,8 +110,9 @@ struct State {
     /// Skip tiles with no ground of the kind a type needs near them (`Grounds`); off only to
     /// check that it changes nothing.
     prefilter: bool,
-    /// `policy high on|off`: the `high` anchor in the lists (`Space::high` of the next spec).
-    high: bool,
+    /// `policy high off | on [TYPE...]`: None off; Some(types) on, for those build types (empty:
+    /// every type): `Space::high` of the next spec.
+    high: Option<Vec<i32>>,
     /// `policy force`: for the next game that makes a decision; `force_used` once a game made one
     /// with it set (it is then cleared when the next game starts).
     force: Option<core::Force>,
@@ -231,7 +232,7 @@ impl State {
             record: None,
             watch: None,
             prefilter: true,
-            high: false,
+            high: None,
             force: None,
             force_used: false,
             game: Game::default(),
@@ -378,7 +379,7 @@ fn read_town(l: &Layout, player: u32, spec: &Spec, game: &mut Game, r_home: i32,
     anchors[core::A_STONE] = ores[0];
     anchors[core::A_IRON] = ores[1];
     anchors[core::A_LAST] = game.last;
-    if sp.high {
+    if sp.has_high() {
         if game.high.is_none() && keep.is_some() {
             game.high = Some(High::read(l, player, home));
         }
@@ -572,7 +573,13 @@ impl High {
     fn read(l: &Layout, player: u32, home: (i32, i32)) -> High {
         use crate::land::{on_map, region, SIZE};
         let reach = crate::land::from_keep(l, player as i64);
-        let tiles = core::high_tiles((0..SIZE).flat_map(|y| (0..SIZE).map(move |x| (x, y))).filter(|&(x, y)| on_map(x, y)).map(|(x, y)| (x, y, region(x, y), reach[(y * SIZE + x) as usize] >= 0)), home);
+        // (Other players' bases: the regions of the tiles within `core::BASE_REACH` of their
+        // keeps, campfires, stockpiles and granaries: a keep's floor is a region of its own,
+        // walled off from the ground round it.)
+        let mut others: Vec<i64> = (1..=l.max_player as i64).filter(|&p| p != player as i64).flat_map(|p| crate::land::base_tiles(l, p, core::BASE_REACH)).map(|(x, y)| region(x, y)).filter(|&r| r != 0).collect();
+        others.sort_unstable();
+        others.dedup();
+        let tiles = core::high_tiles((0..SIZE).flat_map(|y| (0..SIZE).map(move |x| (x, y))).filter(|&(x, y)| on_map(x, y)).map(|(x, y)| (x, y, region(x, y), reach[(y * SIZE + x) as usize] >= 0)), home, &others);
         let mut on = vec![false; (SIZE * SIZE) as usize];
         for &(x, y) in &tiles {
             on[(y * SIZE + x) as usize] = true;
@@ -1323,7 +1330,7 @@ pub fn before(l: &'static Layout, a: &Action) -> Option<Box<Watched>> {
             s.stats.known_failed += n;
         }
         let home = s.game.home.unwrap_or((200, 200));
-        if (s.prefilter || spec.space.high) && t_index.is_some() && s.game.grounds.is_none() {
+        if (s.prefilter || spec.space.has_high()) && t_index.is_some() && s.game.grounds.is_none() {
             s.game.grounds = Some(Grounds::read());
         }
         // (Out of the game state while the game state is changed below; put back after.)
@@ -1483,7 +1490,9 @@ pub fn command(args: &[&str]) -> Result<String, String> {
         Some("space") | Some("spec") => {
             if args.len() > 1 {
                 let mut space = parse_space(l, &args[1..])?;
-                space.high = with(|s| s.high);
+                if let Some(types) = with(|s| s.high.clone()) {
+                    space.high = space.high_of(&types)?;
+                }
                 let kinds: Vec<(i32, i64)> = space.types.clone();
                 let got = crate::gamethread::run(move || kinds.iter().map(|t| (t.0, t.1, crate::why::kind_of(l, t.0))).collect::<Vec<_>>())?;
                 if let Some(bad) = got.iter().find(|g| g.1 != g.2) {
@@ -1583,12 +1592,24 @@ pub fn command(args: &[&str]) -> Result<String, String> {
         }
         Some("high") => {
             let on = onoff(1)?;
+            let types: Vec<i32> = args[2..].iter().map(|a| a.parse().map_err(|_| format!("policy high off | on [TYPE...]: not a build type: {a:?}"))).collect::<Result<_, _>>()?;
+            if !on && !types.is_empty() {
+                return Err("policy high off takes no types".into());
+            }
             // (The action list changes with it: a spec already set is made again, which drops
-            // weights made for the other list and turns the policy off, as `policy space` does.)
-            let space = with(|s| {
-                s.high = on;
-                s.spec.as_ref().filter(|sp| sp.space.high != on).map(|sp| Space { high: on, ..sp.space.clone() })
-            });
+            // weights made for the other list and turns the policy off, as `policy space` does.
+            // The types are checked against it; without one, when it is set.)
+            let space = with(|s| -> Result<Option<Space>, String> {
+                let space = match s.spec.as_ref() {
+                    Some(sp) => {
+                        let high = if on { sp.space.high_of(&types)? } else { Vec::new() };
+                        (high != sp.space.high).then(|| Space { high, ..sp.space.clone() })
+                    }
+                    None => None,
+                };
+                s.high = on.then_some(types);
+                Ok(space)
+            })?;
             if let Some(space) = space {
                 set_space(space);
             }
@@ -1719,7 +1740,7 @@ fn set_space(space: Space) {
 fn spec_json() -> Result<String, String> {
     with(|s| {
         let spec = s.spec.as_ref().ok_or("no action list yet: policy space types T:K,... goods NAME,... sleep K,...")?;
-        Ok(Obj::new()
+        let o = Obj::new()
             .bool("ok", true)
             .int("n_obs", spec.names.len() as i64)
             .int("n_act", spec.acts.len() as i64)
@@ -1728,10 +1749,11 @@ fn spec_json() -> Result<String, String> {
             .int("home", s.home as i64)
             .int("near", NEAR as i64)
             .int("hash", spec.hash as i64)
-            .raw("anchors", &array(ANCHORS[..if spec.space.high { ANCHORS.len() } else { BASE_ANCHORS }].iter().map(|a| string(a))))
+            .raw("anchors", &array(ANCHORS[..if spec.space.has_high() { ANCHORS.len() } else { BASE_ANCHORS }].iter().map(|a| string(a))))
             .raw("obs", &array(spec.names.iter().map(|n| string(n))))
-            .raw("actions", &array(spec.texts.iter().map(|t| string(t))))
-            .finish())
+            .raw("actions", &array(spec.texts.iter().map(|t| string(t))));
+        // (The `high` types, only with it on: off, the reply is as before it existed.)
+        Ok(if spec.space.has_high() { o.raw("high", &array(spec.space.high.iter().map(|&t| spec.space.types[t].0.to_string()))) } else { o }.finish())
     })
 }
 
@@ -1748,8 +1770,12 @@ fn status() -> String {
             .int("seed", s.seed as i64)
             .bool("greedy", s.greedy)
             .bool("prefilter", s.prefilter)
-            .int("home", s.home as i64)
-            .bool("high", s.high);
+            .int("home", s.home as i64);
+        let o = match &s.high {
+            None => o.bool("high", false),
+            Some(types) if types.is_empty() => o.str("high", "all"),
+            Some(types) => o.raw("high", &array(types.iter().map(|t| t.to_string()))),
+        };
         let o = match s.force {
             Some(f) => o.raw(
                 "force",
@@ -1825,7 +1851,7 @@ fn stats_json() -> String {
                 o.finish()
             })
             .bool("finished", s.game.finished);
-        let o = if s.spec.as_ref().is_some_and(|sp| sp.space.high) {
+        let o = if s.spec.as_ref().is_some_and(|sp| sp.space.has_high()) {
             let (tiles, at) = s.game.high.as_ref().map_or((0, None), |h| (h.tiles.len(), h.tiles.first().copied()));
             o.raw(
                 "high",

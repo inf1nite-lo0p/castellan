@@ -64,7 +64,7 @@
 //! ```
 
 /// Where a build goes: the nearest tile the game allows to one of these. The first
-/// `BASE_ANCHORS` are always in the list; `high` only with `Space::high` (`policy high on`): the
+/// `BASE_ANCHORS` are always in the list; `high` only for the types of `Space::high` (`policy high on [TYPE...]`): the
 /// ground a walker cannot reach from the keep (`high_tiles`), its builds after all other actions.
 pub const ANCHORS: [&str; 9] = ["keep", "stockpile", "granary", "trees", "stone", "iron", "last", "same", "high"];
 pub const BASE_ANCHORS: usize = 8;
@@ -91,9 +91,33 @@ pub struct Space {
     pub goods: Vec<(String, u32)>,
     /// Building kinds `sleep` takes.
     pub sleep: Vec<u32>,
-    /// The `high` anchor (`policy high on`): its builds and inputs are appended at the ends of the
-    /// action and observation lists; off, both lists are as they were before it existed.
-    pub high: bool,
+    /// The `high` anchor (`policy high on [TYPE...]`): the types (indices into `types`, in its
+    /// order) that get a `build T near high`; empty: off. Its builds and inputs are appended at the
+    /// ends of the action and observation lists; off, both lists are as they were before it existed.
+    pub high: Vec<usize>,
+}
+
+impl Space {
+    /// Whether the `high` anchor is in the lists.
+    pub fn has_high(&self) -> bool {
+        !self.high.is_empty()
+    }
+
+    /// The `high` types for `policy high on [TYPE...]`: `types` (build type ids; empty: every
+    /// type) as indices in this space's order. A type not in the space is an error.
+    pub fn high_of(&self, types: &[i32]) -> Result<Vec<usize>, String> {
+        if types.is_empty() {
+            return Ok((0..self.types.len()).collect());
+        }
+        let mut v = Vec::new();
+        for &ty in types {
+            let i = self.types.iter().position(|t| t.0 == ty).ok_or_else(|| format!("type {ty} is not in the action list's types"))?;
+            v.push(i);
+        }
+        v.sort_unstable();
+        v.dedup();
+        Ok(v)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -134,20 +158,19 @@ pub fn actions(s: &Space) -> Vec<Act> {
             v.push(Act::Sleep { k, on });
         }
     }
-    if s.high {
-        v.extend((0..s.types.len()).map(|t| Act::Build { t, anchor: A_HIGH }));
-    }
+    v.extend(s.high.iter().map(|&t| Act::Build { t, anchor: A_HIGH }));
     v
 }
 
-/// The index of build (t, anchor) in `actions(s)` (None: `high` while it is off, or no such type).
+/// The index of build (t, anchor) in `actions(s)` (None: no such type, or `high` for a type that
+/// has none).
 pub fn build_index(s: &Space, t: usize, anchor: usize) -> Option<usize> {
     let n = s.types.len();
     if t >= n {
         return None;
     }
     match anchor {
-        A_HIGH if s.high => Some(1 + n * BASE_ANCHORS + TAX_LEVELS as usize + RATION_LEVELS as usize + 6 * s.goods.len() + 2 * s.sleep.len() + t),
+        A_HIGH => s.high.iter().position(|&x| x == t).map(|k| 1 + n * BASE_ANCHORS + TAX_LEVELS as usize + RATION_LEVELS as usize + 6 * s.goods.len() + 2 * s.sleep.len() + k),
         a if a < BASE_ANCHORS => Some(1 + t * BASE_ANCHORS + a),
         _ => None,
     }
@@ -374,7 +397,7 @@ pub fn obs_names(s: &Space) -> Vec<String> {
     for what in ["lost", "unstaffed", "built_log", "need_log"] {
         v.extend(s.types.iter().map(|t| format!("{what}:{}", t.0)));
     }
-    if s.high {
+    if s.has_high() {
         v.extend(["anchor", "dist", "free10", "free40", "own10"].iter().map(|what| format!("{what}:{}", ANCHORS[A_HIGH])));
     }
     v
@@ -482,7 +505,7 @@ pub fn observe(s: &Space, t: &Town) -> Vec<f32> {
     v.extend((0..n).map(|i| slog(at(&t.unstaffed, i), 200.0)));
     v.extend((0..n).map(|i| slog(at(&t.built, i), 200.0)));
     v.extend((0..n).map(|i| slog(at(&t.need, i), 400.0)));
-    if s.high {
+    if s.has_high() {
         v.push(t.anchors[A_HIGH] as u8 as f32);
         v.push(per(t.high_dist, 100.0));
         v.push(per(t.high_free10, 441.0));
@@ -780,14 +803,25 @@ pub fn draw(logits: &[f32], mask: &mut [bool], rng: &mut Rng, greedy: bool, forc
 
 /// The least tiles a walking region needs to count as high ground: the insides of keeps (a keep
 /// is at most 15 x 15 = 225 tiles) and small pockets between rocks stay out. Aw-Lub's two plateaus
-/// have 8,584 and 8,345 tiles (map_data.md); its other unreachable regions are keeps and pockets.
+/// have 8,584 and 8,345 tiles (map_data.md; the east one is the Sultan's base, left out:
+/// `high_tiles`); its other unreachable regions are keeps and pockets.
 pub const HIGH_REGION_MIN: usize = 500;
+
+/// A region within this many tiles (on both axes) of another player's keep, campfire, stockpile or
+/// granary is that player's base ground, not high ground. A keep's floor is a walking region of its
+/// own, walled off: on Aw-Lub the Sultan's floor and the east plateau round it are one unwalkable
+/// column apart (2 tiles); 3 leaves a tile to spare and is far below the gap to any other region
+/// there (the west plateau is 250 tiles off).
+pub const BASE_REACH: i32 = 3;
 
 /// The high ground from the map's tiles `(x, y, region, reached from the keep)`: the tiles of
 /// walking regions (the game's ids; 0, not walkable, never counts) not reached from the keep and
-/// of at least `HIGH_REGION_MIN` such tiles, every such region alike, nearest to `home` first
-/// (Chebyshev, then y, then x). Empty when nothing is reached at all (no keep).
-pub fn high_tiles(tiles: impl Iterator<Item = (i32, i32, i64, bool)>, home: (i32, i32)) -> Vec<(i32, i32)> {
+/// of at least `HIGH_REGION_MIN` such tiles, and not another player's base (`others`: the regions
+/// of the tiles within `BASE_REACH` of another player's keep, campfire, stockpile or granary), every such
+/// region alike, nearest to `home` first (Chebyshev, then y, then x). Empty when nothing is
+/// reached at all (no keep). On Aw-Lub the Sultan's keep stands on the east plateau's edge: its
+/// floor is a region of its own, the plateau 2 tiles off, so only the west plateau is left.
+pub fn high_tiles(tiles: impl Iterator<Item = (i32, i32, i64, bool)>, home: (i32, i32), others: &[i64]) -> Vec<(i32, i32)> {
     let mut size: std::collections::BTreeMap<i64, usize> = Default::default();
     let mut out = Vec::new();
     let mut any_reached = false;
@@ -803,7 +837,7 @@ pub fn high_tiles(tiles: impl Iterator<Item = (i32, i32, i64, bool)>, home: (i32
     }
     let mut v: Vec<(i32, i32, i32)> = out
         .into_iter()
-        .filter(|t| size[&t.2] >= HIGH_REGION_MIN)
+        .filter(|t| size[&t.2] >= HIGH_REGION_MIN && !others.contains(&t.2))
         .map(|(x, y, _)| ((x - home.0).abs().max((y - home.1).abs()), y, x))
         .collect();
     v.sort_unstable();
@@ -997,7 +1031,7 @@ mod tests {
             types: vec![(54, 1), (80, 19)],
             goods: vec![("wood".into(), 2), ("bread".into(), 10)],
             sleep: vec![1, 19],
-            high: false,
+            high: vec![],
         }
     }
 
@@ -1430,7 +1464,7 @@ mod tests {
             types: types.iter().map(|&t| (t, 0)).collect(),
             goods: goods.iter().enumerate().map(|(i, g)| (g.to_string(), i as u32)).collect(),
             sleep: vec![1, 3, 4, 5, 7, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 26, 27, 30, 31, 32, 33, 34, 36, 37, 38, 62, 63, 65, 66, 70],
-            high: false,
+            high: vec![],
         }
     }
 
@@ -1455,7 +1489,7 @@ mod tests {
     #[test]
     fn with_high_on_the_old_lists_come_first_unchanged_and_high_follows() {
         let off = econ5();
-        let on = Space { high: true, ..econ5() };
+        let on = Space { high: (0..48).collect(), ..econ5() };
         let (n0, a0, h0) = spec_of(&off);
         let (n1, a1, h1) = spec_of(&on);
         assert_eq!(&n1[..n0.len()], &n0[..]);
@@ -1472,14 +1506,40 @@ mod tests {
                     assert_eq!(build_index(sp, t, anchor), Some(i));
                 }
             }
-            assert_eq!(build_index(sp, 0, A_HIGH).is_some(), sp.high);
+            assert_eq!(build_index(sp, 0, A_HIGH).is_some(), sp.has_high());
             assert_eq!(build_index(sp, 48, A_KEEP), None);
         }
     }
 
     #[test]
+    fn high_for_named_types_appends_only_theirs_in_the_space_s_order() {
+        let base = econ5();
+        // Marketplace (77) and hovel (54), named in either order: hovel first, as in `types`.
+        let hi = base.high_of(&[77, 54]).unwrap();
+        assert_eq!(hi, base.high_of(&[54, 77]).unwrap());
+        let on = Space { high: hi, ..econ5() };
+        let (n0, a0, h0) = spec_of(&base);
+        let (n1, a1, h1) = spec_of(&on);
+        assert_eq!(a1.len(), 590);
+        assert_eq!(&a1[..588], &a0[..]);
+        assert_eq!(&a1[588..], ["build 54 near high", "build 77 near high"]);
+        assert_eq!(n1.len(), n0.len() + 5);
+        assert_ne!(h1, h0);
+        let acts = actions(&on);
+        for (i, a) in acts.iter().enumerate() {
+            if let Act::Build { t, anchor } = *a {
+                assert_eq!(build_index(&on, t, anchor), Some(i));
+            }
+        }
+        assert_eq!(build_index(&on, 0, A_HIGH), None); // (type 50: no high build)
+        // No list: every type; a type not in the space: refused.
+        assert_eq!(base.high_of(&[]).unwrap(), (0..48).collect::<Vec<_>>());
+        assert!(base.high_of(&[54, 999]).is_err());
+    }
+
+    #[test]
     fn high_is_offered_like_any_anchor_when_such_ground_exists_and_its_inputs_come_last() {
-        let s = Space { high: true, ..space() };
+        let s = Space { high: vec![0, 1], ..space() };
         let acts = actions(&s);
         let mut t = town(&s);
         let hi = |m: &[bool], ty| m[build_index(&s, ty, A_HIGH).unwrap()];
@@ -1533,7 +1593,7 @@ mod tests {
                 })
             })
         };
-        let v = high_tiles(cells(true), (0, 0));
+        let v = high_tiles(cells(true), (0, 0), &[]);
         assert_eq!(v.len(), 600);
         assert!(v.iter().all(|&(x, _)| (10..30).contains(&x)));
         // Nearest to home first (Chebyshev, then y, then x).
@@ -1542,9 +1602,15 @@ mod tests {
         assert_eq!(v[11], (11, 0));
         // Every large region alike.
         let big3 = (0..30).flat_map(|y| (0..60).map(move |x| (x, y, if x < 10 { 1 } else if x < 30 { 2 } else { 3 }, x < 10)));
-        assert_eq!(high_tiles(big3, (0, 0)).len(), 600 + 900);
+        assert_eq!(high_tiles(big3.clone(), (0, 0), &[]).len(), 600 + 900);
+        // Another player's base touches region 3 (and its own keep floor, region 9, a pocket):
+        // region 3 is left out, region 2 stays; one on our own ground (region 1) changes nothing.
+        let v = high_tiles(big3.clone(), (0, 0), &[3, 9, 1]);
+        assert_eq!(v.len(), 600);
+        assert!(v.iter().all(|&(x, _)| (10..30).contains(&x)));
+        assert_eq!(high_tiles(big3, (0, 0), &[2, 3]), Vec::new());
         // Nothing reached (no keep): no high ground.
-        assert!(high_tiles(cells(false), (0, 0)).is_empty());
+        assert!(high_tiles(cells(false), (0, 0), &[]).is_empty());
     }
 
     /// A game's decisions on made-up logits and masks: each (action, dropped, flags, mask), and the

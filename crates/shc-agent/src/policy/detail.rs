@@ -334,7 +334,7 @@ pub(super) fn read(l: &Layout, player: u32, sp: &Space, game: &mut Game, r_home:
         t.free40[a] = hs.count(ax, ay, 40);
         t.own10[a] = b.iter().filter(|r| (r[1] - ax as i64).abs().max((r[2] - ay as i64).abs()) <= 10).count() as i64;
     }
-    if let (true, Some((ax, ay)), Some(high)) = (sp.high, anchors[A_HIGH], game.high.as_ref()) {
+    if let (true, Some((ax, ay)), Some(high)) = (sp.has_high(), anchors[A_HIGH], game.high.as_ref()) {
         t.high_dist = ((ax - home.0).abs().max((ay - home.1).abs())) as i64;
         let (hs, _) = scan((ax, ay), 42, &|x, y| high.contains(x, y));
         t.high_free10 = hs.count(ax, ay, 10);
