@@ -36,7 +36,7 @@ use std::time::Instant;
 
 use shc_core::addresses::Layout;
 
-use super::core::{Space, Town, Window, A_HIGH, PLACE_ANCHORS};
+use super::core::{self, Space, Town, Window, A_HIGH, PLACE_ANCHORS};
 use super::{Anchors, Game, Stats};
 use crate::land;
 
@@ -107,28 +107,45 @@ pub(super) struct Snap {
     lost_by: Vec<(i64, i64)>,
     people: i64,
     gold: i64,
+    /// With `policy info` only (else empty, 0): the ledger's lines (`ledger::lines`) and the
+    /// standing trees in the home box.
+    ledger: Vec<[i64; 5]>,
+    trees: i64,
 }
 
-fn snap(l: &Layout, player: Option<u32>) -> Snap {
+/// Standing trees in the box of radius `r` round `home`.
+pub(super) fn trees_in(home: (i32, i32), r: i32) -> i64 {
+    crate::nature::standing().iter().filter(|&&(x, y)| (x - home.0 as i64).abs() <= r as i64 && (y - home.1 as i64).abs() <= r as i64).count() as i64
+}
+
+fn snap(l: &Layout, player: Option<u32>, info: Option<((i32, i32), i32)>) -> Snap {
     let (arrived, left, lost, lost_by) = crate::people::comings();
     let (people, gold) = player.map_or((0, 0), |p| (crate::schedule::look(l, p, crate::schedule::What::People).unwrap_or(0), crate::server::stock(l, p, l.good_gold).0));
-    Snap { works: crate::works::by_kind(), arrived, left, lost, lost_by, people, gold }
+    let (ledger, trees) = match info {
+        Some((home, r)) => (crate::ledger::lines(), trees_in(home, r)),
+        None => (Vec::new(), 0),
+    };
+    Snap { works: crate::works::by_kind(), arrived, left, lost, lost_by, people, gold, ledger, trees }
 }
 
 /// Keep the totals at this tick if it is a window step. Tick hook.
-pub(super) fn keep_totals(l: &Layout, game: &mut Game, tick: i64) {
+/// `info`: `policy info` is on (the home box's radius): the ledger and the trees are kept too.
+pub(super) fn keep_totals(l: &Layout, game: &mut Game, tick: i64, info: Option<i32>) {
     if tick <= 0 || tick % WINDOW_STEP != 0 || game.totals.back().is_some_and(|t| t.0 >= tick) {
         return;
     }
+    let info = info.and_then(|r| game.home.map(|h| (h, r)));
     if game.totals.is_empty() {
         // (The base of readings before tick WINDOW: the game's start, read now; people and gold
-        // as at the first step.)
-        let first = snap(l, crate::server::local_player(l).ok());
-        game.start = Some(Snap { works: Vec::new(), arrived: 0, left: 0, lost: 0, lost_by: Vec::new(), ..first });
+        // as at the first step. The ledger's counts start at 0.)
+        let first = snap(l, crate::server::local_player(l).ok(), info);
+        let ledger = vec![[0; 5]; first.ledger.len()];
+        game.start = Some(Snap { works: Vec::new(), arrived: 0, left: 0, lost: 0, lost_by: Vec::new(), ledger, ..first });
     }
-    game.totals.push_back((tick, snap(l, crate::server::local_player(l).ok())));
-    // (Kept: everything a reading may still need, the newest at or before now - WINDOW.)
-    while game.totals.len() > 2 && game.totals[1].0 <= tick - WINDOW {
+    game.totals.push_back((tick, snap(l, crate::server::local_player(l).ok(), info)));
+    // (Kept: everything a reading may still need, the newest at or before now - WINDOW, and
+    // before now - INFO_WINDOW.)
+    while game.totals.len() > 2 && game.totals[1].0 <= tick - WINDOW.max(core::INFO_WINDOW) {
         game.totals.pop_front();
     }
 }
@@ -232,7 +249,8 @@ pub(super) fn read(l: &Layout, player: u32, sp: &Space, game: &mut Game, r_home:
     // ---- per type ----
     let b = buildings(l, player);
     lap(stats, 0);
-    let now_all = snap(l, Some(player));
+    let info = sp.info.then_some(()).and(known.map(|h| (h, r_home)));
+    let now_all = snap(l, Some(player), info);
     let now = now_all.works.clone();
     let base_all: Snap = game.totals.iter().rev().find(|s| s.0 <= tick - WINDOW).map(|s| s.1.clone()).or_else(|| game.start.clone()).unwrap_or_else(|| Snap { people: now_all.people, gold: now_all.gold, ..Snap::default() });
     let base: Totals = base_all.works.clone();
@@ -248,6 +266,21 @@ pub(super) fn read(l: &Layout, player: u32, sp: &Space, game: &mut Game, r_home:
         t.lost = sp.types.iter().map(|&(_, k)| lost(&now_all.lost_by, k) - lost(&base_all.lost_by, k)).collect();
         t.unstaffed = sp.types.iter().map(|&(_, k)| lost(&unstaffed, k)).collect();
         lap(stats, 5);
+    }
+    // ---- the info window's flows (`policy info`) ----
+    if sp.info {
+        let base = game.totals.iter().rev().find(|s| s.0 <= tick - core::INFO_WINDOW).map(|s| s.1.clone()).or_else(|| game.start.clone());
+        let zero = vec![[0i64; 5]; now_all.ledger.len()];
+        // (A base read before home was known, or before `info` was on, has no ledger and no trees:
+        // its flows count from 0, its trees as now.)
+        let (bl, btrees) = base.as_ref().filter(|b| !b.ledger.is_empty()).map_or((&zero, now_all.trees), |b| (&b.ledger, b.trees));
+        let d = |g: u32, k: usize| now_all.ledger.get(g as usize).map_or(0, |n| n[k] - bl.get(g as usize).map_or(0, |b| b[k]));
+        t.flow = sp.goods.iter().map(|g| [d(g.1, 0), d(g.1, 1), d(g.1, 2), d(g.1, 3)]).collect();
+        t.food_win = [(10..=13).map(|g| d(g, 0)).sum(), (10..=13).map(|g| d(g, 1)).sum()];
+        let gold = l.good_gold;
+        t.gold_win = [d(gold, 0), d(gold, 1), d(gold, 2), d(gold, 3), d(gold, 4)];
+        t.trees_reach = now_all.trees;
+        t.trees_change = now_all.trees - btrees;
     }
     let total = |v: &[(i64, [i64; 4])], k: i64| v.iter().find(|e| e.0 == k).map_or([0; 4], |e| e.1);
     let stores: Vec<Vec<(i64, i64, i64)>> = STORES

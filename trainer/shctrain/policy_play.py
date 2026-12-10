@@ -20,7 +20,7 @@ def winpath(path):
     return subprocess.run(["wslpath", "-w", path], capture_output=True, text=True, check=True).stdout.strip()
 
 
-def setup(w, space, every=100, home=100, until=E.END, army=False, high=(), layout=False, wealth=False):
+def setup(w, space, every=100, home=100, until=E.END, army=False, high=(), layout=False, wealth=False, info=False):
     """Give the agent the action list (from a trainer Space) and the policy's settings; the spec."""
     w.a(P.space_command(space))
     w.a(f"policy every {every}")
@@ -31,6 +31,7 @@ def setup(w, space, every=100, home=100, until=E.END, army=False, high=(), layou
     w.a("policy army " + ("on" if army else "off"))
     w.a("policy layout " + ("on" if layout else "off"))
     w.a("policy wealth " + ("on" if wealth else "off"))
+    w.a("policy info " + ("on" if info else "off"))
     return w.a("policy spec")
 
 

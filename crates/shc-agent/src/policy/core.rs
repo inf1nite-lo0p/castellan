@@ -122,6 +122,8 @@ pub struct Space {
     pub layout: bool,
     /// `policy wealth on`: the input `wealth:goods` (appended last, after the layout's).
     pub wealth: bool,
+    /// `policy info on`: the info inputs (`INFO`; appended last, after `wealth:goods`).
+    pub info: bool,
 }
 
 impl Space {
@@ -352,6 +354,174 @@ pub struct Town {
     // ---- appended last, with `Space::wealth` only ----
     /// His goods at the game's selling prices now, in gold (wealth.rs).
     pub wealth_goods: f64,
+
+    // ---- appended last, with `Space::info` only (`info_names`) ----
+    /// Per good of `Space::goods`: made, used, bought, sold over the last `INFO_WINDOW` ticks (the
+    /// agent's ledger).
+    pub flow: Vec<[i64; 4]>,
+    /// Food (the granary's four goods) made and eaten over the window.
+    pub food_win: [i64; 2],
+    /// Gold over the window by the ledger's causes: taxes (made), bribes and other payments (used),
+    /// from selling (bought), on buying (sold), on buildings (built).
+    pub gold_win: [i64; 5],
+    /// Per type of `special_types`: sites left at home (at most `SITES_CAP`).
+    pub sites: Vec<i64>,
+    /// Standing trees in the home box now, and their change over the window.
+    pub trees_reach: i64,
+    pub trees_change: i64,
+    /// The people the scribe counts (taxes, eating); per tax level the game's popularity for it.
+    pub info_people: i64,
+    pub tax_pop: Vec<i64>,
+    /// Gold a month per 10 people per tax level.
+    pub tax_gold10: Vec<i64>,
+    /// Food in the granary, how many of its kinds are there.
+    pub food: i64,
+    pub food_kinds: i64,
+    /// The real popularity (1/100 points) and the report's total (points a month).
+    pub pop_exact: i64,
+    pub pop_total: i64,
+    /// His last four moves (not `nothing`), newest first: its kind (`act_kind`) and decisions since.
+    pub moves: [Option<(&'static str, i64)>; 4],
+    /// Decisions since the last build, tax, rations, market move, and since people changed.
+    pub since: [Option<i64>; 5],
+}
+
+/// The window of the info flows, in ticks.
+pub const INFO_WINDOW: i64 = 2400;
+/// `sites:T` counts up to this many.
+pub const SITES_CAP: i64 = 20;
+/// The popularity of rations 0..4 (population.md, measured: the game's table was not read).
+pub const RATION_POP: [i64; 5] = [-8, -4, 0, 4, 8];
+
+/// Types that need special ground: quarry (stone), iron mine (iron), the four farms (oasis or
+/// grass). Index: the ground.
+pub fn need(ty: i32) -> Option<usize> {
+    match ty {
+        56 => Some(0),
+        90 => Some(1),
+        70..=73 => Some(2),
+        _ => None,
+    }
+}
+
+/// The types of the space that need special ground (`need`), by index in `Space::types`.
+pub fn special_types(s: &Space) -> Vec<usize> {
+    (0..s.types.len()).filter(|&i| need(s.types[i].0).is_some()).collect()
+}
+
+/// A move's kind, as the tree's (`Tree::of`): nothing, build, tax, rations, market buy, market
+/// sell, sleep, gap.
+pub fn act_kind(a: Act) -> &'static str {
+    match a {
+        Act::Nothing => "nothing",
+        Act::Build { .. } => "build",
+        Act::Tax(_) => "tax",
+        Act::Rations(_) => "rations",
+        Act::Market { sell: false, .. } => "market buy",
+        Act::Market { sell: true, .. } => "market sell",
+        Act::Sleep { .. } => "sleep",
+        Act::Gap(_) => "gap",
+    }
+}
+
+/// The kinds a move may be of in this list, in the tree's order, without `nothing`.
+pub fn move_kinds(s: &Space) -> Vec<&'static str> {
+    let mut v: Vec<&'static str> = Vec::new();
+    for a in actions(s) {
+        let k = act_kind(a);
+        if k != "nothing" && !v.contains(&k) {
+            v.push(k);
+        }
+    }
+    v
+}
+
+/// The info inputs' names, in order (`Space::info`; the score ones also need `Space::wealth`).
+pub fn info_names(s: &Space) -> Vec<String> {
+    let mut v = Vec::new();
+    for what in ["made", "used", "bought", "sold"] {
+        v.extend(s.goods.iter().map(|g| format!("{what}:{}", g.0)));
+    }
+    v.extend(["food_made_win", "food_eaten_win", "food_net_win", "gold_tax_win", "gold_bribe_win", "gold_sold_win", "gold_spent_buy_win", "gold_spent_build_win"].iter().map(|n| n.to_string()));
+    let special = special_types(s);
+    v.extend(special.iter().map(|&i| format!("sites:{}", s.types[i].0)));
+    v.extend(special.iter().map(|&i| format!("sites_used:{}", s.types[i].0)));
+    v.extend(["trees_reach", "trees_change_win"].iter().map(|n| n.to_string()));
+    v.extend((0..TAX_LEVELS).map(|l| format!("taxpop:{l}")));
+    v.extend((0..TAX_LEVELS).map(|l| format!("taxgold:{l}")));
+    v.extend((0..RATION_LEVELS).map(|l| format!("ratpop:{l}")));
+    v.extend((0..RATION_LEVELS).map(|l| format!("ratmonths:{l}")));
+    v.extend(["pop_target", "pop_step"].iter().map(|n| n.to_string()));
+    let kinds = move_kinds(s);
+    for k in 1..=4 {
+        v.extend(kinds.iter().map(|kind| format!("move{k}:{kind}")));
+        v.push(format!("move{k}:ago"));
+    }
+    v.extend(["since_build", "since_tax", "since_rations", "since_market", "since_people_change"].iter().map(|n| n.to_string()));
+    if s.wealth {
+        v.extend(["score:people", "score:wealth", "score:wealth_log", "score:now"].iter().map(|n| n.to_string()));
+    }
+    v
+}
+
+/// The info inputs' values (see `info_names` and `observe`'s doc for the scales).
+pub fn info_values(s: &Space, t: &Town) -> Vec<f32> {
+    let mut v = Vec::new();
+    let flow = |g: usize, k: usize| t.flow.get(g).map_or(0, |f| f[k]);
+    for k in 0..4 {
+        v.extend((0..s.goods.len()).map(|g| slog(flow(g, k), 1000.0)));
+    }
+    v.push(slog(t.food_win[0], 1000.0));
+    v.push(slog(t.food_win[1], 1000.0));
+    v.push(slog(t.food_win[0] - t.food_win[1], 1000.0));
+    v.extend(t.gold_win.iter().map(|&g| slog(g, 10000.0)));
+    let special = special_types(s);
+    let sites = |j: usize| t.sites.get(j).copied().unwrap_or(0);
+    v.extend((0..special.len()).map(|j| sites(j).min(SITES_CAP) as f32 / SITES_CAP as f32));
+    v.extend(special.iter().enumerate().map(|(j, &i)| {
+        let b = t.built.get(i).copied().unwrap_or(0);
+        if b + sites(j) > 0 {
+            b as f32 / (b + sites(j)) as f32
+        } else {
+            0.0
+        }
+    }));
+    v.push(slog(t.trees_reach, 200.0));
+    v.push(slog(t.trees_change, 50.0));
+    let p = t.info_people.max(0);
+    v.extend((0..TAX_LEVELS as usize).map(|l| t.tax_pop.get(l).copied().unwrap_or(0) as f32 / 24.0));
+    v.extend((0..TAX_LEVELS as usize).map(|l| (t.tax_gold10.get(l).copied().unwrap_or(0) * p) as f32 / 10.0 / 1000.0));
+    v.extend((0..RATION_LEVELS as usize).map(|l| {
+        let variety = if l >= 2 { (t.food_kinds - 1).clamp(0, 3) } else { 0 };
+        (if t.food > 0 { RATION_POP[l] + variety } else { -8 }) as f32 / 8.0
+    }));
+    v.extend((0..RATION_LEVELS as usize).map(|l| {
+        // One food every 5000 / (l/2 * P) ticks (food.md): 0.08 * l * P a month.
+        if l == 0 || p == 0 {
+            1.0
+        } else {
+            let months = t.food as f64 / (0.08 * l as f64 * p as f64);
+            ((months.ln_1p() / 120f64.ln_1p()) as f32).min(1.0)
+        }
+    }));
+    v.push(((t.pop_exact as f64 / 100.0 + t.pop_total as f64).clamp(0.0, 100.0) / 100.0) as f32);
+    v.push((t.pop_total as f32 / 40.0).clamp(-1.0, 1.0));
+    let kinds = move_kinds(s);
+    for m in &t.moves {
+        v.extend(kinds.iter().map(|k| (m.map(|m| m.0) == Some(*k)) as u8 as f32));
+        v.push(m.map_or(1.0, |m| (m.1 as f32 / 20.0).min(1.0)));
+    }
+    v.extend(t.since.iter().map(|d| d.map_or(1.0, |d| (d as f32 / 50.0).min(1.0))));
+    if s.wealth {
+        let people = t.people.clamp(0, 300) as f64 / 300.0;
+        let w = t.gold as f64 + t.wealth_goods;
+        let sw = w / 13017.0;
+        v.push(people as f32);
+        v.push(sw as f32);
+        v.push(((w.max(0.0)).ln_1p() / 100000f64.ln_1p()) as f32);
+        v.push((sw.max(0.0) * people).sqrt() as f32);
+    }
+    v
 }
 
 /// Horse archers the player could hire now: as many as there are people who could be made
@@ -486,6 +656,9 @@ pub fn obs_names(s: &Space) -> Vec<String> {
     if s.wealth {
         v.push("wealth:goods".to_string());
     }
+    if s.info {
+        v.extend(info_names(s));
+    }
     v
 }
 
@@ -546,7 +719,8 @@ fn slog(x: i64, cap: f64) -> f32 {
 /// last; then high when on) the walking steps to the nearest stockpile and to the nearest granary
 /// (`walk_input`: / 200, at most 1; 1 when there is none or no way). Last, with `Space::wealth`:
 /// his goods at the game's selling prices / 100000, linear and not capped (x 100000 gives the gold
-/// value back, to f32's precision).
+/// value back, to f32's precision). Last, with `Space::info`: `info_names` / `info_values` (the
+/// scales are in the help of `policy info`).
 pub fn observe(s: &Space, t: &Town) -> Vec<f32> {
     let mut v = Vec::with_capacity(19 + 4 * s.goods.len() + 2 * s.types.len() + 2);
     let per = |x: i64, d: f64| (x as f64 / d) as f32;
@@ -646,6 +820,9 @@ pub fn observe(s: &Space, t: &Town) -> Vec<f32> {
     }
     if s.wealth {
         v.push((t.wealth_goods / 100000.0) as f32);
+    }
+    if s.info {
+        v.extend(info_values(s, t));
     }
     v
 }
@@ -1416,6 +1593,7 @@ mod tests {
             army: false,
             layout: false,
             wealth: false,
+            info: false,
         }
     }
 
@@ -1852,6 +2030,7 @@ mod tests {
             army: false,
             layout: false,
             wealth: false,
+            info: false,
         }
     }
 
@@ -2006,6 +2185,103 @@ mod tests {
         assert!((o[o.len() - 1] as f64 * 100000.0 - 12345.4).abs() < 0.01);
         t.wealth_goods = 250000.0; // (not capped)
         assert_eq!(*observe(&all, &t).last().unwrap(), 2.5);
+    }
+
+    #[test]
+    fn with_info_off_the_lists_hash_and_observation_are_the_live_runs() {
+        let off = econ5();
+        assert_eq!(spec_of(&off).2, 2111560682);
+        let mut t = town(&off);
+        t.food_win = [5, 3];
+        t.moves[0] = Some(("tax", 2));
+        t.since = [Some(1); 5];
+        assert_eq!(observe(&off, &t), observe(&off, &town(&off)));
+        let w = Space { wealth: true, ..econ5() };
+        assert_eq!(observe(&w, &t), observe(&w, &town(&w)));
+    }
+
+    #[test]
+    fn with_info_on_its_inputs_come_after_wealth_s_in_their_documented_order() {
+        let all = Space { army: true, high: vec![3], layout: true, wealth: true, info: true, ..econ5() };
+        let before = Space { info: false, ..all.clone() };
+        let (n0, a0, h0) = spec_of(&before);
+        let (n1, a1, h1) = spec_of(&all);
+        assert_eq!(a1, a0);
+        assert_ne!(h0, h1);
+        assert_eq!(&n1[..n0.len()], &n0[..]);
+        assert_eq!(n0.last().map(|x| x.as_str()), Some("wealth:goods"));
+        let new = &n1[n0.len()..];
+        assert_eq!(new, &info_names(&all)[..]);
+        let g = all.goods.len();
+        let special: Vec<i32> = special_types(&all).iter().map(|&i| all.types[i].0).collect();
+        assert!(!special.is_empty() && special.iter().all(|t| [56, 90, 70, 71, 72, 73].contains(t)));
+        let kinds = move_kinds(&all);
+        assert_eq!(kinds, ["build", "tax", "rations", "market buy", "market sell", "sleep", "gap"]);
+        assert_eq!(new.len(), 4 * g + 8 + 2 * special.len() + 2 + 24 + 10 + 2 + 4 * (kinds.len() + 1) + 5 + 4);
+        assert_eq!(new[0], format!("made:{}", all.goods[0].0));
+        assert_eq!(new[4 * g], "food_made_win");
+        assert_eq!(&new[new.len() - 4..], ["score:people", "score:wealth", "score:wealth_log", "score:now"]);
+        // Every name is new: none repeats one before it.
+        let mut seen = std::collections::BTreeSet::new();
+        assert!(n1.iter().all(|x| seen.insert(x.clone())), "a name repeats");
+        // Without wealth: no score inputs; without gap moves: no gap kind.
+        let plain = Space { info: true, ..econ5() };
+        let n = info_names(&plain);
+        assert!(!n.iter().any(|x| x.starts_with("score:") || x.contains(":gap")));
+        assert_eq!(observe(&plain, &town(&plain)).len(), obs_names(&plain).len());
+        assert_eq!(observe(&all, &town(&all)).len(), n1.len());
+    }
+
+    #[test]
+    fn the_info_flows_sites_tables_memory_and_score_read_back() {
+        let s = Space { wealth: true, info: true, ..econ5() };
+        let names = obs_names(&s);
+        let mut t = town(&s);
+        let g = s.goods.len();
+        t.flow = vec![[0; 4]; g];
+        t.flow[0] = [1000, 10, 0, 999999];
+        t.food_win = [100, 300];
+        t.gold_win = [10000, 0, 0, 0, 0];
+        let special = special_types(&s);
+        t.sites = vec![0; special.len()];
+        t.sites[0] = 30;
+        t.built = vec![0; s.types.len()];
+        t.built[special[0]] = 10;
+        t.trees_reach = 200;
+        t.trees_change = -50;
+        t.info_people = 300;
+        t.tax_pop = vec![1, 5, 3, 1, -2, -4, -6, -8, -12, -16, -20, -24];
+        t.tax_gold10 = vec![-10, -8, -6, 0, 6, 8, 10, 12, 14, 16, 18, 20];
+        (t.food, t.food_kinds, t.pop_exact, t.pop_total) = (240, 3, 9000, 16);
+        t.moves = [Some(("build", 0)), Some(("tax", 40)), None, None];
+        t.since = [Some(0), Some(40), None, Some(100), Some(25)];
+        (t.people, t.gold, t.wealth_goods) = (150, 10017, 3000.0);
+        let o = observe(&s, &t);
+        let at = |n: &str| o[names.iter().position(|x| x == n).unwrap_or_else(|| panic!("{n}"))];
+        let g0 = &s.goods[0].0;
+        assert_eq!((at(&format!("made:{g0}")), at(&format!("used:{g0}"))), (1.0, slog(10, 1000.0)));
+        assert!(at(&format!("sold:{g0}")) > 1.0); // (a log grows past its cap)
+        assert_eq!((at("food_made_win"), at("food_eaten_win"), at("food_net_win")), (slog(100, 1000.0), slog(300, 1000.0), -slog(200, 1000.0)));
+        assert_eq!(at("gold_tax_win"), 1.0);
+        let t0 = s.types[special[0]].0;
+        assert_eq!((at(&format!("sites:{t0}")), at(&format!("sites_used:{t0}"))), (1.0, 10.0 / 40.0));
+        assert_eq!((at("trees_reach"), at("trees_change_win")), (1.0, -1.0));
+        assert_eq!((at("taxpop:0"), at("taxpop:11"), at("taxgold:0"), at("taxgold:11")), (1.0 / 24.0, -1.0, -0.3, 0.6));
+        // Rations: 3 kinds give +2 from normal up; months = 240 / (0.08 * L * 300).
+        assert_eq!((at("ratpop:0"), at("ratpop:1"), at("ratpop:2"), at("ratpop:4")), (-1.0, -0.5, 0.25, 1.25));
+        assert_eq!(at("ratmonths:0"), 1.0);
+        let m2 = (240.0f64 / (0.08 * 2.0 * 300.0)).ln_1p() / 120f64.ln_1p();
+        assert!((at("ratmonths:2") as f64 - m2).abs() < 1e-6);
+        assert_eq!((at("pop_target"), at("pop_step")), (1.0, 0.4));
+        assert_eq!((at("move1:build"), at("move1:tax"), at("move1:ago")), (1.0, 0.0, 0.0));
+        assert_eq!((at("move2:tax"), at("move2:ago"), at("move3:build"), at("move3:ago")), (1.0, 1.0, 0.0, 1.0));
+        assert_eq!((at("since_build"), at("since_tax"), at("since_rations"), at("since_market"), at("since_people_change")), (0.0, 0.8, 1.0, 1.0, 0.5));
+        assert_eq!((at("score:people"), at("score:wealth")), (0.5, 1.0));
+        assert!((at("score:now") - 0.5f32.sqrt()).abs() < 1e-6);
+        // Without food every level is -8 (the game's "no food").
+        t.food = 0;
+        let o = observe(&s, &t);
+        assert_eq!(o[names.iter().position(|x| x == "ratpop:4").unwrap()], -1.0);
     }
 
     #[test]

@@ -19,7 +19,7 @@ pub struct Cache {
 }
 
 /// Every building record (any player): id, owner, kind, place, and the record count.
-fn signature(l: &Layout) -> u64 {
+pub(super) fn signature(l: &Layout) -> u64 {
     let recs = crate::server::records(l, None);
     let mut h: u64 = 0xcbf29ce484222325 ^ recs.len() as u64;
     for r in &recs {
