@@ -187,6 +187,13 @@ pub fn step_command(step: &Value) -> Option<String> {
             let on = a.get(2).is_some_and(|v| v.as_bool().unwrap_or(false) || i(v).unwrap_or(0) != 0);
             format!("sleep {} {}", n(1), if on { "on" } else { "off" })
         }
+        // His newer moves (genome.command): the placement settings change nothing in a replay (a
+        // build carries the tile it took) but are sent as he made them; a delete and a workshop's
+        // product do change the town.
+        "gap" => format!("gap {}", n(1)),
+        "side" | "reach" => format!("{} {}", n(0), n(1)),
+        "deleteof" => format!("deleteof {} {}", n(1), n(2)),
+        "make" => format!("make {} {}", n(1), n(2)),
         "delete" => format!("commandat {} {} {} 29 0 50 0", n(1), n(2), n(3)),
         "choose" => format!("commandat {} {} {} 33 0 {} 0", n(1), n(2), n(3), n(4)),
         "wait" if a.len() > 3 => format!("wait {} {} {}", n(1), n(3), n(2)),
