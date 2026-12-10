@@ -385,10 +385,14 @@ class Run:
         first layer's bias: so he plays as he did in such a town. The optimisers start again.
         False if this list is not a part of that one."""
         obs, acts = self.spec["obs"], self.spec["actions"]
-        if not (set(obs) <= set(was["obs"]) and set(acts) <= set(was["actions"]) and (len(obs) < len(was["obs"]) or len(acts) < len(was["actions"]))):
+        if not (set(acts) <= set(was["actions"]) and (len(obs) < len(was["obs"]) or len(acts) < len(was["actions"]))):
             return False
         dev = self.device
-        oi = torch.tensor([was["obs"].index(n) for n in obs], device=dev)
+        # (An input this list has and that one had not, as a shorter list of types can bring
+        # (the footprint sizes "fit" is told for): it starts with no say, as a widened one does.)
+        new = [n not in set(was["obs"]) for n in obs]
+        keep = torch.tensor([not x for x in new], device=dev)
+        oi = torch.tensor([was["obs"].index(n) if n in set(was["obs"]) else 0 for n in obs], device=dev)
         ai = torch.tensor([was["actions"].index(a) for a in acts], device=dev)
         pst, cst, ust = dict(s["policy"]), dict(s["critic"]), dict(s["curious"])
         gone = torch.tensor([i for i, n in enumerate(was["obs"]) if n not in set(obs)], dtype=torch.long, device=dev)
@@ -398,8 +402,8 @@ class Run:
             if len(gone) and rest is not None:
                 at = (torch.as_tensor(rest, dtype=torch.float32, device=dev)[gone] - st["mu"][gone]) / st["sd"][gone]
                 st["body.0.bias"] = st["body.0.bias"] + st["body.0.weight"][:, gone] @ at
-            st["mu"], st["sd"] = st["mu"][oi], st["sd"][oi]
-        pst["body.0.weight"] = pst["body.0.weight"][:, oi]
+            st["mu"], st["sd"] = torch.where(keep, st["mu"][oi], torch.zeros_like(st["mu"][oi])), torch.where(keep, st["sd"][oi], torch.ones_like(st["sd"][oi]))
+        pst["body.0.weight"] = pst["body.0.weight"][:, oi] * keep
         last = max(int(k.split(".")[1]) for k in pst if k.startswith("body.") and k.endswith(".weight"))
         pst[f"body.{last}.weight"], pst[f"body.{last}.bias"] = pst[f"body.{last}.weight"][ai], pst[f"body.{last}.bias"][ai]
         cols = [oi]
@@ -412,16 +416,17 @@ class Run:
             pst["mid.weight"], pst["mid.bias"] = pst["mid.weight"][mi], pst["mid.bias"][mi]
             if cst["body.0.weight"].shape[1] == len(was["obs"]) + len(k0) + len(m0):     # (the value network is told the mood)
                 cols += [len(was["obs"]) + ki, len(was["obs"]) + len(k0) + mi]
-        cst["body.0.weight"] = cst["body.0.weight"][:, torch.cat(cols)]
+        full = torch.cat([keep] + [torch.ones(len(c), dtype=torch.bool, device=dev) for c in cols[1:]])
+        cst["body.0.weight"] = cst["body.0.weight"][:, torch.cat(cols)] * full
         for k in ("mean", "var"):
             if k in ust and ust[k].shape == (len(was["obs"]),):
                 ust[k] = ust[k][oi]
         for k in ("target.0.weight", "guess.0.weight"):
-            ust[k] = ust[k][:, oi]
+            ust[k] = ust[k][:, oi] * keep
         self.policy.load_state_dict(pst)
         self.critic.load_state_dict(self.wide(cst)[0])
         self.curious.load_state_dict(ust)
-        print(f"the network was cut to the shorter lists: {len(was['obs'])} inputs -> {len(obs)}, {len(was['actions'])} actions -> {len(acts)} "
+        print(f"the network was cut to the shorter lists: {len(was['obs'])} inputs -> {len(obs)} ({sum(new)} of them new, with no say), {len(was['actions'])} actions -> {len(acts)} "
               f"(each kept one keeps its own weights; the optimisers start again)", flush=True)
         return True
 
