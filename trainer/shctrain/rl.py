@@ -535,7 +535,8 @@ def main():
         p.add_argument("name")
         p.add_argument("--pids", type=int, nargs="*", default=[])
         for k, v in DEFAULTS.items():
-            p.add_argument("--" + k, type=type(v))
+            # (bool("false") is True: an on/off setting is read as a word)
+            p.add_argument("--" + k, type=(lambda w: w.lower() in ("1", "true", "yes", "on")) if isinstance(v, bool) else type(v))
     sub.choices["teach"].add_argument("--from", dest="sources", nargs="+", required=True)
     sub.choices["teach"].add_argument("--top", type=int, default=300)
     sub.choices["clone"].add_argument("--passes", type=int, default=40)
