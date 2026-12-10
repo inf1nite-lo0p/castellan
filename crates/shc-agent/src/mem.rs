@@ -41,12 +41,17 @@ pub fn read_into(addr: u32, buf: &mut [u8]) -> bool {
         return true;
     }
     if let Some((lo, hi)) = data_bounds() {
-        if addr >= lo && (addr as u64 + buf.len() as u64) <= hi as u64 {
+        if inside(addr, buf.len(), lo, hi) {
             unsafe { std::ptr::copy_nonoverlapping(addr as usize as *const u8, buf.as_mut_ptr(), buf.len()) };
             return true;
         }
     }
     read_checked(addr, buf)
+}
+
+/// Whether all of [addr, addr + len) lies in [lo, hi) (counted in 64 bits: no wrap past 4 GB).
+fn inside(addr: u32, len: usize, lo: u32, hi: u32) -> bool {
+    addr >= lo && addr as u64 + len as u64 <= hi as u64
 }
 
 /// `read_into` through `ReadProcessMemory`: false, never a fault, where nothing is mapped.
@@ -306,5 +311,28 @@ mod tests {
         let zeros = std::hint::black_box(vec![0u8; MAX_HITS + 1024]);
         assert!(Candidates::scan(Ty::U8, 0, Area::All).is_err());
         drop(zeros);
+    }
+}
+
+#[cfg(test)]
+mod direct_read_tests {
+    use super::inside;
+
+    #[test]
+    fn only_a_range_wholly_inside_the_section_is_copied_directly() {
+        let (lo, hi) = (0x0058_C000u32, 0x0058_C000u32 + 25_256_796);
+        assert!(inside(lo, 4, lo, hi));
+        assert!(inside(hi - 4, 4, lo, hi));
+        assert!(inside(hi - 1, 1, lo, hi));
+        // Straddling or past the end, before the start, or straddling the start: the checked read.
+        assert!(!inside(hi - 3, 4, lo, hi));
+        assert!(!inside(hi - 1, 2, lo, hi));
+        assert!(!inside(hi, 1, lo, hi));
+        assert!(!inside(lo - 1, 1, lo, hi));
+        assert!(!inside(lo - 2, 4, lo, hi));
+        // No wrap: an address near 4 GB with a length that would wrap a 32-bit sum.
+        assert!(!inside(u32::MAX - 1, 4, lo, u32::MAX));
+        assert!(!inside(u32::MAX, 1, 0, u32::MAX));
+        assert!(!inside(lo, usize::MAX, lo, hi));
     }
 }
