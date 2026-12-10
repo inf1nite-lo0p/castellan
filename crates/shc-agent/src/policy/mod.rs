@@ -311,6 +311,8 @@ struct Stats {
     drops: BTreeMap<(i32, &'static str, i32, i32, i32, &'static str, &'static str), u64>,
     /// `policy dropwhy`: those searches made again `RECHECK_AFTER` ticks later: by why, (found, not).
     drops_later: BTreeMap<&'static str, (u64, u64)>,
+    /// `policy dropwhy`: deletes drawn and dropped, by (building kind, rule, the refusal).
+    delete_drops: BTreeMap<(i64, usize, String), u64>,
     skipped: u64,
     dropped: u64,
     /// Builds left out of the mask because their search is known to fail (`core::Failures`).
@@ -1841,9 +1843,17 @@ fn decide(l: &'static Layout, s: &mut State, player: u32) -> Option<String> {
         if let Act::Delete { t, which } = spec.acts[a] {
             // (The game's delete tool must take the building the rule picks; when it will not,
             // not offered again this decision.)
-            let ok = crate::hands::pick(l, player, spec.space.types[t].1, which).is_some_and(|id| crate::actions::delete_check(l, id).is_ok());
+            let kind = spec.space.types[t].1;
+            let ok = crate::hands::pick(l, player, kind, which).is_some_and(|id| crate::actions::delete_check(l, id).is_ok());
             if !ok {
                 mask[a] = false;
+                if DROP_WHY.load(Ordering::Relaxed) {
+                    let why = match crate::hands::pick(l, player, kind, which) {
+                        None => "no building picked".to_string(),
+                        Some(id) => crate::actions::delete_check(l, id).err().unwrap_or_default().replace(&id.to_string(), "N"),
+                    };
+                    *s.stats.delete_drops.entry((kind, which, why)).or_insert(0) += 1;
+                }
             }
             return ok;
         }
@@ -2720,6 +2730,7 @@ fn stats_json() -> String {
                 }
                 o.finish()
             })
+            .raw("delete_drops", &array(st.delete_drops.iter().map(|(k, n)| format!("[{},{},{},{}]", k.0, k.1, string(&k.2), n))))
             .raw("drops", &array(st.drops.iter().map(|(k, n)| format!("[{},{},{},{},{},{},{},{}]", k.0, string(k.1), k.2, k.3, k.4, string(k.5), string(k.6), n))))
             .int("known_failed", st.known_failed as i64)
             .int("nowhere", st.nowhere as i64)
