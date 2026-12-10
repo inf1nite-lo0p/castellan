@@ -114,6 +114,12 @@ def army_score(army):
     return float((army or {}).get("archers") or 0)
 
 
+def wealth_score(wealth, people):
+    """The wealth goal's score: √(wealth / the human's gold × people / 300) × 100. People count
+    without a limit (the user, 2026-12-10: the 300 limit of the gold-and-people rule is not here)."""
+    return round(100 * (max(float(wealth), 0.0) / S.HUMAN["no_rush"]["gold"] * max(float(people), 0.0) / S.PEOPLE_ENOUGH) ** 0.5, 2)
+
+
 def score_block(st):
     """How the run's score reads, for the console (settings.json "score", written when a run is
     made or resumed). The console only shows what is here and never decides by the goal's name,
@@ -144,14 +150,14 @@ def score_block(st):
                 "unit": "% of your people", "you": 100, "decimals": 2, "parts": [people, gold],
                 "live": {"times": 100, "terms": [{"of": "people", "per": hp}]}}
     if goal == "wealth":
-        you = round(100 * ((hg + HUMAN_GOODS) / hg) ** 0.5, 2)
+        you = wealth_score(hg + HUMAN_GOODS, hp)
         return {"kind": "wealth", "label": f"wealth score (you = {you:g})", "short": "wealth × people",
                 "long": f"People and wealth together, by the gold-and-people rule with wealth (his gold and the goods in his stores at the "
-                        f"game's selling prices) in place of gold: √(wealth / {hg:,} × min(people, {enough}) / {enough}) × 100. 100 is your "
-                        f"game's gold and people alone; with the {HUMAN_GOODS:,} of goods in your stores your game is {you:g}.",
+                        f"game's selling prices) in place of gold: √(wealth / {hg:,} × people / {enough}) × 100, people without a limit. Your "
+                        f"game ({hg:,} gold, {HUMAN_GOODS:,} of goods in its stores, {hp} people) is {you:g}.",
                 "unit": "% of your game's gold and people", "you": you, "decimals": 2,
                 "parts": [people, gold, {"key": "goods", "label": "goods value", "at": "wealth.goods"}],
-                "live": {"times": 100, "terms": [{"of": "wealth", "per": hg, "pow": 0.5}, both[1]],
+                "live": {"times": 100, "terms": [{"of": "wealth", "per": hg, "pow": 0.5}, {"of": "people", "per": enough, "pow": 0.5}],
                          "note": "the agent's state has no wealth (the goods in his stores at selling prices); with such a figure the tiles could count it"}}
     if st.get("army"):
         return {"kind": "army", "label": "horse archers", "short": "archers",
@@ -602,7 +608,7 @@ class Run:
         if self.st.get("goal") == "people":
             return people_score(res.people)
         if self.st.get("goal") == "wealth":
-            return S.value(res.gold + (res.wealth or {}).get("goods", 0), res.people)
+            return wealth_score(res.gold + (res.wealth or {}).get("goods", 0), res.people)
         return army_score(res.army) if self.st.get("army") else S.value(res.gold, res.people)
 
     def exam(self):
@@ -690,7 +696,7 @@ class Run:
             if self.st.get("goal") == "wealth":
                 # His score at each decision, by the same rule, from what he was shown there.
                 goods = g["obs"][:, self.spec["obs"].index("wealth:goods")] * 100000.0
-                at = [S.value(float(a) + float(b), int(c)) for a, b, c in zip(g["gold"], goods, g["people"])]
+                at = [wealth_score(float(a) + float(b), int(c)) for a, b, c in zip(g["gold"], goods, g["people"])]
                 g = {**g, "scores": np.append(np.array(at, dtype=np.float32), score)}
             mood = self.mood_of(seed) if kind in ("play", "branch") else None
             tag = {}
