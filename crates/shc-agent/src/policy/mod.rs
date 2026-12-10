@@ -195,6 +195,9 @@ struct Game {
     view: Option<view::Cache>,
     /// `policy layout on`: the walking searches, kept while no building record changes.
     layout: Option<layout::Cache>,
+    /// `policy view` or `layout on`: what both search (`land::Searched`), for the buildings and
+    /// walk bits of the last reading.
+    found: Option<crate::land::Searched>,
     /// `policy info on`: the decision interval (`policy every`), his last four moves (tick, kind),
     /// the tick of his last build, tax, rations and market move, the people at the last reading and
     /// the tick they last changed, the sites left by special type (with the buildings' signature).
@@ -254,6 +257,8 @@ struct Stats {
     view_parts: [u64; view::PARTS],
     /// Reading the walk bits (once a reading, for view, info and layout).
     walks_ns: u64,
+    /// `land::Searched` (the walks and scans the view and layout share).
+    found_ns: u64,
     read_ns: u64,
     /// `policy layout on`: readings, the ones that searched again, their time.
     layout_reads: u64,
@@ -478,7 +483,7 @@ fn read_town(l: &Layout, player: u32, spec: &Spec, game: &mut Game, r_home: i32,
 fn read_town_now(l: &Layout, player: u32, spec: &Spec, game: &mut Game, r_home: i32, stats: &mut Stats) -> (Town, Anchors, Vec<(i64, i32, i32)>) {
     let sp = &spec.space;
     if EXACT.load(Ordering::Acquire) {
-        (game.layout, game.sites, game.squares, game.view) = (None, None, None, None);
+        (game.layout, game.sites, game.squares, game.view, game.found) = (None, None, None, None, None);
     }
     let trees: Vec<(i32, i32)> = crate::nature::standing().into_iter().map(|(x, y)| (x as i32, y as i32)).collect();
     let b = own(l, player);
@@ -633,10 +638,17 @@ fn read_town_now(l: &Layout, player: u32, spec: &Spec, game: &mut Game, r_home: 
     let t0 = Instant::now();
     let walks = (sp.view || sp.info || sp.layout).then(crate::land::Walks::read);
     stats.walks_ns += t0.elapsed().as_nanos() as u64;
-    if let (true, Some(walks)) = (sp.view, &walks) {
+    // (What the view and layout both search: made again when the buildings or walk bits change.)
+    let key = walks.as_ref().filter(|_| sp.view || sp.layout).map(|w| (layout::signature(l), w.key()));
+    if let (Some(key), Some(walks)) = (key, &walks) {
         let t0 = Instant::now();
-        let sig = layout::signature(l);
-        view::read(l, player, sp, &mut game.view, sig, walks, &anchors, &trees, &mut t, &mut stats.view_parts);
+        crate::land::Searched::refresh(&mut game.found, l, player as i64, key, walks, sp.layout, sp.view);
+        stats.found_ns += t0.elapsed().as_nanos() as u64;
+    }
+    if let (true, Some(walks), Some(key)) = (sp.view, &walks, key) {
+        let t0 = Instant::now();
+        let found = game.found.as_ref().expect("made above");
+        view::read(l, player, sp, &mut game.view, key, walks, found, &anchors, &trees, &mut t, &mut stats.view_parts);
         stats.view_ns += t0.elapsed().as_nanos() as u64;
     }
     if let (true, Some(walks)) = (sp.info, &walks) {
@@ -649,7 +661,8 @@ fn read_town_now(l: &Layout, player: u32, spec: &Spec, game: &mut Game, r_home: 
     if let (true, Some(walks)) = (sp.layout, &walks) {
         let t0 = Instant::now();
         t.gap_now = game.gap as i64;
-        stats.layout_searches += layout::read(l, player, &anchors, &mut game.layout, &mut t, walks) as u64;
+        let found = game.found.as_ref().expect("made above");
+        stats.layout_searches += layout::read(l, player, &anchors, &mut game.layout, &mut t, walks, found) as u64;
         stats.layout_ns += t0.elapsed().as_nanos() as u64;
         stats.layout_reads += 1;
     }
@@ -2487,6 +2500,7 @@ fn stats_json() -> String {
             .int("read_us", (st.read_ns / 1000) as i64)
             .int("view_us", (st.view_ns / 1000) as i64)
             .int("walks_us", (st.walks_ns / 1000) as i64)
+            .int("found_us", (st.found_ns / 1000) as i64)
             .raw("view_parts_us", &format!("[{}]", st.view_parts.iter().map(|n| (n / 1000).to_string()).collect::<Vec<_>>().join(",")))
             .int("max_decide_us", (st.max_decide_ns / 1000) as i64)
             .int("searches", st.searches as i64)

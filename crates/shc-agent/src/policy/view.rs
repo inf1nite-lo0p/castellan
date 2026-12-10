@@ -39,7 +39,6 @@ const PILE: i64 = 10;
 const GRANARY: i64 = 19;
 const ARMORY: i64 = 11;
 const CAMPFIRE: i64 = 55;
-const KEEP: i64 = 41;
 
 /// A leg of a workplace's round: to the nearest standing tree, stone, or store of a kind.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -64,8 +63,10 @@ pub fn legs(ty: i32) -> &'static [Leg] {
 
 /// What is searched again only when what it comes from changes (`policy exact on` throws it all
 /// away before every reading, to check that):
-/// * the walks from the stores, the stone ground, the campfire and the keep, and his workplaces'
-///   access tiles: when a building record or a walk bit changes (`key`);
+/// * the walks from the stores, the stone ground and the campfire, and his workplaces' access
+///   tiles: when a building record or a walk bit changes (`key`; the walk from the keep, those
+///   from the piles and granaries when the layout is on, the footprints and the stone ground are
+///   `land::Searched`'s, made for the same key);
 /// * the straight distances from the stores and the stone ground: when those tiles change;
 /// * the walks from the standing trees: when the trees, the walks or the woodcutters' tiles change.
 /// The walks from the stores, stone and campfire stop once every tile they are asked about (the
@@ -75,12 +76,12 @@ pub struct Cache {
     key: (u64, u64),
     walks: Walks,
     open: Walks,
-    /// Steps from the stores (by kind) and from the stone ground, to the tiles asked about.
+    /// Steps from the stores (by kind; not those `land::Searched` has) and from the stone ground,
+    /// to the tiles asked about.
     steps: BTreeMap<i64, Vec<i32>>,
     stone_steps: Vec<i32>,
-    /// Steps from the campfire to every workplace's access tiles; from the keep to every tile.
+    /// Steps from the campfire to every workplace's access tiles.
     fire: Vec<i32>,
-    keep: Vec<i32>,
     /// Straight distances from each store kind's tiles and the stone ground, with those tiles.
     straight: BTreeMap<i64, (Vec<(i32, i32)>, Vec<i32>)>,
     stone: (Vec<(i32, i32)>, Vec<i32>),
@@ -98,23 +99,12 @@ fn idx(x: i32, y: i32) -> usize {
     (y * SIZE + x) as usize
 }
 
-/// The access tiles of each footprint (records `ids`), from the map's building layer.
-fn access_of(walks: &Walks, ids: &BTreeMap<u32, (i64, i64, i64)>) -> BTreeMap<u32, (i64, i64, i64, Vec<usize>)> {
-    let mut foot: BTreeMap<u32, Vec<(i32, i32)>> = BTreeMap::new();
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            if land::on_map(x, y) {
-                let id = land::building_at(x, y);
-                if id > 0 && ids.contains_key(&(id as u32)) {
-                    foot.entry(id as u32).or_default().push((x, y));
-                }
-            }
-        }
-    }
+/// The access tiles of each footprint (records `ids`), from the map's building layer (`found`).
+fn access_of(walks: &Walks, found: &land::Searched, ids: &BTreeMap<u32, (i64, i64, i64)>) -> BTreeMap<u32, (i64, i64, i64, Vec<usize>)> {
     let mut out = BTreeMap::new();
     for (&id, &(kind, x, y)) in ids {
         let mut acc: Vec<usize> = Vec::new();
-        for &(fx, fy) in foot.get(&id).map_or(&[][..], |v| &v[..]) {
+        for &(fx, fy) in found.foot_of(id as i64) {
             for dy in -1..=1 {
                 for dx in -1..=1 {
                     let (u, v) = (fx + dx, fy + dy);
@@ -148,6 +138,15 @@ fn workplaces(l: &Layout, player: u32) -> BTreeMap<u32, (i64, i64, i64)> {
         .collect()
 }
 
+/// A store kind's place in `land::Searched`'s walks from the stores (piles 0, granaries 1).
+fn store_slot(kind: i64) -> Option<usize> {
+    match kind {
+        PILE => Some(0),
+        GRANARY => Some(1),
+        _ => None,
+    }
+}
+
 /// The tiles of every workplace whose type's round has `leg`.
 fn wanted_for(sp: &Space, access: &BTreeMap<u32, (i64, i64, i64, Vec<usize>)>, leg: Leg) -> Vec<usize> {
     let kinds: Vec<i64> = work_types(sp).into_iter().filter(|&i| legs(sp.types[i].0).contains(&leg)).map(|i| sp.types[i].1).collect();
@@ -155,38 +154,34 @@ fn wanted_for(sp: &Space, access: &BTreeMap<u32, (i64, i64, i64, Vec<usize>)>, l
 }
 
 /// Bring `cache` up to date for this reading (see `Cache`).
-fn refresh(l: &Layout, player: u32, sp: &Space, cache: &mut Option<Cache>, sig: u64, walks: &Walks) {
+fn refresh(l: &Layout, player: u32, sp: &Space, cache: &mut Option<Cache>, key: (u64, u64), walks: &Walks, found: &land::Searched) {
     let p = player as i64;
-    let key = (sig, walks.key());
     if cache.as_ref().is_some_and(|c| c.key == key) {
         return;
     }
-    let old = cache.take();
+    let mut old = cache.take();
     let open = old.as_ref().map_or_else(Walks::open, |c| c.open.clone());
-    let access = access_of(walks, &workplaces(l, player));
+    let access = access_of(walks, found, &workplaces(l, player));
     let mut steps = BTreeMap::new();
     let mut straight = BTreeMap::new();
     for kind in [PILE, GRANARY, ARMORY] {
-        let src = land::sources_of(l, p, kind);
-        steps.insert(kind, land::bfs_until(walks, &src, &wanted_for(sp, &access, Leg::Store(kind))));
-        let kept = old.as_ref().and_then(|c| c.straight.get(&kind)).filter(|k| k.0 == src).map(|k| k.1.clone());
+        let src = match store_slot(kind) {
+            Some(k) => found.src[k + 1].clone(),
+            None => land::sources_of(l, p, kind),
+        };
+        if store_slot(kind).is_none() || found.stores.is_none() {
+            steps.insert(kind, land::bfs_until(walks, &src, &wanted_for(sp, &access, Leg::Store(kind))));
+        }
+        let kept = old.as_mut().and_then(|c| c.straight.remove(&kind)).filter(|k| k.0 == src).map(|k| k.1);
         let d = kept.unwrap_or_else(|| land::bfs_on(&open, &src));
         straight.insert(kind, (src, d));
     }
-    let mut stone_tiles = Vec::new();
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            if land::on_map(x, y) && land::flags(x, y) as u32 & land::F_STONE != 0 {
-                stone_tiles.push((x, y));
-            }
-        }
-    }
+    let stone_tiles = found.stone.clone().unwrap_or_default();
     let stone_steps = land::bfs_until(walks, &stone_tiles, &wanted_for(sp, &access, Leg::Stone));
-    let kept = old.as_ref().filter(|c| c.stone.0 == stone_tiles).map(|c| c.stone.1.clone());
+    let kept = old.as_mut().filter(|c| c.stone.0 == stone_tiles).map(|c| std::mem::take(&mut c.stone.1));
     let stone_straight = kept.unwrap_or_else(|| land::bfs_on(&open, &stone_tiles));
     let all: Vec<usize> = access.values().flat_map(|a| a.3.iter().copied()).collect();
     let fire = land::bfs_until(walks, &land::sources_of(l, p, CAMPFIRE), &all);
-    let keep = land::bfs_on(walks, &land::sources_of(l, p, KEEP));
     // (The tree walks' straight distances do not depend on the walk bits: kept for the next look.)
     let trees = old.and_then(|c| c.trees).map(|(tr, want, _, straight)| (tr, want, Vec::new(), straight));
     *cache = Some(Cache {
@@ -196,7 +191,6 @@ fn refresh(l: &Layout, player: u32, sp: &Space, cache: &mut Option<Cache>, sig: 
         steps,
         stone_steps,
         fire,
-        keep,
         straight,
         stone: (stone_tiles, stone_straight),
         access,
@@ -308,14 +302,14 @@ pub fn picture(ax: i32, ay: i32, tile: impl Fn(i32, i32) -> [bool; 5], traffic: 
 
 /// Read everything into `t.view`, in `names`' order. Game thread.
 #[allow(clippy::too_many_arguments)]
-pub fn read(l: &Layout, player: u32, sp: &Space, cache: &mut Option<Cache>, sig: u64, walks: &Walks, anchors: &[Option<(i32, i32)>], trees: &[(i32, i32)], t: &mut Town, prof: &mut [u64; PARTS]) {
+pub fn read(l: &Layout, player: u32, sp: &Space, cache: &mut Option<Cache>, key: (u64, u64), walks: &Walks, found: &land::Searched, anchors: &[Option<(i32, i32)>], trees: &[(i32, i32)], t: &mut Town, prof: &mut [u64; PARTS]) {
     let mut clock = std::time::Instant::now();
     let mut lap = |k: usize| {
         let now = std::time::Instant::now();
         prof[k] += (now - clock).as_nanos() as u64;
         clock = now;
     };
-    refresh(l, player, sp, cache, sig, walks);
+    refresh(l, player, sp, cache, key, walks, found);
     lap(0);
     let wt = work_types(sp);
     // ---- the round trips ----
@@ -346,7 +340,10 @@ pub fn read(l: &Layout, player: u32, sp: &Space, cache: &mut Option<Cache>, sig:
         let (a, b): (&[i32], &[i32]) = match leg {
             Leg::Trees => (tree_steps, tree_straight),
             Leg::Stone => (&c.stone_steps, &c.stone.1),
-            Leg::Store(k) => (c.steps.get(&k)?, &c.straight.get(&k)?.1),
+            Leg::Store(k) => {
+                let from_found = store_slot(k).and_then(|i| found.stores.as_ref().map(|s| &s[i][..]));
+                (from_found.or_else(|| c.steps.get(&k).map(|v| &v[..]))?, &c.straight.get(&k)?.1)
+            }
         };
         Some((least(a, acc)?, least(b, acc)?))
     };
@@ -400,8 +397,11 @@ pub fn read(l: &Layout, player: u32, sp: &Space, cache: &mut Option<Cache>, sig:
     }
     let traffic = crate::nature::traffic_window(t.tick, WINDOW).unwrap_or_default();
     let tr = |x: i32, y: i32| if (0..SIZE).contains(&x) && (0..SIZE).contains(&y) { traffic.get(idx(x, y)).copied().unwrap_or(0) as i64 } else { 0 };
-    let crowd_max = traffic.iter().copied().max().unwrap_or(0) as i64;
-    let crowd_tiles = traffic.iter().filter(|&&n| n >= CROWD).count() as i64;
+    let (mut crowd_max, mut crowd_tiles) = (0i64, 0i64);
+    for &n in &traffic {
+        crowd_max = crowd_max.max(n as i64);
+        crowd_tiles += (n >= CROWD) as i64;
+    }
     // To work: steps from the campfire to the workplaces short of workers.
     let (mut sum, mut n) = (0i64, 0i64);
     for (&id, (_, _, _, acc)) in &c.access {
@@ -472,7 +472,7 @@ pub fn read(l: &Layout, player: u32, sp: &Space, cache: &mut Option<Cache>, sig:
         let walkable = c.walks.at(x, y) != 0;
         let tree = standing.contains(&(x, y));
         let free = b == 0 && walkable && !tree && land::flags(x, y) as u32 & rock == 0;
-        [mine, (b > 0 && !mine) || (b == 0 && !walkable), tree, free, c.keep[idx(x, y)] >= 0]
+        [mine, (b > 0 && !mine) || (b == 0 && !walkable), tree, free, found.keep[idx(x, y)] >= 0]
     };
     for a in anchors_of(sp) {
         match anchors.get(a).copied().flatten() {

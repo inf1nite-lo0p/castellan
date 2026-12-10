@@ -1447,23 +1447,38 @@ pub fn choose_joint(lp: &[f64], u: Option<f64>) -> Option<usize> {
     }
 }
 
-/// One dense layer read from `p` at `at`: W [out][in] then b [out].
+/// One dense layer read from `p` at `at`: W [out][in] then b [out]. Each output is its bias plus
+/// w x input by input in order (`layer_before`), the same sums in the same order: only eight
+/// outputs are summed side by side, so that one's additions need not wait on another's.
 fn layer(p: &[f32], at: &mut usize, x: &[f32], out: usize, tanh: bool) -> Vec<f32> {
+    const K: usize = 8;
     let n = x.len();
     let w = &p[*at..*at + out * n];
     let b = &p[*at + out * n..*at + out * n + out];
     *at += out * n + out;
-    (0..out)
-        .map(|j| {
-            let row = &w[j * n..(j + 1) * n];
-            let s = row.iter().zip(x).fold(b[j], |s, (w, x)| s + w * x);
-            if tanh {
-                s.tanh()
-            } else {
-                s
+    let mut v = Vec::with_capacity(out);
+    let mut j = 0;
+    while j + K <= out {
+        let rows: [&[f32]; K] = std::array::from_fn(|r| &w[(j + r) * n..(j + r + 1) * n]);
+        let mut s: [f32; K] = std::array::from_fn(|r| b[j + r]);
+        for (i, &xi) in x.iter().enumerate() {
+            for r in 0..K {
+                s[r] += rows[r][i] * xi;
             }
-        })
-        .collect()
+        }
+        v.extend_from_slice(&s);
+        j += K;
+    }
+    for j in j..out {
+        let row = &w[j * n..(j + 1) * n];
+        v.push(row.iter().zip(x).fold(b[j], |s, (w, x)| s + w * x));
+    }
+    if tanh {
+        for s in v.iter_mut() {
+            *s = s.tanh();
+        }
+    }
+    v
 }
 
 // ---- random numbers and sampling ----
@@ -3083,6 +3098,64 @@ mod tests {
             out.extend_from_slice(&(sc.choose(&mask, Some(0.5)).map_or(-1, |a| a as i32)).to_le_bytes());
         }
         std::fs::write(p.join("out.bin"), out).unwrap();
+    }
+
+    /// The layer as it was written before: one output at a time.
+    fn layer_before(p: &[f32], at: &mut usize, x: &[f32], out: usize, tanh: bool) -> Vec<f32> {
+        let n = x.len();
+        let w = &p[*at..*at + out * n];
+        let b = &p[*at + out * n..*at + out * n + out];
+        *at += out * n + out;
+        (0..out)
+            .map(|j| {
+                let row = &w[j * n..(j + 1) * n];
+                let s = row.iter().zip(x).fold(b[j], |s, (w, x)| s + w * x);
+                if tanh {
+                    s.tanh()
+                } else {
+                    s
+                }
+            })
+            .collect()
+    }
+
+    fn noise(n: usize, seed: u64) -> Vec<f32> {
+        let mut r = Rng(seed);
+        // (Spread over many sizes, zeros and signs among them, so that rounding shows.)
+        (0..n).map(|i| if i % 7 == 0 { 0.0 } else { ((r.next_f64() - 0.5) * 2f64.powi((i % 23) as i32 - 11)) as f32 }).collect()
+    }
+
+    #[test]
+    fn the_layer_side_by_side_gives_every_output_bit_for_bit_as_before() {
+        for (n, out) in [(2533, 256), (256, 1023), (13, 7), (9, 8), (1, 17), (5, 0)] {
+            let p = noise(out * n + out, n as u64 * 31 + out as u64);
+            let x = noise(n, 7 + n as u64);
+            for tanh in [false, true] {
+                let (mut a, mut b) = (0, 0);
+                let (now, before) = (layer(&p, &mut a, &x, out, tanh), layer_before(&p, &mut b, &x, out, tanh));
+                assert_eq!(a, b);
+                assert_eq!(now.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), before.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), "{n} -> {out}");
+            }
+        }
+    }
+
+    /// (`cargo test layer_timing -- --ignored --nocapture`: the run's first layer.)
+    #[test]
+    #[ignore]
+    fn layer_timing() {
+        let (n, out) = (2533, 256);
+        let p = noise(out * n + out, 1);
+        let x = noise(n, 2);
+        let t = std::time::Instant::now();
+        for _ in 0..50 {
+            std::hint::black_box(layer_before(&p, &mut 0, &x, out, true));
+        }
+        let a = t.elapsed() / 50;
+        let t = std::time::Instant::now();
+        for _ in 0..50 {
+            std::hint::black_box(layer(&p, &mut 0, &x, out, true));
+        }
+        println!("before {:?} now {:?}", a, t.elapsed() / 50);
     }
 }
 
