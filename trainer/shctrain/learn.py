@@ -261,12 +261,17 @@ def batch(games, critic, device="cpu", curiosity=None, weight=0.0, lam=0.95):
     gold, people and end, scores [T + 1]. A game may have a mood [G] (Policy.logits): the set then
     has "mood" [n, G] (zeros for a game without).
     curiosity, weight: each decision's reward also gets weight x the bonus of the town it led to
-    (the next decision's; the last decision gets none)."""
+    (the next decision's; the last decision gets none).
+    A game may say learn_from (a branch game, rl.py: one decision was forced): its decisions
+    before that one are not learned from. The set then has "use" [n] (1 learned from, 0 not), which
+    improve() and explained() read; without any such game it has no "use" and nothing changes."""
     f = lambda a: torch.as_tensor(a, dtype=torch.float32)
     out = {k: [] for k in ("obs", "mask", "action", "logp", "adv", "ret")}
     width = max([len(g["mood"]) for g in games if g.get("mood") is not None], default=0)
     if width:
         out["mood"] = []
+    if any(g.get("learn_from") is not None for g in games):
+        out["use"] = []
     for g in games:
         obs = f(g["obs"])
         mood = None
@@ -280,7 +285,13 @@ def batch(games, critic, device="cpu", curiosity=None, weight=0.0, lam=0.95):
         rew = rewards_of(g["scores"]) if "scores" in g else rewards(g["gold"], g["people"], *g["end"])
         if curiosity is not None and weight and len(obs) > 1:
             rew[:-1] += weight * curiosity.bonus(obs[1:].to(device)).cpu()
+        # (The advantages are those of the whole game, the forced decision and the ones before it
+        # included: each looks only forward, so those after it are their ordinary values.)
         adv, ret = advantages(rew, val, lam=lam)
+        if "use" in out:
+            use = torch.ones(len(obs))
+            use[:g.get("learn_from") or 0] = 0.0
+            out["use"].append(use)
         for k, v in (("obs", obs), ("mask", f(g["mask"])), ("action", torch.as_tensor(g["action"], dtype=torch.long)),
                      ("logp", f(g["logp"])), ("adv", adv), ("ret", ret)):
             out[k].append(v)
@@ -337,8 +348,14 @@ def improve(policy, critic, opt, b, epochs=10, size=512, clip=0.2, entropy=0.01,
     vopt: the value network's own optimiser. With it the value network learns apart from the
     policy (opt then holds the policy alone): it is not undone with the policy's step and goes
     on for all the passes after the policy has stopped. Without it one optimiser holds both
-    and both stop together. Returns what happened, for the log."""
+    and both stop together. Returns what happened, for the log.
+    A set with "use" (batch: branch games) is learned from only where use is 1: the decisions
+    before a forced one, and the forced one, are left out of everything here (the policy's and
+    the value network's steps, the advantages' scale, the distance measure)."""
     import copy
+    if "use" in b:
+        keep = b["use"] > 0.5
+        b = {k: v[keep] for k, v in b.items() if k != "use"}
     n = len(b["obs"])
     adv = (b["adv"] - b["adv"].mean()) / (b["adv"].std() + 1e-8)
     info, steps, moved, over, halved = {}, 0, 0.0, False, 0
@@ -429,6 +446,9 @@ def improve(policy, critic, opt, b, epochs=10, size=512, clip=0.2, entropy=0.01,
 
 def explained(b, critic):
     """How much of the spread of the games' returns the value network explains (1: all, 0: none)."""
+    if "use" in b:      # (as improve: only the decisions learned from)
+        keep = b["use"] > 0.5
+        b = {k: v[keep] for k, v in b.items() if k != "use"}
     with torch.no_grad():
         v = critic(b["obs"], b.get("mood") if getattr(critic, "extra", 0) else None)
     var = b["ret"].var()

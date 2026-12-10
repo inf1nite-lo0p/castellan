@@ -54,7 +54,13 @@ DEFAULTS = {"every": 100, "home": 100, "hidden": 256, "games": 128, "lr": 3e-4, 
             "goal": "", "warm": 0, "rest": 0, "layout": False,
             # norm: his networks read each input levelled (less its usual value, over its usual
             # spread, taken from his own games each round: learn.Scaled); the agent's file is unchanged.
-            "norm": False}
+            "norm": False,
+            # branches: each round N more games, each a game of the round played again with one
+            # decision forced by the neutral rule (branch.pick; runs/research/counterfactual-rollouts.md,
+            # "use B"): practice in towns he seldom reaches. Only the decisions after the forced one
+            # are learned from; the games stay out of the round's scores (0: none, as before).
+            "branches": 0}
+FLAG_FORCED, FLAG_FORCE_NOT_POSSIBLE = 8, 16      # record flags (the agent's core.rs)
 POST = 86               # the mercenary post (kind 8, 10 wood; trainer/atlas/mechanics/troops.md)
 BUILD_ANCHORS = 8
 
@@ -84,14 +90,23 @@ def army_score(army):
 
 def game(path):
     """A record file as arrays: obs [T, D], mask [T, N] (1 possible), action, logp, gold, people,
-    tick, source, accepted, code, x, y, flags; and the header."""
+    tick, source, accepted, code, x, y, flags, forced (the decision `policy force` took: not a
+    draw) and force_not_possible (the forced action could not be taken there: drawn as usual); and
+    the header."""
     h, c = P.columns(path)
     n, d, a = c["n"], h["n_obs"], h["n_act"]
     mask = np.unpackbits(np.frombuffer(c["mask"], dtype=np.uint8).reshape(n, -1), axis=1, bitorder="little")[:, :a]
     out = {k: np.asarray(c[k]) for k in ("tick", "gold", "people", "action", "source", "accepted", "code", "x", "y", "flags", "dropped")}
     out.update(obs=np.asarray(c["obs"], dtype=np.float32).reshape(n, d), mask=mask.astype(np.float32),
                logp=np.asarray(c["logp"], dtype=np.float32), n=n)
+    out.update(forced=(out["flags"] & FLAG_FORCED) != 0, force_not_possible=(out["flags"] & FLAG_FORCE_NOT_POSSIBLE) != 0)
     return h, out
+
+
+def forced_at(g):
+    """The decision a record says was forced (None: none); whether a force was not possible."""
+    at = np.flatnonzero(g["forced"])
+    return (int(at[0]) if len(at) else None), bool(g["force_not_possible"].any())
 
 
 def what_it_did(spec, g):
@@ -301,6 +316,37 @@ class Run:
         self.base = open(self.weights, "rb").read()
         jobs = [("greedy", self.round, os.path.join(self.dir, "rec", f"r{self.round:05d}-greedy.rec"))][:greedy]
         jobs += [("play", self.st["seed"] * 1_000_000 + self.games + i, os.path.join(self.dir, "rec", f"g{self.games + i:07d}.rec")) for i in range(n)]
+        played = self.play_jobs(jobs)
+        if self.st.get("branches"):
+            played += self.branch_jobs(played, self.st["branches"])
+        return played
+
+    def branch_jobs(self, played, n):
+        """n branch games of this round's games (played): each one of them, drawn uniformly, played
+        again (the same seed, the same weights and mood) with one decision forced by the neutral
+        rule (branch.pick: K uniform over the game's decisions, the move from what its record says
+        was possible at K). The game being the same up to K, what was possible at K is the same,
+        so the force can be taken (a build may still find no tile: "force not possible", and the
+        game is not learned from). After K the random stream starts afresh (reseed): his own play
+        from the new town, not a copy of the old game's draws. [(kind, seed, record, result)]"""
+        from . import branch as B
+        done = [(seed, rec) for kind, seed, rec, res in played if kind == "play" and res is not None]
+        if not done:
+            return []
+        rng = np.random.default_rng([self.st["seed"], self.round, 11])
+        self.forced = {}        # (record path -> what was forced; read by learn_round)
+        jobs = []
+        for i in range(n):
+            seed, rec = done[int(rng.integers(len(done)))]
+            _, g = game(rec)
+            k, a = B.pick(g, self.spec["actions"], rng)
+            if a is None:
+                continue
+            path = os.path.join(self.dir, "rec", f"b{self.round:05d}-{i:03d}.rec")
+            reseed = B.reseed_of(seed, k, a)
+            self.forced[path] = {"of": int(os.path.basename(rec)[1:8]), "k": k, "tick": int(g["tick"][k]), "a": int(a), "action": self.spec["actions"][a],
+                                 "drawn": self.spec["actions"][int(g["action"][k])], "reseed": reseed}
+            jobs.append(("branch", seed, path, (k, a, reseed)))
         return self.play_jobs(jobs)
 
     def play_jobs(self, jobs):
@@ -310,14 +356,17 @@ class Run:
             got = []
             while True:
                 try:
-                    kind, seed, rec = todo.pop(0)
+                    job = todo.pop(0)
                 except IndexError:
                     return got
+                kind, seed, rec = job[:3]
+                force = job[3] if len(job) > 3 else None       # (a branch game: (K, A, reseed))
                 for attempt in range(3):
                     try:
-                        mood = self.mood_of(seed) if kind == "play" else None
+                        mood = self.mood_of(seed) if kind in ("play", "branch") else None
                         file = self.weights if mood is None else self.mood_weights(mood, os.path.join(self.dir, f"weights-{w.pid}.bin"))
-                        res, _ = PP.play_policy(w, file, rec, seed=seed, greedy=kind == "greedy", **({"end": E.END + self.st["rest"]} if self.st.get("rest") else {}))
+                        res, _ = PP.play_policy(w, file, rec, seed=seed, greedy=kind == "greedy", **({"end": E.END + self.st["rest"]} if self.st.get("rest") else {}),
+                                                **({"force": force} if force else {}))
                         got.append((kind, seed, rec, res))
                         if self.progress:       # (a sign of life for the console: a round's rows are written at its end)
                             try:
@@ -434,10 +483,21 @@ class Run:
                 goods = g["obs"][:, self.spec["obs"].index("wealth:goods")] * 100000.0
                 at = [S.value(float(a) + float(b), int(c)) for a, b, c in zip(g["gold"], goods, g["people"])]
                 g = {**g, "scores": np.append(np.array(at, dtype=np.float32), score)}
-            mood = self.mood_of(seed) if kind == "play" else None
-            if kind == "play":
-                games.append({**g, "end": (res.gold, res.people), "mood": mood})
-                if self.progress:
+            mood = self.mood_of(seed) if kind in ("play", "branch") else None
+            tag = {}
+            if kind == "branch":
+                # A branch game (branch_jobs): learned from after its forced decision only, and
+                # only when the record says that decision was the one forced.
+                info = self.forced.pop(rec)
+                at, impossible = forced_at(g)
+                ok = at == info["k"]
+                tag = {"branch": {**info, "forced": ok, "not_possible": impossible}}
+                if ok:
+                    games.append({**g, "end": (res.gold, res.people), "mood": mood, "learn_from": at + 1})
+            if kind in ("play", "branch"):
+                if kind == "play":
+                    games.append({**g, "end": (res.gold, res.people), "mood": mood})
+                if self.progress and kind == "play":
                     self.progress.write(f"{self.games},{int(time.time())},{score},{res.gold},{res.people},{int(max(g['people'].max(), res.people))},0,0,policy\n")
                 results[self.games] = res
                 extra = {}
@@ -453,7 +513,7 @@ class Run:
                              # dropped: builds he chose that had no ground and were chosen again
                              "dropped": int(g["dropped"].sum()),
                              "decisions": int(g["n"]), "did": int((g["action"] > 0).sum()), "refused": int(((g["action"] > 0) & (g["accepted"] == 0)).sum()),
-                             "genome": {"lanes": [], "timed": did}, "ops": ["policy"], "parent": None, **({"mood": True} if mood is not None else {}), **army,
+                             "genome": {"lanes": [], "timed": did}, "ops": ["branch" if tag else "policy"], "parent": None, **({"mood": True} if mood is not None else {}), **army, **tag,
                              **({"wealth": res.wealth} if self.st.get("goal") == "wealth" else {}), **extra})
                 self.games += 1
             else:
@@ -469,8 +529,10 @@ class Run:
         info = L.improve(self.policy, self.critic, self.opt, b, epochs=self.st["epochs"], size=self.st.get("batch", 4096), entropy=self.st["entropy"],
                          target_kl=-1.0 if self.round < self.st.get("warm", 0) else self.st.get("kl", 0.03), vopt=self.vopt)
         self.curious.learn(b["obs"])
-        scores = sorted(r["score"][0] for r in rows if "id" in r)
-        top = max((r for r in rows if "id" in r), key=lambda r: r["score"][0])
+        # (The round's figures, its best game and the safety net are his own games': no branch game.)
+        mine = [r for r in rows if "id" in r and "branch" not in r]
+        scores = sorted(r["score"][0] for r in mine)
+        top = max(mine, key=lambda r: r["score"][0])
         # The round's best game is kept as a replay; the best ever also as bot-NAME (what gives
         # the console the settings to play any game of the run).
         self.replay(top, results[top["id"]], f"{self.name}-r{self.round:04d}")
@@ -485,25 +547,31 @@ class Run:
                 # of all decisions, how many were "nothing"; and what a game that does nothing at all scores
                 "nothing": round(float((b["action"] == 0).float().mean()), 3), "idle_score": people_score(4) if self.st.get("goal") == "people" else 0.0 if self.st.get("army") else S.value(2999, 4),
                 # a game's moves: made, chosen but impossible (no ground: dropped and chosen again), refused by the game
-                "moves": round(float(np.mean([r["did"] for r in rows if "id" in r])), 1),
-                "dropped": round(float(np.mean([r["dropped"] for r in rows if "id" in r])), 1),
-                "refused": round(float(np.mean([r["refused"] for r in rows if "id" in r])), 2),
+                "moves": round(float(np.mean([r["did"] for r in mine])), 1),
+                "dropped": round(float(np.mean([r["dropped"] for r in mine])), 1),
+                "refused": round(float(np.mean([r["refused"] for r in mine])), 2),
                 # how much of what he learned from was the curiosity bonus (0: none of it)
                 "bonus_share": round(float((b["ret"] - plain["ret"]).abs().mean() / (b["ret"].abs().mean() + 1e-8)), 3),
                 # gold a game spent on buildings that cost gold; the spread of what he learned from
-                "gold_builds": round(float(np.mean([sum((self.space.types[st[1]].get("cost") or [0])[-1] for _, st in r["genome"]["timed"] if st[0] == "build") for r in rows if "id" in r])), 1),
+                "gold_builds": round(float(np.mean([sum((self.space.types[st[1]].get("cost") or [0])[-1] for _, st in r["genome"]["timed"] if st[0] == "build") for r in mine])), 1),
                 "adv_mean": round(float(b["adv"].mean()), 4), "adv_std": round(float(b["adv"].std()), 4),
                 **{k: round(v, 4) for k, v in info.items()}}
         if self.st.get("moods") and self.policy.moods():
             # His plain games and the games played in a mood, apart: the plain ones are what he is.
             for key, want in (("mean_plain", False), ("mean_mood", True)):
-                v = [r["score"][0] for r in rows if "id" in r and bool(r.get("mood")) == want]
+                v = [r["score"][0] for r in mine if bool(r.get("mood")) == want]
                 line[key] = round(float(np.mean(v)), 2) if v else None
         if self.st.get("army"):
-            arm = [r["army"] for r in rows if "id" in r]
-            line.update(gold=round(float(np.mean([r["score"][1] for r in rows if "id" in r]))), people=round(float(np.mean([r["score"][2] for r in rows if "id" in r])), 1),
+            arm = [r["army"] for r in mine]
+            line.update(gold=round(float(np.mean([r["score"][1] for r in mine]))), people=round(float(np.mean([r["score"][2] for r in mine])), 1),
                         post=round(float(np.mean([x["post"] for x in arm])), 3), idle=round(float(np.mean([x["idle"] or 0 for x in arm])), 1),
                         short={k: sum(x["short"] == k for x in arm) for k in ("post", "gold", "people")})
+        br = [r["branch"] for r in rows if "branch" in r]
+        if br:
+            # (branch games: how many, how many were forced as asked and learned from, their mean
+            # score beside the round's)
+            line["branches"] = {"n": len(br), "forced": sum(x["forced"] for x in br), "not_possible": sum(x["not_possible"] for x in br),
+                                "mean": round(float(np.mean([r["score"][0] for r in rows if "branch" in r])), 2)}
         try:
             now = self.drift()
             line["chance_gold_builds"] = round(sum(v for k, v in now.items() if k in self.gold_kinds()), 5)
