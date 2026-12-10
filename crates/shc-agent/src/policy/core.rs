@@ -95,6 +95,9 @@ pub struct Space {
     /// order) that get a `build T near high`; empty: off. Its builds and inputs are appended at the
     /// ends of the action and observation lists; off, both lists are as they were before it existed.
     pub high: Vec<usize>,
+    /// The army inputs (`policy army on`): `army:post`, `army:idle`, `army:archers`, appended
+    /// last (after `high`'s when both are on).
+    pub army: bool,
 }
 
 impl Space {
@@ -290,6 +293,25 @@ pub struct Town {
     pub high_free10: i64,
     pub high_free40: i64,
     pub high_own10: i64,
+
+    // ---- appended last, with `Space::army` only (army.rs) ----
+    /// A mercenary post of the player stands; peasants the recruit command would take now; the
+    /// game's people counter (peasants and workers: who could be made recruits once their
+    /// buildings sleep); the horse archers the player could hire now (`archers`).
+    pub army_post: bool,
+    pub army_idle: i64,
+    pub army_people: i64,
+    pub army_archers: i64,
+}
+
+/// Horse archers the player could hire now: as many as there are people who could be made
+/// recruits (peasants and workers), gold for at `price` each and room under the troop cap; 0
+/// without a mercenary post. (army.rs reads the parts.)
+pub fn archers(post: bool, people: i64, gold: i64, price: i64, room: i64) -> i64 {
+    if !post || price <= 0 {
+        return 0;
+    }
+    people.min(gold.max(0) / price).min(room).max(0)
 }
 
 /// The anchors that have a place of their own (all but `same`, whose place is per type).
@@ -400,6 +422,9 @@ pub fn obs_names(s: &Space) -> Vec<String> {
     if s.has_high() {
         v.extend(["anchor", "dist", "free10", "free40", "own10"].iter().map(|what| format!("{what}:{}", ANCHORS[A_HIGH])));
     }
+    if s.army {
+        v.extend(["army:post", "army:idle", "army:people", "army:archers"].iter().map(|n| n.to_string()));
+    }
     v
 }
 
@@ -431,7 +456,10 @@ fn slog(x: i64, cap: f64) -> f32 {
 /// pass 1 at 20 buildings and 50 workers).
 ///
 /// Last, with `Space::high`: `high` as the other anchors (exists, tiles from home / 100, free
-/// spots within 10 / 441 and 40 / 6561, own buildings within 10 / 50).
+/// spots within 10 / 441 and 40 / 6561, own buildings within 10 / 50). After them, with
+/// `Space::army`: a mercenary post stands 0 / 1, the peasants the recruit command would take / 1000,
+/// the people counter (peasants and workers) / 1000, the horse archers the player could hire / 1000
+/// (linear: x 1000 gives the counts back).
 pub fn observe(s: &Space, t: &Town) -> Vec<f32> {
     let mut v = Vec::with_capacity(19 + 4 * s.goods.len() + 2 * s.types.len() + 2);
     let per = |x: i64, d: f64| (x as f64 / d) as f32;
@@ -511,6 +539,12 @@ pub fn observe(s: &Space, t: &Town) -> Vec<f32> {
         v.push(per(t.high_free10, 441.0));
         v.push(per(t.high_free40, 6561.0));
         v.push(per(t.high_own10, 50.0));
+    }
+    if s.army {
+        v.push(t.army_post as u8 as f32);
+        v.push(per(t.army_idle, 1000.0));
+        v.push(per(t.army_people, 1000.0));
+        v.push(per(t.army_archers, 1000.0));
     }
     v
 }
@@ -1032,6 +1066,7 @@ mod tests {
             goods: vec![("wood".into(), 2), ("bread".into(), 10)],
             sleep: vec![1, 19],
             high: vec![],
+            army: false,
         }
     }
 
@@ -1465,6 +1500,7 @@ mod tests {
             goods: goods.iter().enumerate().map(|(i, g)| (g.to_string(), i as u32)).collect(),
             sleep: vec![1, 3, 4, 5, 7, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 26, 27, 30, 31, 32, 33, 34, 36, 37, 38, 62, 63, 65, 66, 70],
             high: vec![],
+            army: false,
         }
     }
 
@@ -1535,6 +1571,46 @@ mod tests {
         // No list: every type; a type not in the space: refused.
         assert_eq!(base.high_of(&[]).unwrap(), (0..48).collect::<Vec<_>>());
         assert!(base.high_of(&[54, 999]).is_err());
+    }
+
+    #[test]
+    fn the_army_inputs_come_last_after_high_s_and_read_back_exactly() {
+        // Off: the live run's lists, hash and observation.
+        let off = econ5();
+        assert_eq!(spec_of(&off).2, 2111560682);
+        let mut t = town(&off);
+        (t.army_post, t.army_idle, t.army_people, t.army_archers) = (true, 24, 130, 13);
+        assert_eq!(observe(&off, &t).len(), 709);
+        // On alone: four inputs after need_log, the actions as they were.
+        let on = Space { army: true, ..econ5() };
+        let (n, a, h) = spec_of(&on);
+        assert_eq!(&n[709..], ["army:post", "army:idle", "army:people", "army:archers"]);
+        assert_eq!(a, spec_of(&off).1);
+        assert_ne!(h, 2111560682);
+        let o = observe(&on, &t);
+        assert_eq!(o.len(), 713);
+        let back = |v: f32| (v * 1000.0).round();
+        assert_eq!((o[709], back(o[710]), back(o[711]), back(o[712])), (1.0, 24.0, 130.0, 13.0));
+        // With high: high's five, then the army's four.
+        let both = Space { army: true, high: vec![3, 20], ..econ5() };
+        let (n, a, _) = spec_of(&both);
+        assert_eq!(&n[709..], ["anchor:high", "dist:high", "free10:high", "free40:high", "own10:high", "army:post", "army:idle", "army:people", "army:archers"]);
+        assert_eq!(a.len(), 590);
+        assert_eq!(observe(&both, &t).len(), 718);
+    }
+
+    #[test]
+    fn horse_archers_are_the_least_of_people_gold_and_cap_room_and_none_without_a_post() {
+        assert_eq!(archers(true, 24, 58680, 80, 1160), 24);
+        assert_eq!(archers(true, 24, 1000, 80, 1160), 12); // 1000 / 80 = 12.5
+        assert_eq!(archers(true, 24, 79, 80, 1160), 0);
+        assert_eq!(archers(true, 24, 80, 80, 1160), 1);
+        assert_eq!(archers(true, 24, 58680, 80, 5), 5);
+        assert_eq!(archers(true, 24, -300, 80, 1160), 0);
+        assert_eq!(archers(true, 0, 58680, 80, 1160), 0);
+        assert_eq!(archers(true, 24, 58680, 80, -2), 0);
+        assert_eq!(archers(false, 24, 58680, 80, 1160), 0);
+        assert_eq!(archers(true, 24, 58680, 0, 1160), 0);
     }
 
     #[test]

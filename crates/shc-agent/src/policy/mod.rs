@@ -86,6 +86,14 @@ const OBS_GROUPS: [&str; 6] = ["types", "home_scan", "anchors", "trees", "people
 
 /// On or watching: the tick hook and the plan's actions call in.
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+/// `policy army on`: the army inputs in the next spec, and an `army` block in every snapshot
+/// (`army_on`). (An atomic: a snapshot runs while the policy's state may be locked.)
+static ARMY: AtomicBool = AtomicBool::new(false);
+
+/// Whether snapshots carry the `army` block (army.rs): `policy army on`.
+pub fn army_on() -> bool {
+    ARMY.load(Ordering::Acquire)
+}
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 
 struct Spec {
@@ -441,6 +449,10 @@ fn read_town(l: &Layout, player: u32, spec: &Spec, game: &mut Game, r_home: i32,
         ..Town::default()
     };
     detail::read(l, player, sp, game, r_home, &anchors, &trees, &mut t, stats);
+    if sp.army {
+        let a = crate::army::read(l, player);
+        (t.army_post, t.army_idle, t.army_people, t.army_archers) = (a.post, a.idle, a.people, a.archers);
+    }
     stats.reads += 1;
     (t, anchors, b)
 }
@@ -1493,6 +1505,7 @@ pub fn command(args: &[&str]) -> Result<String, String> {
                 if let Some(types) = with(|s| s.high.clone()) {
                     space.high = space.high_of(&types)?;
                 }
+                space.army = army_on();
                 let kinds: Vec<(i32, i64)> = space.types.clone();
                 let got = crate::gamethread::run(move || kinds.iter().map(|t| (t.0, t.1, crate::why::kind_of(l, t.0))).collect::<Vec<_>>())?;
                 if let Some(bad) = got.iter().find(|g| g.1 != g.2) {
@@ -1590,6 +1603,16 @@ pub fn command(args: &[&str]) -> Result<String, String> {
             with(|s| s.prefilter = on);
             Ok(status())
         }
+        Some("army") => {
+            let on = onoff(1)?;
+            // (As `policy high`: a spec already set is made again.)
+            ARMY.store(on, Ordering::Release);
+            let space = with(|s| s.spec.as_ref().filter(|sp| sp.space.army != on).map(|sp| Space { army: on, ..sp.space.clone() }));
+            if let Some(space) = space {
+                set_space(space);
+            }
+            Ok(status())
+        }
         Some("high") => {
             let on = onoff(1)?;
             let types: Vec<i32> = args[2..].iter().map(|a| a.parse().map_err(|_| format!("policy high off | on [TYPE...]: not a build type: {a:?}"))).collect::<Result<_, _>>()?;
@@ -1654,7 +1677,7 @@ pub fn command(args: &[&str]) -> Result<String, String> {
                 Ok(detail::spotcheck(l, player, home, r_home, ty, step))
             })?
         }
-        Some(o) => Err(format!("policy takes space, spec, load, every, until, seed, greedy, home, record, watch, on, off, prefilter, high, force, stats or spotcheck, not {o:?}")),
+        Some(o) => Err(format!("policy takes space, spec, load, every, until, seed, greedy, home, record, watch, on, off, prefilter, high, army, force, stats or spotcheck, not {o:?}")),
     }
 }
 
@@ -1776,6 +1799,7 @@ fn status() -> String {
             Some(types) if types.is_empty() => o.str("high", "all"),
             Some(types) => o.raw("high", &array(types.iter().map(|t| t.to_string()))),
         };
+        let o = o.bool("army", army_on());
         let o = match s.force {
             Some(f) => o.raw(
                 "force",
