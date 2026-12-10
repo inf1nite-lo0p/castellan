@@ -479,3 +479,41 @@ class MoodStepLeavesSpikesOut(MoodStep):
             did = run.mood_step()
         self.assertEqual(list(did["moved"]), ["build 2"])
         self.assertAlmostEqual(did["moved"]["build 2"][1], 6.0, delta=0.4)        # (the fit is held a little toward 0)
+
+
+@unittest.skipIf(torch is None, "torch is not installed here")
+class Elite(unittest.TestCase):
+    """Self-imitation: his best games' choices become more likely, inside the round's distance limit."""
+
+    def setup(self):
+        torch.manual_seed(3)
+        n = 9
+        p, c = L.Policy(6, n, 16), L.Critic(6, 16)
+        games = []
+        for i in range(6):
+            obs, mask = torch.randn(20, 6), torch.ones(20, n)
+            with torch.no_grad():
+                d = p.dist(obs, mask)
+                a = d.sample()
+            games.append({"obs": obs, "mask": mask, "action": a, "logp": d.log_prob(a), "scores": torch.zeros(21)})   # (no reward: PPO has nothing to say)
+        eo = torch.randn(40, 6)
+        elite = {"obs": eo, "mask": torch.ones(40, n), "action": torch.full((40,), 4), "w": torch.ones(40)}
+        return p, c, L.batch(games, c), elite
+
+    def chance(self, p, elite):
+        with torch.no_grad():
+            return p.dist(elite["obs"], elite["mask"]).log_prob(elite["action"]).mean().item()
+
+    def test_their_choices_become_more_likely_and_the_limit_holds(self):
+        p, c, b, elite = self.setup()
+        before = self.chance(p, elite)
+        info = L.improve(p, c, torch.optim.Adam(p.parameters(), 3e-3), b, epochs=4, size=32, target_kl=0.02, vopt=torch.optim.Adam(c.parameters(), 1e-3), elite=elite, elite_weight=1.0)
+        with_them = self.chance(p, elite) - before
+        self.assertLessEqual(info["kl"], 0.02)
+        self.assertIn("elite_logp", info)
+        # The same round without them: what the ordinary step alone does to those choices.
+        p, c, b, elite = self.setup()
+        info = L.improve(p, c, torch.optim.Adam(p.parameters(), 3e-3), b, epochs=4, size=32, target_kl=0.02, vopt=torch.optim.Adam(c.parameters(), 1e-3))
+        self.assertNotIn("elite_logp", info)
+        self.assertGreater(with_them, self.chance(p, elite) - before + 0.05)
+        self.assertGreater(with_them, 0.05)

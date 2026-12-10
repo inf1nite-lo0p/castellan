@@ -81,6 +81,12 @@ DEFAULTS = {"every": 100, "home": 100, "hidden": 256, "games": 128, "lr": 3e-4, 
             # small lean on a rarely chosen group never gives. From round mood_spikes_from on (so
             # an older game's mood is still what it was). 0: none.
             "mood_spikes": 0, "mood_spike": 0.0, "mood_spiky": 0.5, "mood_spikes_from": 0,
+            # elite: his own best games as a second teacher (self-imitation; 0: off). The best
+            # plain games of the last elite_rounds rounds (about the top twentieth, at most
+            # elite_games) are kept, and every learning step also makes their choices more likely,
+            # by this weight, each decision by how much better the game went from there than the
+            # value network expected. The round's distance limit (kl) holds the whole step.
+            "elite": 0.0, "elite_games": 48, "elite_rounds": 12,
             # beta: the count weight (with tree; learn.Policy, tree.py): 1 the number of moves a
             # kind has counts in full (as without it), 0 every kind of move starts alike.
             "beta": 1.0,
@@ -535,6 +541,33 @@ class Run:
         n = self.policy.moods()
         return mood_vector(seed, n, self.policy.kind.out_features, self.st, self.round) if n else None
 
+    def elite_set(self, games):
+        """His best plain games of the last rounds, with this round's (games: learn_round's),
+        as improve()'s elite: {"obs", "mask", "action", "w"}; None when there are none yet."""
+        if getattr(self, "elite_pool", None) is None:
+            self.elite_pool, self.elite_seen = [], []
+        since = self.round - int(self.st.get("elite_rounds", 12)) + 1
+        for g in games:
+            if g.get("mood") is None and g.get("learn_from") is None and "scores" in g:
+                self.elite_seen.append(self.round)
+                self.elite_pool.append((float(g["scores"][-1]), self.round, {k: np.asarray(g[k]) for k in ("obs", "mask", "action", "scores")}))
+        self.elite_seen = [r for r in self.elite_seen if r >= since]
+        keep = min(int(self.st.get("elite_games", 48)), max(4, len(self.elite_seen) // 20))
+        self.elite_pool = sorted((e for e in self.elite_pool if e[1] >= since), key=lambda e: -e[0])[:keep]
+        if not self.elite_pool:
+            return None
+        f = lambda a: torch.as_tensor(np.concatenate(a), dtype=torch.float32, device=self.device)
+        obs = f([e[2]["obs"] for e in self.elite_pool])
+        togo = f([(e[2]["scores"][-1] - e[2]["scores"][:-1]) / L.SCALE for e in self.elite_pool])
+        with torch.no_grad():
+            extra = getattr(self.critic, "extra", 0)
+            val = torch.cat([self.critic(o, torch.zeros(len(o), extra, device=self.device) if extra else None) for o in obs.split(8192)])
+        w = (togo - val).clamp(min=0.0)
+        w = (w / (w.mean() + 1e-8)).clamp(max=5.0)
+        self.elite_line = {"games": len(self.elite_pool), "from": len(self.elite_seen), "low": round(self.elite_pool[-1][0], 2), "mean": round(float(np.mean([e[0] for e in self.elite_pool])), 2)}
+        return {"obs": obs, "mask": f([e[2]["mask"] for e in self.elite_pool]), "w": w,
+                "action": torch.as_tensor(np.concatenate([e[2]["action"] for e in self.elite_pool]), dtype=torch.long, device=self.device)}
+
     def mood_slopes(self, games, ridge=1.0):
         """The score's slope along each group's lean, from mood games: games [(round, seed, score
         above the round's plain mean)]. -> (points a logit [n], z [n]); None with too few games."""
@@ -874,8 +907,13 @@ class Run:
         plain = L.batch(games, self.critic, self.device, lam=self.st.get("lam", 0.95))
         fit = L.explained(plain, self.critic)
         lap("batch")
+        elite = self.elite_set(games) if self.st.get("elite") else None
         info = L.improve(self.policy, self.critic, self.opt, b, epochs=self.st["epochs"], size=self.st.get("batch", 4096), entropy=self.st["entropy"],
-                         target_kl=-1.0 if self.round < self.st.get("warm", 0) else self.st.get("kl", 0.03), vopt=self.vopt)
+                         target_kl=-1.0 if self.round < self.st.get("warm", 0) else self.st.get("kl", 0.03), vopt=self.vopt,
+                         elite=elite, elite_weight=float(self.st.get("elite") or 0.0))
+        if elite is not None:
+            print(f"elite in round {self.round}: {self.elite_line}, their choices' weighted chance {info.get('elite_logp')}", flush=True)
+        del elite
         lap("improve")
         self.curious.learn(b["obs"])
         lap("curious")

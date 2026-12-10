@@ -384,7 +384,7 @@ HALVINGS = 4            # how often a round may halve its pace after a step that
 PIECE, KL_ROWS = 8192, 16384
 
 
-def improve(policy, critic, opt, b, epochs=10, size=512, clip=0.2, entropy=0.01, target_kl=0.03, vopt=None):
+def improve(policy, critic, opt, b, epochs=10, size=512, clip=0.2, entropy=0.01, target_kl=0.03, vopt=None, elite=None, elite_weight=0.0):
     """PPO on one batch of fresh games: many small steps over it (epochs passes in pieces of
     `size` decisions). The distance from the policy that played (measured over the whole
     batch) is checked after every step: the step that takes it past target_kl is undone, so a
@@ -395,6 +395,9 @@ def improve(policy, critic, opt, b, epochs=10, size=512, clip=0.2, entropy=0.01,
     policy (opt then holds the policy alone): it is not undone with the policy's step and goes
     on for all the passes after the policy has stopped. Without it one optimiser holds both
     and both stop together. Returns what happened, for the log.
+    elite, elite_weight: his own best recent games ({"obs", "mask", "action", "w"}: plain games,
+    w each decision's weight). Every policy step also makes their choices more likely, by
+    elite_weight x w (self-imitation; the same distance limit holds the whole step).
     A set with "use" (batch: branch games) is learned from only where use is 1: the decisions
     before a forced one, and the forced one, are left out of everything here (the policy's and
     the value network's steps, the advantages' scale, the distance measure)."""
@@ -465,6 +468,11 @@ def improve(policy, critic, opt, b, epochs=10, size=512, clip=0.2, entropy=0.01,
             gain = torch.min(ratio * adv[idx], ratio.clamp(1 - clip, 1 + clip) * adv[idx]).mean()
             ent = d.entropy().mean()
             loss = -gain - entropy * ent
+            if elite is not None and elite_weight:
+                j = torch.randint(len(elite["obs"]), (len(idx),), device=elite["obs"].device)
+                own = (elite["w"][j] * policy.dist(elite["obs"][j], elite["mask"][j]).log_prob(elite["action"][j])).mean()
+                loss = loss - elite_weight * own
+                info["elite_logp"] = own.item()
             if not vopt:
                 vloss = ((critic(b["obs"][idx], seen(idx)) - b["ret"][idx]) ** 2).mean()
                 loss = loss + 0.5 * vloss
