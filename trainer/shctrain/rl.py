@@ -35,13 +35,28 @@ from . import space as SPACE
 from .paths import RUNS
 
 DEFAULTS = {"every": 100, "home": 100, "hidden": 256, "games": 128, "lr": 3e-4, "entropy": 0.01,
-            "curiosity": 0.003, "epochs": 10, "batch": 512, "quiet": 0.9, "seed": 5, "kl": 0.01, "lam": 0.95, "tree": False}
+            "curiosity": 0.003, "epochs": 10, "batch": 512, "quiet": 0.9, "seed": 5, "kl": 0.01, "lam": 0.95, "tree": False,
+            # army: the goal is the horse archers he could hire at the end (the agent's `policy army`),
+            # and the mercenary post is in his list; high: types he may also build on cut-off high
+            # ground ("54,77"; "" none)
+            "army": False, "high": ""}
+POST = 86               # the mercenary post (kind 8, 10 wood; trainer/atlas/mechanics/troops.md)
 BUILD_ANCHORS = 8
 
 
-def the_space():
+def the_space(army=False):
     SPACE.TWINS = False
-    return SPACE.Space()
+    sp = SPACE.Space()
+    if army and POST not in sp.types:
+        sp.types[POST] = {"name": "Mercenary Post", "kind": 8, "size": 5, "cost": [10, 0, 0, 0, 0]}
+        sp.sites[POST] = sp.sites[77]       # (the marketplace's: the same footprint on ordinary ground)
+        sp.buildable.append(POST)
+    return sp
+
+
+def army_score(army):
+    """The army goal's score: the horse archers he could hire (0 without a post)."""
+    return float((army or {}).get("archers") or 0)
 
 
 def game(path):
@@ -100,12 +115,13 @@ class Run:
             self.st = {**DEFAULTS, **(settings or {})}
             json.dump(self.st, open(sp, "w"))
         print("settings:", self.st, flush=True)
-        self.space = the_space()
+        self.space = the_space(self.st.get("army"))
+        self.high = [int(t) for t in str(self.st.get("high") or "").split(",") if t]
         SPACE.HOME = None
         self.windows = [E.Window(p) for p in pids]
         self.spec = None
         for w in self.windows:
-            self.spec = PP.setup(w, self.space, every=self.st["every"], home=self.st["home"])
+            self.spec = PP.setup(w, self.space, every=self.st["every"], home=self.st["home"], army=bool(self.st.get("army")), high=self.high)
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
         sj = os.path.join(self.dir, "spec.json")
         self.was = json.load(open(sj)) if os.path.exists(sj) else None      # the lists the saved network was made for
@@ -265,12 +281,15 @@ class Run:
     # --- the exam: the same EXAM games (the same dice) for every version of him, never learned from ---
     EXAM, EXAM_EVERY, EXAM_SEED = 64, 4, 77_000_000
 
+    def score(self, res):
+        return army_score(res.army) if self.st.get("army") else S.value(res.gold, res.people)
+
     def exam(self):
         self.write_weights()
         d = os.path.join(self.dir, "exam")
         os.makedirs(d, exist_ok=True)
         got = self.play_jobs([("exam", self.EXAM_SEED + i, os.path.join(d, f"r{self.round:05d}-{i:03d}.rec")) for i in range(self.EXAM)])
-        sc = sorted((S.value(r.gold, r.people), r.gold, r.people) for _, _, _, r in got if r is not None)
+        sc = sorted((self.score(r), r.gold, r.people) for _, _, _, r in got if r is not None)
         if not sc:
             return None
         a = np.array(sc)
@@ -327,7 +346,17 @@ class Run:
             if res is None:
                 continue
             _, g = game(rec)
-            score = S.value(res.gold, res.people)
+            score = self.score(res)
+            army = {}
+            if self.st.get("army"):
+                # His score at each decision is the figure he was shown there; the end's is the game's.
+                at = g["obs"][:, self.spec["obs"].index("army:archers")] * 1000.0
+                g = {**g, "scores": np.append(np.round(at), score)}
+                a = res.army or {}
+                can = (a.get("gold") or 0) // max(a.get("price") or 80, 1)
+                army = {"army": {"archers": int(score), "post": int(bool(a.get("post"))), "idle": a.get("idle"), "people": a.get("people"), "gold": a.get("gold"),
+                                 # what held it back: no post, his gold, or his people
+                                 "short": "post" if not a.get("post") else ("gold" if can < (a.get("people") or 0) else "people")}}
             if kind == "play":
                 games.append({**g, "end": (res.gold, res.people)})
                 if self.progress:
@@ -346,7 +375,7 @@ class Run:
                              # dropped: builds he chose that had no ground and were chosen again
                              "dropped": int(g["dropped"].sum()),
                              "decisions": int(g["n"]), "did": int((g["action"] > 0).sum()), "refused": int(((g["action"] > 0) & (g["accepted"] == 0)).sum()),
-                             "genome": {"lanes": [], "timed": did}, "ops": ["policy"], "parent": None, **extra})
+                             "genome": {"lanes": [], "timed": did}, "ops": ["policy"], "parent": None, **army, **extra})
                 self.games += 1
             else:
                 rows.append({"round": self.round, "greedy": True, "score": [score, res.gold, res.people],
@@ -370,7 +399,7 @@ class Run:
                 "mean": round(float(np.mean(scores)), 2), "median": scores[len(scores) // 2], "top": top["score"], "greedy": greedy[0] if greedy else None,
                 "best": self.best, "value_fit": round(fit, 3),
                 # of all decisions, how many were "nothing"; and what a game that does nothing at all scores
-                "nothing": round(float((b["action"] == 0).float().mean()), 3), "idle_score": S.value(2999, 4),
+                "nothing": round(float((b["action"] == 0).float().mean()), 3), "idle_score": 0.0 if self.st.get("army") else S.value(2999, 4),
                 # a game's moves: made, chosen but impossible (no ground: dropped and chosen again), refused by the game
                 "moves": round(float(np.mean([r["did"] for r in rows if "id" in r])), 1),
                 "dropped": round(float(np.mean([r["dropped"] for r in rows if "id" in r])), 1),
@@ -381,6 +410,11 @@ class Run:
                 "gold_builds": round(float(np.mean([sum((self.space.types[st[1]].get("cost") or [0])[-1] for _, st in r["genome"]["timed"] if st[0] == "build") for r in rows if "id" in r])), 1),
                 "adv_mean": round(float(b["adv"].mean()), 4), "adv_std": round(float(b["adv"].std()), 4),
                 **{k: round(v, 4) for k, v in info.items()}}
+        if self.st.get("army"):
+            arm = [r["army"] for r in rows if "id" in r]
+            line.update(gold=round(float(np.mean([r["score"][1] for r in rows if "id" in r]))), people=round(float(np.mean([r["score"][2] for r in rows if "id" in r])), 1),
+                        post=round(float(np.mean([x["post"] for x in arm])), 3), idle=round(float(np.mean([x["idle"] or 0 for x in arm])), 1),
+                        short={k: sum(x["short"] == k for x in arm) for k in ("post", "gold", "people")})
         try:
             now = self.drift()
             line["chance_gold_builds"] = round(sum(v for k, v in now.items() if k in self.gold_kinds()), 5)
