@@ -15,7 +15,8 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::Value;
 
-use crate::data::score;
+use crate::names::commas;
+use crate::score::{self, Scale};
 use crate::story::{self, Setup, Story};
 
 /// Where the trainer's runs are, seen from Windows (the trainer runs in WSL).
@@ -63,7 +64,9 @@ pub struct FileRow {
     pub gold: i64,
     pub people: i64,
     pub peak: Option<i64>,
-    pub score: f64,
+    /// Its game's score on its run's scale: the run's log line's own once the index has the game,
+    /// until then the score the trainer wrote in the title, else the run's rule from gold and people.
+    pub score: Option<f64>,
     pub modified: SystemTime,
 }
 
@@ -86,6 +89,8 @@ pub struct GameRow {
     pub act: [i32; 2],
     /// Gold and people at each checkpoint (ticks 2,400, 4,800 ... 24,000; -1: not logged).
     pub checks: [[i32; 2]; CHECKS],
+    /// The run's parts beyond gold and people (`Scale::extra_parts`), as text ("-": not in the line).
+    pub extra: Box<[Box<str>]>,
 }
 
 /// Checkpoints in a game (summary.checks): every 2,400 ticks of 24,000.
@@ -95,7 +100,7 @@ pub const CHECK_TICKS: i64 = 2400;
 impl GameRow {
     /// A line that did not read: kept so it is not read again.
     fn blank(off: u64, len: u32) -> GameRow {
-        GameRow { id: -1, off, len, score: 0.0, gold: 0, people: 0, peak: 0, failed: 0, parent: -1, ops: "".into(), steps: -1, act: [-1; 2], checks: [[-1; 2]; CHECKS] }
+        GameRow { id: -1, off, len, score: 0.0, gold: 0, people: 0, peak: 0, failed: 0, parent: -1, ops: "".into(), steps: -1, act: [-1; 2], checks: [[-1; 2]; CHECKS], extra: Box::new([]) }
     }
 }
 
@@ -174,11 +179,18 @@ pub struct Catalog {
     pub runs_dir: Option<PathBuf>,
     /// Bumped whenever something changes (the browser rebuilds its list then).
     pub gen: u64,
+    /// Each run's scale (by name), as it was when the catalog was last published.
+    pub scales: HashMap<String, Arc<Scale>>,
 }
 
 impl Catalog {
     pub fn run(&self, name: &str) -> Option<&Run> {
         self.runs.iter().find(|r| r.name == name)
+    }
+
+    /// A run's scale (your game's for a file of no run).
+    pub fn scale(&self, name: &str) -> Arc<Scale> {
+        self.scales.get(name).cloned().unwrap_or_else(|| score::of_run(name))
     }
 }
 
@@ -251,13 +263,23 @@ pub fn kind_of(file: &str, bench: bool) -> (Kind, String, Option<i64>) {
             return (Kind::Milestone, run.to_string(), Some(n));
         }
     }
+    // A round's best game of a run that learns by playing (NAME-rNNNN.json; its game is in the title).
+    if let Some((run, r)) = stem.rsplit_once("-r") {
+        if r.len() >= 4 && r.bytes().all(|b| b.is_ascii_digit()) {
+            return (Kind::Milestone, run.to_string(), None);
+        }
+    }
     (Kind::Other, String::new(), None)
 }
 
-/// "... (game 58364)" -> 58364.
+/// "... (game 58364)" or "econ7 game 3913: score ..." -> the game.
 fn game_in_title(title: &str) -> Option<i64> {
-    let at = title.rfind("(game ")?;
-    title[at + 6..].trim_end_matches(')').replace(',', "").parse().ok()
+    if let Some(at) = title.rfind("(game ") {
+        return title[at + 6..].trim_end_matches(')').replace(',', "").parse().ok();
+    }
+    let at = title.find(" game ")?;
+    let rest = &title[at + 6..];
+    rest[..rest.find(':')?].replace(',', "").parse().ok()
 }
 
 fn read_file(path: &Path, modified: SystemTime, bench: bool) -> Option<(FileRow, Option<Setup>)> {
@@ -265,11 +287,11 @@ fn read_file(path: &Path, modified: SystemTime, bench: bool) -> Option<(FileRow,
     let file = path.file_name()?.to_string_lossy().to_string();
     let (kind, run, mut game) = kind_of(&file, bench);
     let st = if bench { story::from_bench(&v, &path.to_string_lossy()) } else { story::from_replay(&v, &path.to_string_lossy()) };
-    if kind == Kind::Best {
+    if game.is_none() && !run.is_empty() {
         game = game_in_title(&st.title);
     }
     let setup = if bench { None } else { Setup::of_replay(&v) };
-    let score = crate::data::score_in(Some(run.as_str()).filter(|r| !r.is_empty()), st.gold, st.people);
+    let score = file_score(&score::of_run(&run), &st);
     let row = FileRow {
         path: path.to_path_buf(),
         title: st.title.clone(),
@@ -285,6 +307,43 @@ fn read_file(path: &Path, modified: SystemTime, bench: bool) -> Option<(FileRow,
     Some((row, setup))
 }
 
+/// A saved file's score before its run's index has the game: the score the trainer wrote in the
+/// title (from the game's line), else the run's rule from the file's gold and people (a human game
+/// or a benchmark record: your game's scale).
+fn file_score(scale: &Scale, st: &Story) -> Option<f64> {
+    Scale::score_in_title(&st.title).or_else(|| {
+        let (g, p) = (st.gold as f64, st.people as f64);
+        scale.live_score(&|k| match k {
+            "gold" => Some(g),
+            "people" => Some(p),
+            _ => None,
+        })
+        .ok()
+    })
+}
+
+/// A story read from a saved file, given its run's scale: its score is the run's log line's when
+/// the index has the game (`row`), else `file_score`; its parts what the file and the row have.
+pub fn settle(st: &mut Story, scale: Arc<Scale>, row: Option<&GameRow>) {
+    if st.score.is_none() {
+        st.score = row.map(|r| r.score as f64).or_else(|| file_score(&scale, st));
+        let mut extra = row.map(|r| r.extra.iter()).into_iter().flatten();
+        st.parts = scale
+            .parts
+            .iter()
+            .map(|p| {
+                let v = match p.key.as_str() {
+                    "gold" => commas(st.gold),
+                    "people" => commas(st.people),
+                    _ => extra.next().map(|t| t.to_string()).unwrap_or_else(|| "-".into()),
+                };
+                (p.label.clone(), v)
+            })
+            .collect();
+    }
+    st.scale = scale;
+}
+
 /// One game's log line, read from its place in the file.
 pub fn read_game(dir: &Path, row: &GameRow) -> Result<Value, String> {
     let mut f = std::fs::File::open(dir.join("games.jsonl")).map_err(|e| e.to_string())?;
@@ -294,8 +353,8 @@ pub fn read_game(dir: &Path, row: &GameRow) -> Result<Value, String> {
     serde_json::from_slice(&buf).map_err(|e| format!("game {} in the log: {e}", row.id))
 }
 
-/// A log line's figures for the index.
-fn row_of(line: &[u8], off: u64) -> Option<GameRow> {
+/// A log line's figures for the index, on its run's scale.
+fn row_of(line: &[u8], off: u64, scale: &Scale) -> Option<GameRow> {
     let e: Value = serde_json::from_slice(line).ok()?;
     let sc = e["score"].as_array()?;
     let gold = sc.get(sc.len().checked_sub(2)?)?.as_f64()? as i64;
@@ -305,8 +364,8 @@ fn row_of(line: &[u8], off: u64) -> Option<GameRow> {
         id: e["id"].as_i64()?,
         off,
         len: line.len() as u32,
-        // (The trainer's own score when the line has one: a run may count by another goal.)
-        score: if sc.len() == 3 { sc[0].as_f64()? as f32 } else { score(gold, people) as f32 },
+        // The line's own score (only the oldest lines, [gold, people], are scored by the run's rule).
+        score: scale.line_score(&e)? as f32,
         gold: gold as i32,
         people: people as i32,
         peak: sum["peak"].as_i64().unwrap_or(people) as i32,
@@ -317,23 +376,32 @@ fn row_of(line: &[u8], off: u64) -> Option<GameRow> {
         steps: sum["steps"].as_i64().unwrap_or(-1) as i32,
         act: act_of(&e["diag"]),
         checks: checks_of(sum),
+        extra: scale.extra_parts().iter().map(|p| score::text_of(score::at(&e, &p.at)).replace(['\t', '\n', '\u{1f}'], " ").into_boxed_str()).collect(),
     })
 }
 
 /// The cache's format: bumped whenever a row keeps more (an older cache is then read again).
 const CACHE_VERSION: u32 = 3;
 
-fn row_line(r: &GameRow) -> String {
+/// A row as a line of the cache: its fields by tabs; a run with parts beyond gold and people has
+/// one field more before the last (them, split by \u{1f}).
+fn row_line(r: &GameRow, extras: usize) -> String {
     let checks = r.checks.iter().map(|c| format!("{},{}", c[0], c[1])).collect::<Vec<_>>().join(",");
+    let extra = if extras > 0 { format!("{}\t", r.extra.join("\u{1f}")) } else { String::new() };
     format!(
-        "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+        "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{extra}{}\n",
         r.id, r.off, r.len, r.score, r.gold, r.people, r.peak, r.failed, r.parent, r.steps, r.act[0], r.act[1], checks, r.ops
     )
 }
 
-fn parse_row_line(l: &str) -> Option<GameRow> {
-    let f: Vec<&str> = l.splitn(14, '\t').collect();
-    if f.len() < 14 {
+fn parse_row_line(l: &str, extras: usize) -> Option<GameRow> {
+    let n = if extras > 0 { 15 } else { 14 };
+    let f: Vec<&str> = l.splitn(n, '\t').collect();
+    if f.len() < n {
+        return None;
+    }
+    let extra: Box<[Box<str>]> = if extras > 0 { f[13].split('\u{1f}').map(Into::into).collect() } else { Box::new([]) };
+    if extra.len() != extras {
         return None;
     }
     let nums: Vec<i32> = f[12].split(',').map(|v| v.parse().ok()).collect::<Option<_>>()?;
@@ -357,7 +425,8 @@ fn parse_row_line(l: &str) -> Option<GameRow> {
         steps: f[9].parse().ok()?,
         act: [f[10].parse().ok()?, f[11].parse().ok()?],
         checks,
-        ops: f[13].trim_end().into(),
+        ops: f[n - 1].trim_end().into(),
+        extra,
     })
 }
 
@@ -369,20 +438,35 @@ pub struct Index {
     pub rows: Vec<GameRow>,
     pub indexed: u64,
     fingerprint: u64,
+    /// The run's scale the rows were read on (its parts beyond gold and people are in the rows).
+    pub scale: Arc<Scale>,
 }
 
 impl Index {
-    pub fn open(log: PathBuf, cache: PathBuf) -> Index {
+    pub fn open(log: PathBuf, cache: PathBuf, scale: Arc<Scale>) -> Index {
         let fingerprint = Self::fingerprint_of(&log);
-        let mut ix = Index { log, cache, rows: Vec::new(), indexed: 0, fingerprint };
+        let mut ix = Index { log, cache, rows: Vec::new(), indexed: 0, fingerprint, scale };
         if let Ok(text) = std::fs::read_to_string(&ix.cache) {
             let mut lines = text.lines();
-            if lines.next() == Some(&format!("shc-console-index {CACHE_VERSION} {fingerprint:016x}")) {
-                ix.rows = lines.filter_map(parse_row_line).collect();
+            if lines.next() == Some(&ix.header()) {
+                let n = ix.extras();
+                ix.rows = lines.filter_map(|l| parse_row_line(l, n)).collect();
                 ix.indexed = ix.rows.last().map(|r| r.off + r.len as u64 + 1).unwrap_or(0);
             }
         }
         ix
+    }
+
+    fn extras(&self) -> usize {
+        self.scale.extra_parts().len()
+    }
+
+    /// The cache's first line: its format, the log's fingerprint, and (only for a run with parts
+    /// beyond gold and people, so older caches stay good) where those parts are read from.
+    fn header(&self) -> String {
+        let at: Vec<&str> = self.scale.extra_parts().iter().map(|p| p.at.as_str()).collect();
+        let parts = if at.is_empty() { String::new() } else { format!(" parts {:016x}", fnv(at.join(" ").as_bytes())) };
+        format!("shc-console-index {CACHE_VERSION} {:016x}{parts}", self.fingerprint)
     }
 
     fn fingerprint_of(log: &Path) -> u64 {
@@ -415,7 +499,7 @@ impl Index {
         let mut out = std::fs::OpenOptions::new().create(true).append(!fresh).write(true).truncate(fresh).open(&self.cache).ok();
         if fresh {
             if let Some(o) = out.as_mut() {
-                let _ = writeln!(o, "shc-console-index {CACHE_VERSION} {:016x}", self.fingerprint);
+                let _ = writeln!(o, "{}", self.header());
             }
         }
         let mut line = Vec::with_capacity(16 << 10);
@@ -432,8 +516,8 @@ impl Index {
             let body = &line[..n - 1];
             let body = body.strip_suffix(b"\r").unwrap_or(body);
             // A line that does not read is kept as a row of no game, so it is not read again.
-            let row = row_of(body, off).unwrap_or_else(|| GameRow::blank(off, body.len() as u32));
-            pending.push_str(&row_line(&row));
+            let row = row_of(body, off, &self.scale).unwrap_or_else(|| GameRow::blank(off, body.len() as u32));
+            pending.push_str(&row_line(&row, self.extras()));
             self.rows.push(row);
             added += 1;
             if added % 4000 == 0 {
@@ -470,6 +554,26 @@ fn modified(p: &Path) -> Option<SystemTime> {
     std::fs::metadata(p).and_then(|m| m.modified()).ok()
 }
 
+/// A run's game by its id (games are in id order in the log: a binary search when they are).
+pub fn row<'a>(r: &'a Run, id: i64) -> Option<&'a GameRow> {
+    match r.games.binary_search_by_key(&id, |g| g.id) {
+        Ok(k) => Some(&r.games[k]),
+        Err(_) => r.games.iter().find(|g| g.id == id),
+    }
+}
+
+/// Each saved file of a run's game takes that game's own score from the run's index, once it has it.
+fn settle_files(cat: &mut Catalog) {
+    let runs = &cat.runs;
+    for f in cat.files.iter_mut() {
+        if let (Some(r), Some(g)) = (runs.iter().find(|r| r.name == f.run), f.game) {
+            if let Some(row) = row(r, g) {
+                f.score = Some(row.score as f64);
+            }
+        }
+    }
+}
+
 /// Keep `handle` up to date until the program ends.
 pub fn poll(handle: Handle, wake: impl Fn() + Send + 'static) {
     std::thread::spawn(move || {
@@ -480,6 +584,9 @@ pub fn poll(handle: Handle, wake: impl Fn() + Send + 'static) {
         let mut indexes: HashMap<String, Index> = HashMap::new();
         let mut cat = Catalog { replays_dir: replays.clone(), runs_dir: runs_at.clone(), ..Default::default() };
         let publish = |cat: &mut Catalog| {
+            settle_files(cat);
+            let names: Vec<String> = cat.runs.iter().map(|r| r.name.clone()).chain(cat.files.iter().map(|f| f.run.clone())).collect();
+            cat.scales = names.into_iter().map(|n| (n.clone(), score::of_run(&n))).collect();
             cat.gen += 1;
             *handle.lock().unwrap() = Arc::new(cat.clone());
             wake();
@@ -551,12 +658,17 @@ pub fn poll(handle: Handle, wake: impl Fn() + Send + 'static) {
                     let (name, dir) = (cat.runs[k].name.clone(), cat.runs[k].dir.clone());
                     let log = dir.join("games.jsonl");
                     let m = modified(&log);
-                    if m == cat.runs[k].modified && cat.runs[k].error.is_none() {
+                    let rescaled = indexes.get(&name).is_some_and(|ix| *ix.scale != *score::of_run(&name));
+                    if m == cat.runs[k].modified && cat.runs[k].error.is_none() && !rescaled {
                         continue;
+                    }
+                    let scale = score::of_run(&name);
+                    if indexes.get(&name).is_some_and(|ix| *ix.scale != *scale) {
+                        indexes.remove(&name); // its block changed: read again on the new one
                     }
                     let ix = indexes.entry(name.clone()).or_insert_with(|| {
                         let cache = index_dir().join(format!("{name}-{:016x}.tsv", fnv(dir.to_string_lossy().as_bytes())));
-                        Index::open(log.clone(), cache)
+                        Index::open(log.clone(), cache, scale.clone())
                     });
                     cat.runs[k].bytes = std::fs::metadata(&log).map(|m| m.len()).unwrap_or(0);
                     cat.runs[k].milestones = Arc::new(milestones(&dir));
@@ -594,23 +706,20 @@ pub fn poll(handle: Handle, wake: impl Fn() + Send + 'static) {
 /// A game's story, from what the catalog has of it: a file (and its run's log entry, when the
 /// file is a milestone or best of an indexed run), or a log game (and its saved replay).
 pub fn load(cat: &Catalog, file: Option<&Path>, run: Option<&str>, game: Option<i64>) -> Result<Story, String> {
+    let file_row = |id: Option<i64>| run.and_then(|r| cat.run(r)).zip(id).and_then(|(r, id)| row(r, id));
     let replay = match file {
         Some(p) => {
             let v: Value = serde_json::from_slice(&std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?).map_err(|e| e.to_string())?;
             let src = p.to_string_lossy().to_string();
-            Some(if v.get("plan").is_some() && v.get("results").is_some() { story::from_bench(&v, &src) } else { story::from_replay(&v, &src) })
+            let mut st = if v.get("plan").is_some() && v.get("results").is_some() { story::from_bench(&v, &src) } else { story::from_replay(&v, &src) };
+            settle(&mut st, score::of_run(run.unwrap_or("")), file_row(game));
+            Some(st)
         }
         None => None,
     };
     let logged = match (run.and_then(|r| cat.run(r)), game) {
         (Some(r), Some(id)) => {
-            // Games are in id order in the log; a search by id is a binary search when they are.
-            let rows = &r.games;
-            let row = match rows.binary_search_by_key(&id, |g| g.id) {
-                Ok(k) => Some(&rows[k]),
-                Err(_) => rows.iter().find(|g| g.id == id),
-            };
-            match row {
+            match row(r, id) {
                 Some(row) => Some(story::from_log(&read_game(&r.dir, row)?, &r.name, cat.setups.get(&r.name))),
                 None if file.is_none() => return Err(format!("game {id} is not in the index of {}'s log yet", r.name)),
                 None => None,
@@ -636,7 +745,11 @@ pub fn load(cat: &Catalog, file: Option<&Path>, run: Option<&str>, game: Option<
             // A log game with a replay saved for it.
             let saved = run.and_then(|r| cat.run(r)).and_then(|r| r.milestones.get(&game?)?.replay.clone()).map(|f| cat.replays_dir.join(f));
             match saved.and_then(|p| std::fs::read(&p).ok().map(|b| (p, b))).and_then(|(p, b)| Some((p, serde_json::from_slice::<Value>(&b).ok()?))) {
-                Some((p, v)) => Ok(story::merge(l, &story::from_replay(&v, &p.to_string_lossy()))),
+                Some((p, v)) => {
+                    let mut rp = story::from_replay(&v, &p.to_string_lossy());
+                    settle(&mut rp, l.scale.clone(), None);
+                    Ok(story::merge(l, &rp))
+                }
                 None => Ok(l),
             }
         }
@@ -676,11 +789,17 @@ mod tests {
         d
     }
 
+    /// Your game's scale's score of a town.
+    fn yours(gold: i64, people: i64) -> f64 {
+        let (g, p) = (gold as f64, people as f64);
+        (Scale::yours().live_score(&|k| if k == "gold" { Some(g) } else if k == "people" { Some(p) } else { None }).unwrap() * 100.0).round() / 100.0
+    }
+
     fn line(id: i64, gold: i64, people: i64) -> String {
         format!(
             "{{\"id\":{id},\"parent\":{},\"ops\":[\"a\",\"b\"],\"score\":[{},{gold},{people}],\"summary\":{{\"peak\":{},\"failed\":2}},\"genome\":{{\"lanes\":[]}}}}\n",
             id - 1,
-            score(gold, people),
+            yours(gold, people),
             people + 5
         )
     }
@@ -691,7 +810,7 @@ mod tests {
         let log = d.join("games.jsonl");
         let cache = d.join("cache").join("run.tsv");
         std::fs::write(&log, format!("{}{}", line(0, 100, 4), line(1, 13017, 304))).unwrap();
-        let mut ix = Index::open(log.clone(), cache.clone());
+        let mut ix = Index::open(log.clone(), cache.clone(), Arc::new(Scale::yours()));
         assert!(ix.update(|_| {}).unwrap());
         assert_eq!(ix.rows.len(), 2);
         let r = &ix.rows[1];
@@ -706,14 +825,14 @@ mod tests {
         drop(f);
         assert!(ix.update(|_| {}).unwrap());
         assert_eq!(ix.rows.len(), 3);
-        let again = Index::open(log.clone(), cache.clone());
+        let again = Index::open(log.clone(), cache.clone(), Arc::new(Scale::yours()));
         assert_eq!(again.rows, ix.rows);
         assert_eq!(again.indexed, ix.indexed);
         // The rest of the line arrives; a reopened index reads only that.
         let mut f = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
         f.write_all(b"re\":[1.0,7,8],\"summary\":{}}\nnot json\n").unwrap();
         drop(f);
-        let mut again = Index::open(log.clone(), cache.clone());
+        let mut again = Index::open(log.clone(), cache.clone(), Arc::new(Scale::yours()));
         assert!(again.update(|_| {}).unwrap());
         assert_eq!(again.rows.len(), 5);
         assert_eq!((again.rows[3].id, again.rows[3].gold, again.rows[3].peak), (3, 7, 8));
@@ -736,7 +855,7 @@ mod tests {
         let new = r#"{"id":0,"parent":null,"ops":["random"],"score":[7.4,1019,21],"summary":{"gold":1019,"people":21,"failed":3,"steps":12,"peak":58,"checks":{"2400":[126,35,58],"4800":[0,58,58],"24000":[1019,21,58]}},"diag":{"ticks":{"1":[0,16,64,66],"0":[4,6,8,10,12],"2":[89,91,108]}}}"#;
         let old = r#"{"id":1,"parent":0,"ops":["tweak"],"score":[5.0,2900,4],"summary":{"gold":2900,"people":4,"peak":10}}"#;
         std::fs::write(&log, format!("{new}\n{old}\n")).unwrap();
-        let mut ix = Index::open(log.clone(), cache.clone());
+        let mut ix = Index::open(log.clone(), cache.clone(), Arc::new(Scale::yours()));
         ix.update(|_| {}).unwrap();
         let (a, b) = (&ix.rows[0], &ix.rows[1]);
         // 12 ticks sorted: 0 4 6 8 10 12 16 64 66 89 91 108; half = 6th, 90% = 11th (ceil 10.8).
@@ -748,12 +867,12 @@ mod tests {
         assert_eq!(a.checks[9], [1019, 21]);
         assert_eq!((b.act, b.steps, b.failed, b.checks[9]), ([-1, -1], -1, -1, [-1, -1]));
         // The cache gives the same rows back.
-        let again = Index::open(log.clone(), cache.clone());
+        let again = Index::open(log.clone(), cache.clone(), Arc::new(Scale::yours()));
         assert_eq!(again.rows, ix.rows);
         // A cache of the older format is read again from the log, not misread.
         let text = std::fs::read_to_string(&cache).unwrap().replacen(&format!("shc-console-index {CACHE_VERSION}"), "shc-console-index 1", 1);
         std::fs::write(&cache, text).unwrap();
-        let mut old_cache = Index::open(log.clone(), cache.clone());
+        let mut old_cache = Index::open(log.clone(), cache.clone(), Arc::new(Scale::yours()));
         assert!(old_cache.rows.is_empty());
         assert!(old_cache.update(|_| {}).unwrap());
         assert_eq!(old_cache.rows, ix.rows);
@@ -779,5 +898,10 @@ mod tests {
         assert_eq!(kind_of("check-0g.json", true).0, Kind::Bench);
         assert_eq!(kind_of("whatever.json", false).0, Kind::Other);
         assert_eq!(game_in_title("Bot econ2: 6,923 gold, 154 people (game 58364)"), Some(58364));
+        // A round's best of a run that learns by playing: its run, and its game from the title.
+        assert_eq!(kind_of("econ7-r0015.json", false), (Kind::Milestone, "econ7".into(), None));
+        assert_eq!(kind_of("econ7-from-champion-r0002.json", false), (Kind::Milestone, "econ7-from-champion".into(), None));
+        assert_eq!(game_in_title("econ7 game 3913: score 32.24 (59 gold, 98 people), round 15"), Some(3913));
+        assert_eq!(game_in_title("econ2 game 1,764: most people"), Some(1764));
     }
 }

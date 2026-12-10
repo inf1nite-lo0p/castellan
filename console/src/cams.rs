@@ -253,9 +253,15 @@ impl Cams {
                     housing: people + 8,
                     popularity: Some((60 + k as i64, if k % 2 == 0 { -2 } else { 3 })),
                     detail: "tax 2   rations normal   food 140   wood 96   stone 20".into(),
-                    score: data::score(gold, people),
+                    ..Default::default()
                 },
             );
+            let c = s.cams.get_mut(&k).expect("just put");
+            c.scale = crate::score::of_run(data::run_of_role(s.roles.get(&k)).unwrap_or(""));
+            match data::live_score(&c.scale, c, &HashMap::new()) {
+                Ok(v) => c.score = Some(v),
+                Err(why) => c.score_note = why,
+            }
         }
         s.manager_up = true;
     }
@@ -343,12 +349,14 @@ impl Cams {
             self.last_sort = Instant::now();
             self.resort(&s.cams, &s.roles);
             if self.focus == Focus::Best {
-                let lead = self
-                    .visible(s)
-                    .into_iter()
-                    .filter_map(|p| s.cams.get(&p).filter(|c| c.playing).map(|c| (p, c.score)))
-                    .max_by(|a, b| a.1.total_cmp(&b.1));
-                let now = self.big.and_then(|b| s.cams.get(&b).filter(|c| c.playing).map(|c| c.score));
+                // Scores are compared only on one scale: the one most of the playing games are on (a
+                // tie: the one of the game shown large).
+                let scored: Vec<(u32, f64, &Cam)> = self.visible(s).into_iter().filter_map(|p| s.cams.get(&p).filter(|c| c.playing).and_then(|c| Some((p, c.score?, c)))).collect();
+                let big_scale = self.big.and_then(|b| s.cams.get(&b)).map(|c| c.scale.clone());
+                let count = |c: &Cam| scored.iter().filter(|x| x.2.scale.same(&c.scale)).count() * 2 + big_scale.as_ref().is_some_and(|b| b.same(&c.scale)) as usize;
+                let on = scored.iter().max_by_key(|x| count(x.2)).map(|x| x.2.scale.clone());
+                let lead = scored.iter().filter(|x| on.as_ref().is_some_and(|o| o.same(&x.2.scale))).map(|x| (x.0, x.1)).max_by(|a, b| a.1.total_cmp(&b.1));
+                let now = self.big.and_then(|b| s.cams.get(&b).filter(|c| c.playing && on.as_ref().is_some_and(|o| o.same(&c.scale)))).and_then(|c| c.score);
                 if let Some((p, sc)) = lead {
                     // Hold on to the camera shown unless another is clearly ahead.
                     if now.is_none_or(|n| sc > n + 0.5) {
@@ -374,7 +382,7 @@ impl Cams {
             match (sort, c) {
                 (Sort::Window, _) => -(*p as f64),
                 (_, Some(c)) if c.playing => match sort {
-                    Sort::Score => c.score,
+                    Sort::Score => c.score.unwrap_or(-1.0),
                     Sort::Gold => c.gold as f64,
                     Sort::People => c.people as f64,
                     _ => c.tick as f64,
@@ -382,8 +390,13 @@ impl Cams {
                 _ => -1.0,
             }
         };
+        // By score: the games of one scale together (scores of different scales are not compared).
+        let scale = |p: &u32| if sort == Sort::Score { cams.get(p).map(|c| (c.scale.kind.clone(), c.scale.label.clone())).unwrap_or_default() } else { Default::default() };
         self.order.sort_by(|a, b| {
-            (group_rank(group(roles.get(a))), -key(a)).partial_cmp(&(group_rank(group(roles.get(b))), -key(b))).unwrap_or(std::cmp::Ordering::Equal)
+            group_rank(group(roles.get(a)))
+                .cmp(&group_rank(group(roles.get(b))))
+                .then_with(|| scale(a).cmp(&scale(b)))
+                .then_with(|| (-key(a)).partial_cmp(&-key(b)).unwrap_or(std::cmp::Ordering::Equal))
         });
     }
 
@@ -453,7 +466,7 @@ impl Cams {
             ui.label(RichText::new("Focus").color(DIM));
             for (text, v, tip) in [
                 ("Click", Focus::Manual, "The camera you click is shown large"),
-                ("Best", Focus::Best, "The playing game with the best score is shown large, and follows the lead as it changes"),
+                ("Best", Focus::Best, "The playing game with the best score is shown large, and follows the lead as it changes (among the games on the scale most of them are on: each run counts its own score)"),
                 ("Cycle", Focus::Cycle, "Each camera in turn is shown large for 10 seconds"),
             ] {
                 if ui.selectable_label(self.focus == v, text).on_hover_text(tip).clicked() {
@@ -584,7 +597,14 @@ impl Cams {
         }
         match cam {
             Some(c) if c.playing => {
-                parts.push((format!("{:.1}", c.score), FG, if small { 13.0 } else { 15.0 }, 8));
+                // The score on its run's scale, and what it is; a score known only at the end says so.
+                match c.score {
+                    Some(v) => {
+                        parts.push((format!("{:.*}", c.scale.decimals.min(1), v), FG, if small { 13.0 } else { 15.0 }, 8));
+                        parts.push((c.scale.short.clone(), DIM, 12.0, 2));
+                    }
+                    None => parts.push((format!("{}: at the end", c.scale.short), DIM, 12.0, 8)),
+                }
                 parts.push((format!("{} gold", commas(c.gold)), FG, 13.0, 7));
                 parts.push((format!("{}/{} people", c.people, c.housing), FG, 13.0, 6));
                 if let Some((pop, d)) = c.popularity {
@@ -618,7 +638,9 @@ impl Cams {
         }
         if !small {
             if let Some(c) = cam.filter(|c| c.playing) {
-                p.text(egui::pos2(x0, headline.top() + 22.0), Align2::LEFT_TOP, &c.detail, FontId::proportional(12.0), DIM);
+                // (A score not known while playing: why, beside the town's figures.)
+                let line = if c.score.is_none() && !c.score_note.is_empty() { format!("{}   · {}: {}", c.detail, c.scale.label, c.score_note) } else { c.detail.clone() };
+                p.text(egui::pos2(x0, headline.top() + 22.0), Align2::LEFT_TOP, line, FontId::proportional(12.0), DIM);
             }
         }
         if let Some(c) = cam.filter(|c| c.playing) {

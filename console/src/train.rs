@@ -9,8 +9,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::{man, runs};
 
-pub const HUMAN_GOLD: f64 = 13_017.0;
-pub const HUMAN_PEOPLE: f64 = 304.0;
+/// Your game's gold and people (the "% of your game" charts).
+pub const HUMAN_GOLD: f64 = crate::score::YOUR_GOLD;
+pub const HUMAN_PEOPLE: f64 = crate::score::YOUR_PEOPLE;
 /// Games in a moving average.
 pub const WINDOW: usize = 300;
 /// Games the "what works" chart looks back over.
@@ -27,6 +28,11 @@ type Series = Vec<[f64; 2]>;
 #[derive(Default, Clone)]
 pub struct Charts {
     pub name: String,
+    /// How the run counts its score (its settings.json block).
+    pub scale: Arc<crate::score::Scale>,
+    /// A plan search's progress file: what its archive kept and the kinds of town (a run that
+    /// learns by playing writes none of it: its kept share and kinds are all zero).
+    pub archive: bool,
     /// From the progress file (else from the log's index: no kept share, kinds of town or speed).
     pub full: bool,
     pub modified: Option<SystemTime>,
@@ -393,6 +399,25 @@ pub struct Round {
     pub bonus_share: f64,
     /// How spread his choices are (ln of the actions: all alike).
     pub entropy: f64,
+    /// With moods: the average of his plain games and of the games played in a mood (the safety
+    /// net judges by the plain ones).
+    pub mean_plain: f64,
+    pub mean_mood: f64,
+    /// A game's moves: made, chosen with no ground (dropped), refused by the game.
+    pub moves: f64,
+    pub dropped: f64,
+    pub refused: f64,
+    /// Learning: times the pace was halved (it moved too far), steps taken, how far it moved.
+    pub halved: f64,
+    pub steps: f64,
+    pub kl: f64,
+    /// The army goal: the average gold and people, the share of games with a mercenary post,
+    /// idle peasants, and what held the games back (post, gold, people: games each).
+    pub gold: f64,
+    pub people: f64,
+    pub post: f64,
+    pub idle: f64,
+    pub short: Option<[f64; 3]>,
 }
 
 /// rounds.jsonl. A line that does not read (the last one while it is being written) is passed
@@ -420,6 +445,19 @@ pub fn read_rounds(text: &str) -> Vec<Round> {
                 value_fit: num("value_fit"),
                 bonus_share: num("bonus_share"),
                 entropy: num("entropy"),
+                mean_plain: num("mean_plain"),
+                mean_mood: num("mean_mood"),
+                moves: num("moves"),
+                dropped: num("dropped"),
+                refused: num("refused"),
+                halved: num("halved"),
+                steps: num("steps"),
+                kl: num("kl"),
+                gold: num("gold"),
+                people: num("people"),
+                post: num("post"),
+                idle: num("idle"),
+                short: v["short"].as_object().map(|m| ["post", "gold", "people"].map(|k| m.get(k).and_then(|x| x.as_f64()).unwrap_or(0.0))),
             })
         })
         .collect();
@@ -480,7 +518,7 @@ fn read(text: &str) -> Vec<Row> {
                 got: num(got).unwrap_or(0.0) as i8 != 0,
                 got_code: num(got).unwrap_or(0.0) as i8,
                 cells: num(cells).unwrap_or(0.0),
-                ops: ops.and_then(|k| f.get(k)).map(|o| o.split('|').filter(|s| !s.is_empty()).map(str::to_string).collect()).unwrap_or_default(),
+                ops: ops.and_then(|k| f.get(k)).map(|o| plan_ops(o.split('|'))).unwrap_or_default(),
             })
         })
         .collect()
@@ -492,6 +530,7 @@ fn charts_of(name: String, rows: &[Row], full: bool) -> Charts {
     if n == 0 {
         return c;
     }
+    c.archive = full && rows.iter().any(|r| r.cells > 0.0 || r.got);
     let thin = n.div_ceil(1200).max(1);
     let thin_dots = n.div_ceil(4000).max(1);
     let (mut best, mut sum, mut sum_g, mut sum_p, mut wins) = (-1.0f64, 0.0, 0.0, 0.0, 0usize);
@@ -684,21 +723,29 @@ fn charts_of(name: String, rows: &[Row], full: bool) -> Charts {
     c
 }
 
+/// A game's changes to its plan (a plan search's operators); a game a network played made none
+/// ("policy", or its words "round 12 · 34 moves: ..." in the log).
+fn plan_ops<'a>(ops: impl Iterator<Item = &'a str>) -> Vec<String> {
+    ops.filter(|o| !o.is_empty() && *o != "policy").map(str::to_string).collect()
+}
+
 fn from_index(games: &[runs::GameRow]) -> Vec<Row> {
     games
         .iter()
         .filter(|g| g.id >= 0)
-        .map(|g| Row { id: g.id as f64, time: 0.0, score: g.score as f64, gold: g.gold as f64, people: g.people as f64, peak: g.peak as f64, got: false, got_code: 0, cells: 0.0, ops: g.ops.split(' ').filter(|o| !o.is_empty()).map(str::to_string).collect() })
+        .map(|g| Row { id: g.id as f64, time: 0.0, score: g.score as f64, gold: g.gold as f64, people: g.people as f64, peak: g.peak as f64, got: false, got_code: 0, cells: 0.0, ops: if g.ops.starts_with("round ") { Vec::new() } else { plan_ops(g.ops.split(' ')) } })
         .collect()
 }
 
 /// One run's charts as the Training tab makes them: from its progress file when there is one,
 /// else from its log's index.
 pub fn charts_for(name: &str, csv: Option<&str>, games: &[runs::GameRow]) -> Charts {
-    match csv {
+    let mut c = match csv {
         Some(text) => charts_of(name.to_string(), &read(text), true),
         None => charts_of(name.to_string(), &from_index(games), false),
-    }
+    };
+    c.scale = crate::score::of_run(name);
+    c
 }
 
 /// Keep the charts up to date until the program ends: every progress file, and the runs of the
@@ -731,6 +778,7 @@ pub fn poll(handle: Handle, catalog: runs::Handle, wake: impl Fn() + Send + 'sta
                         if let Ok(text) = std::fs::read_to_string(e.path()) {
                             let mut c = charts_of(run.clone(), &read(&text), true);
                             c.modified = key.1;
+                            c.scale = crate::score::of_run(&run);
                             charts.insert(run.clone(), Arc::new(c));
                             seen.insert(run, key);
                             changed = true;
@@ -746,6 +794,7 @@ pub fn poll(handle: Handle, catalog: runs::Handle, wake: impl Fn() + Send + 'sta
                 let key = (r.games.len() as u64, r.modified, false);
                 if seen.get(&r.name) != Some(&key) {
                     let mut c = charts_of(r.name.clone(), &from_index(&r.games), false);
+                    c.scale = crate::score::of_run(&r.name);
                     c.live = r.live();
                     c.modified = r.modified;
                     charts.insert(r.name.clone(), Arc::new(c));
@@ -796,6 +845,14 @@ pub fn poll(handle: Handle, catalog: runs::Handle, wake: impl Fn() + Send + 'sta
             charts.retain(|n, _| csv.contains(n) || cat.runs.iter().any(|r| &r.name == n));
             seen.retain(|n, _| charts.contains_key(n));
             changed |= charts.len() != before;
+            // A run whose block changed (written by a resume): its charts take the new one.
+            for c in charts.values_mut() {
+                let now = crate::score::of_run(&c.name);
+                if *now != *c.scale {
+                    Arc::make_mut(c).scale = now;
+                    changed = true;
+                }
+            }
             // Live: its file was written in the last 90 seconds (looked at every round, so a run
             // that stopped stops saying live).
             for c in charts.values_mut() {
@@ -849,7 +906,7 @@ mod tests {
                 checks[k] = [100 * p, *p];
             }
         }
-        runs::GameRow { id, off: 0, len: 0, score, gold: 0, people: 0, peak: 0, failed, parent: -1, ops: "".into(), steps, act, checks }
+        runs::GameRow { id, off: 0, len: 0, score, gold: 0, people: 0, peak: 0, failed, parent: -1, ops: "".into(), steps, act, checks, extra: Box::new([]) }
     }
 
     #[test]

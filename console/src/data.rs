@@ -10,46 +10,35 @@ use serde_json::Value;
 
 use crate::man;
 use crate::names::{RATIONS, TAX};
+use crate::score::Scale;
 use crate::story::Play;
 
 pub const END: i64 = 24_000;
-const HUMAN_GOLD: f64 = 13_017.0;
-/// People past this add nothing to the score: from there only gold counts (the human had 304).
-const PEOPLE_ENOUGH: f64 = 300.0;
 /// Whether a cursor at the window's edge scrolls the map: two bytes of the game's code (1.1).
 const EDGE_AT: u32 = 0x467BE8;
 const EDGE_ON: (i64, i64) = (0x7F, 0x06);
 const EDGE_OFF: (i64, i64) = (0xEB, 0x38);
 
-/// The trainer's score: gold as a share of the human reference game's and people as a share of
-/// 300, multiplied; 100 is the human's game.
-pub fn score(gold: i64, people: i64) -> f64 {
-    100.0 * ((gold.max(0) as f64 / HUMAN_GOLD) * ((people.max(0) as f64).min(PEOPLE_ENOUGH) / PEOPLE_ENOUGH)).sqrt()
+/// The run a game window plays for, from its role ("training RUN"); None: no run's.
+pub fn run_of_role(role: Option<&String>) -> Option<&str> {
+    role.filter(|r| r.starts_with("training ")).and_then(|r| r.split_whitespace().nth(1))
 }
 
-/// Whether a run is scored by its people alone (its settings.json has "goal": "people"): read
-/// once a run.
-pub fn people_goal(run: &str) -> bool {
-    static SEEN: std::sync::OnceLock<Mutex<HashMap<String, bool>>> = std::sync::OnceLock::new();
-    let mut seen = SEEN.get_or_init(Default::default).lock().unwrap();
-    if let Some(&g) = seen.get(run) {
-        return g;
-    }
-    let g = crate::runs::runs_dir()
-        .and_then(|d| std::fs::read(d.join(run).join("settings.json")).ok())
-        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-        .is_some_and(|v| v["goal"].as_str() == Some("people"));
-    seen.insert(run.to_string(), g);
-    g
-}
-
-/// The people in the human's game: 100 on the people goal's scale.
-const HUMAN_PEOPLE: f64 = 304.0;
-
-/// A game's score as its run counts it: for a run with the people goal its people as a share of
-/// the human's game's (100 = 304 people), else `score`.
-pub fn score_in(run: Option<&str>, gold: i64, people: i64) -> f64 {
-    if run.is_some_and(people_goal) { 100.0 * people.max(0) as f64 / HUMAN_PEOPLE } else { score(gold, people) }
+/// A live game's score on its scale: the one place a score is worked out while a game is played.
+/// `answers`: the agent's answers to the scale's live commands, by command. Err: why there is none
+/// yet (the tile then shows the parts and says the score comes at the end).
+pub fn live_score(scale: &Scale, c: &Cam, answers: &HashMap<String, Value>) -> Result<f64, String> {
+    scale.live_score(&|k| match k {
+        "gold" => Some(c.gold as f64),
+        "people" => Some(c.people as f64),
+        "housing" => Some(c.housing as f64),
+        "tick" => Some(c.tick as f64),
+        _ => {
+            let (cmd, path) = k.split_once('.')?;
+            let a = answers.get(cmd).filter(|a| a["ok"].as_bool() == Some(true))?;
+            crate::score::at(a, path)?.as_f64()
+        }
+    })
 }
 
 pub use crate::names::commas;
@@ -66,7 +55,11 @@ pub struct Cam {
     pub housing: i64,
     pub popularity: Option<(i64, i64)>,
     pub detail: String,
-    pub score: f64,
+    /// Its score on its run's scale (your game's for a window of no run), when it can be worked out
+    /// while playing; else `score_note` says why.
+    pub score: Option<f64>,
+    pub score_note: String,
+    pub scale: Arc<Scale>,
 }
 
 #[derive(Default, Clone)]
@@ -100,7 +93,6 @@ fn cam_of(g: &Value, state: Option<&Value>, pop: Option<&Value>, peek: Option<&V
     c.gold = s["gold"].as_i64().unwrap_or(0);
     c.people = s["people"].as_i64().unwrap_or(0);
     c.housing = s["housing"].as_i64().unwrap_or(0);
-    c.score = score(c.gold, c.people);
     if let (Some(p), Some(k)) = (ok(pop), ok(peek)) {
         c.popularity = Some((k["values"][0].as_i64().unwrap_or(0) / 100, p["total"].as_i64().unwrap_or(0)));
     }
@@ -143,16 +135,28 @@ pub fn poll(shared: Handle, edge_off: Arc<AtomicBool>, wake: impl Fn() + Send + 
                 let games: Vec<Value> = g["games"].as_array().cloned().unwrap_or_default();
                 let live: Vec<&Value> = games.iter().filter(|g| g["running"].as_bool() == Some(true)).collect();
                 let mut cmds = Vec::new();
+                // Each game: state, popularity, a peek, then the commands its run's live score reads.
+                let mut asks: Vec<(usize, Arc<Scale>, Vec<String>)> = Vec::new();
                 for g in &live {
                     let p = g["pid"].as_i64().unwrap_or(0);
+                    let scale = crate::score::of_run(run_of_role(roles.get(&(p as u32))).unwrap_or(""));
+                    let extra: Vec<String> = scale.live.as_ref().map(|l| l.cmds.clone()).unwrap_or_default();
+                    asks.push((cmds.len(), scale, extra.clone()));
                     cmds.extend([format!("agent {p} state"), format!("agent {p} popularity"), format!("agent {p} peek i32 0xD64384")]);
+                    cmds.extend(extra.iter().map(|c| format!("agent {p} {c}")));
                 }
                 let rs = if cmds.is_empty() { Vec::new() } else { man::send(&cmds, Duration::from_secs(12)).unwrap_or_default() };
-                for (i, g) in live.iter().enumerate() {
+                for (g, (at, scale, extra)) in live.iter().zip(asks) {
                     let pid = g["pid"].as_i64().unwrap_or(0) as u32;
-                    let mut cam = cam_of(g, rs.get(3 * i), rs.get(3 * i + 1), rs.get(3 * i + 2));
-                    // (A window's role is "training RUN": its score is that run's kind of score.)
-                    cam.score = score_in(roles.get(&pid).and_then(|r| r.split_whitespace().nth(1)), cam.gold, cam.people);
+                    let mut cam = cam_of(g, rs.get(at), rs.get(at + 1), rs.get(at + 2));
+                    let answers: HashMap<String, Value> = extra.iter().enumerate().filter_map(|(k, c)| Some((c.clone(), rs.get(at + 3 + k)?.clone()))).collect();
+                    if cam.playing {
+                        match live_score(&scale, &cam, &answers) {
+                            Ok(v) => cam.score = Some(v),
+                            Err(why) => cam.score_note = why,
+                        }
+                    }
+                    cam.scale = scale;
                     cams.insert(pid, cam);
                 }
                 // Edge scrolling, in the games the console shows (never in a replay's own window).

@@ -82,6 +82,57 @@ def army_score(army):
     return float((army or {}).get("archers") or 0)
 
 
+def score_block(st):
+    """How the run's score reads, for the console (settings.json "score", written when a run is
+    made or resumed). The console only shows what is here and never decides by the goal's name,
+    so a new goal needs a new block here and no change there:
+        kind      a name for the scale (two runs of one kind are on the same scale)
+        label     the score's name over a column or an axis;  short: a tag for mixed lists
+        long      one line saying how it is counted (a game's page)
+        unit      what one point is;  you: your own game on this scale (None: not comparable)
+        decimals  how a score is written
+        parts     what a game is worth showing beside its score, in order: key, label, `at` (where
+                  it is in a games.jsonl line: dotted, an array index may count from the end, so
+                  score.-2 is the gold of both [score, gold, people] and the old [gold, people]),
+                  and `you` (your game's figure, when there is one)
+        live      how a score is worked out from a game being played (the console's camera tiles):
+                  times x the product of (min(value, cap) / per) ** pow over its terms; a term's
+                  value is gold, people, housing or tick of the agent's state, or `cmd.key` of
+                  an agent command listed in cmds; a value the agent does not give leaves the
+                  score to the end of the game (note says what is missing). None: no live score.
+    It must say what Run.score counts."""
+    hg, hp, enough = S.HUMAN["no_rush"]["gold"], S.HUMAN["no_rush"]["people"], S.PEOPLE_ENOUGH
+    gold = {"key": "gold", "label": "gold", "at": "score.-2", "you": hg}
+    people = {"key": "people", "label": "people", "at": "score.-1", "you": hp}
+    both = [{"of": "gold", "per": hg, "pow": 0.5}, {"of": "people", "per": enough, "cap": enough, "pow": 0.5}]
+    goal = st.get("goal") or ""
+    if goal == "people":
+        return {"kind": "people", "label": f"score (your {hp} people = 100)", "short": "people",
+                "long": f"His people at the end as a share of your game's {hp}: 100 × people / {hp}. Gold does not count.",
+                "unit": "% of your people", "you": 100, "decimals": 2, "parts": [people, gold],
+                "live": {"times": 100, "terms": [{"of": "people", "per": hp}]}}
+    if goal == "wealth":
+        return {"kind": "wealth", "label": "wealth score (you = 100)", "short": "wealth × people",
+                "long": f"People and wealth together, by the gold-and-people rule with wealth (his gold and the goods in his stores at the "
+                        f"game's selling prices) in place of gold: √(wealth / {hg:,} × min(people, {enough}) / {enough}) × 100. 100 is your "
+                        "game's gold and people (its goods not counted).",
+                "unit": "% of your game", "you": 100, "decimals": 2,
+                "parts": [people, gold, {"key": "goods", "label": "goods value", "at": "wealth.goods"}],
+                "live": {"times": 100, "terms": [{"of": "wealth", "per": hg, "pow": 0.5}, both[1]],
+                         "note": "the agent's state has no wealth (the goods in his stores at selling prices); with such a figure the tiles could count it"}}
+    if st.get("army"):
+        return {"kind": "army", "label": "horse archers", "short": "archers",
+                "long": "The horse archers he could hire at the end: min(people, gold / 80, the post's room); 0 without a mercenary post.",
+                "unit": "horse archers", "you": None, "decimals": 0,
+                "parts": [people, gold, {"key": "post", "label": "mercenary post", "at": "army.post"},
+                          {"key": "short", "label": "held back by", "at": "army.short"}],
+                "live": {"cmds": ["army"], "terms": [{"of": "army.archers"}]}}
+    return {"kind": "gold_people", "label": "score (you = 100)", "short": "gold × people",
+            "long": f"Gold and people together against your game: √(gold / {hg:,} × min(people, {enough}) / {enough}) × 100. Your game "
+                    f"({hg:,} gold, {hp} people) is 100; people past {enough} add nothing.",
+            "unit": "% of your game", "you": 100, "decimals": 2, "parts": [gold, people], "live": {"times": 100, "terms": both}}
+
+
 def game(path):
     """A record file as arrays: obs [T, D], mask [T, N] (1 possible), action, logp, gold, people,
     tick, source, accepted, code, x, y, flags; and the header."""
@@ -139,7 +190,15 @@ class Run:
         else:
             self.st = {**DEFAULTS, **(settings or {})}
             json.dump(self.st, open(sp, "w"))
-        print("settings:", self.st, flush=True)
+        # How its score reads, for the console: brought up to date on every start (an older run
+        # gets it on its next resume; until then the console works it out from "goal" and "army").
+        block = score_block(self.st)
+        if self.st.get("score") != block:
+            self.st["score"] = block
+            with open(sp + ".tmp", "w") as f:
+                json.dump(self.st, f)
+            os.replace(sp + ".tmp", sp)
+        print("settings:", {k: v for k, v in self.st.items() if k != "score"}, flush=True)
         self.space = the_space(self.st.get("army"))
         self.high = [int(t) for t in str(self.st.get("high") or "").split(",") if t]
         SPACE.HOME = None

@@ -143,6 +143,12 @@ pub struct Story {
     pub plan: Vec<String>,
     pub play: Option<Play>,
     pub parent: Option<i64>,
+    /// The scale its run counts by (your game's, for a game of no run).
+    pub scale: std::sync::Arc<crate::score::Scale>,
+    /// Its score on that scale: its log line's own (None: not known).
+    pub score: Option<f64>,
+    /// The run's parts of it, in the run's order: (label, value).
+    pub parts: Vec<(String, String)>,
 }
 
 fn i(v: &Value) -> Option<i64> {
@@ -405,8 +411,16 @@ impl Setup {
 
 /// One game of a training run's log (a games.jsonl line, or best.json).
 pub fn from_log(e: &Value, run: &str, setup: Option<&Setup>) -> Story {
+    from_log_on(e, run, setup, crate::score::of_run(run))
+}
+
+/// `from_log`, on a given scale.
+pub fn from_log_on(e: &Value, run: &str, setup: Option<&Setup>, scale: std::sync::Arc<crate::score::Scale>) -> Story {
     let id = i(&e["id"]);
     let mut st = Story { run: Some(run.to_string()), game: id, source: format!("{run}/games.jsonl"), ..Default::default() };
+    st.score = scale.line_score(e);
+    st.parts = scale.parts_of(e);
+    st.scale = scale;
     let sc = e["score"].as_array().cloned().unwrap_or_default();
     // [score, gold, people], or [gold, people] in older logs.
     st.gold = sc.get(sc.len().saturating_sub(2)).and_then(i).unwrap_or(0);
@@ -652,8 +666,14 @@ pub fn when(tick: i64) -> String {
 }
 
 impl Story {
-    pub fn score(&self) -> f64 {
-        crate::data::score_in(self.run.as_deref(), self.gold, self.people)
+    /// Its score and its parts in a line: "32.24 score (you = 100): 59 gold, 98 people".
+    pub fn result(&self) -> String {
+        let parts = self.parts.iter().map(|(l, v)| format!("{v} {l}")).collect::<Vec<_>>().join(", ");
+        let parts = if parts.is_empty() { format!("{} gold, {} people", commas(self.gold), self.people) } else { parts };
+        match self.score {
+            Some(v) => format!("{} {}: {parts}", self.scale.fmt(v), self.scale.label),
+            None => format!("{} not known: {parts}", self.scale.label),
+        }
     }
 
     pub fn failed(&self) -> usize {
@@ -688,10 +708,8 @@ impl Story {
         line(self.title.clone());
         line(format!("source: {}", self.source));
         line(format!(
-            "result: score {:.2}: {} gold, {} people at tick {}{}",
-            self.score(),
-            commas(self.gold),
-            self.people,
+            "result: {} at tick {}{}",
+            self.result(),
             commas(self.end_tick),
             self.peak.map(|p| format!(" (largest town on the way {p})")).unwrap_or_default()
         ));
