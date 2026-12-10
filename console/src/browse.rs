@@ -853,6 +853,7 @@ impl Browser {
                     (Status::NotReached { first: false }, _, _) => Some(("never ran".to_string(), DIM)),
                     (Status::Unknown, _, _) if e.lane.is_none() => Some(("ran? the log does not say".to_string(), DIM)),
                     (Status::Ran, Some(f), Some(t)) if e.act == Act::Wait => Some((format!("came true after {} ticks", commas(t - f)), DIM)),
+                    (Status::Ran, _, Some(t)) if e.act == Act::Tax => story::taxed_line(&st.taxed, t, st.end_tick).map(|s| (s, RESEARCH)),
                     _ => None,
                 };
                 if let Some((t, c)) = after {

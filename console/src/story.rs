@@ -121,6 +121,9 @@ pub struct Play {
 pub struct Story {
     /// The game's tax table from the record ([level, popularity, gold per 10 people]), when it has one.
     pub taxes: Option<Vec<[i64; 3]>>,
+    /// What each tax setting brought in (rl.taxed): [tick it was set, level, gold, counts]; the
+    /// first row is the stretch before his first tax move. Empty: the game's log does not have it.
+    pub taxed: Vec<[i64; 4]>,
     pub title: String,
     pub source: String,
     pub run: Option<String>,
@@ -442,6 +445,19 @@ pub fn from_log_on(e: &Value, run: &str, setup: Option<&Setup>, scale: std::sync
     st.parent = i(&e["parent"]).or_else(|| i(&e["branch"]["of"]));
     let genome = &e["genome"];
     let diag = &e["diag"];
+    let rows = |v: &Value| -> Vec<[i64; 4]> { v.as_array().map(|a| a.iter().filter_map(|r| Some([i(&r[0])?, i(&r[1])?, i(&r[2])?, i(&r[3])?])).collect()).unwrap_or_default() };
+    st.taxed = rows(&e["taxed"]);
+    if st.taxed.is_empty() {
+        // Games played before the log had it: the run's taxed.jsonl (rl.py `taxed NAME`), one {"id", "taxed"} a line.
+        if let (Some(id), Some(root)) = (i(&e["id"]), crate::runs::runs_dir()) {
+            if let Ok(text) = std::fs::read_to_string(root.join(run).join("taxed.jsonl")) {
+                let key = format!("{{\"id\": {id},");
+                if let Some(v) = text.lines().find(|l| l.starts_with(&key)).and_then(|l| serde_json::from_str::<Value>(l).ok()) {
+                    st.taxed = rows(&v["taxed"]);
+                }
+            }
+        }
+    }
 
     // The lanes: each step with the tick it ran on (a wait: the tick it came true).
     let ticks = &diag["ticks"];
@@ -629,6 +645,21 @@ pub fn from_log_on(e: &Value, run: &str, setup: Option<&Setup>, scale: std::sync
 }
 
 /// The works table from a diag's compact form (diagnose.works_rows).
+/// What the tax setting made on `tick` brought in, in words (None: the log does not have it).
+/// The game counts the people four times a month; a setting changed again before a count brings
+/// nothing.
+pub fn taxed_line(taxed: &[[i64; 4]], tick: i64, end: i64) -> Option<String> {
+    let k = taxed.iter().position(|r| r[0] == tick && tick > 0)?;
+    let [_, _, gold, counts] = taxed[k];
+    let until = taxed.get(k + 1).map(|r| r[0]).unwrap_or(if end > tick { end } else { END });
+    let lasted = format!("in force {} ticks", commas(until - tick));
+    Some(match (counts, gold) {
+        (0, _) => format!("brought no gold: changed again before the next count of the people ({lasted})"),
+        (n, g) if g < 0 => format!("paid out about {} gold over {n} count{} ({lasted})", commas(-g), if n == 1 { "" } else { "s" }),
+        (n, g) => format!("brought about {} gold over {n} count{} ({lasted})", commas(g), if n == 1 { "" } else { "s" }),
+    })
+}
+
 pub fn works_rows(w: &Value) -> Vec<Works> {
     let goods: Vec<String> = w["goods"].as_array().map(|a| a.iter().map(s).collect()).unwrap_or_default();
     let name = |n: i64| if n > 0 { goods.get(n as usize - 1).cloned().unwrap_or_default() } else { String::new() };

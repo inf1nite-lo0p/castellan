@@ -220,6 +220,38 @@ def what_it_did(spec, g):
     return out
 
 
+TAX_R10 = [-10, -8, -6, 0, 6, 8, 10, 12, 14, 16, 18, 20]    # gold a person a month in tenths, tax levels 0..11
+
+
+def taxed(spec, g, end_people, end=24_000):
+    """What each tax setting brought in: [[tick it was set, level, gold, counts]], the first from
+    tick 0 at level 3 (no tax). The game counts the people four times a month (ticks 200, 400, 600
+    and 800 of it) at the level in force just before a move on that tick, a quarter of the month's
+    rate each time (atlas/mechanics/population.md; 77 of 80 econ8 games' tax gold to the coin).
+    counts: how many of those counts fell in the stretch. Gold is to the nearest coin (the game
+    drops a month's fraction), negative for a bribe."""
+    out, level = [[0, 3, 0.0, 0]], 3
+    people = {int(t): int(p) for t, p in zip(g["tick"], g["people"])}
+    moves = {}
+    for t, a, ok in zip(g["tick"], g["action"], g["accepted"]):
+        w = spec["actions"][a].split()
+        if ok and w[0] == "tax":
+            moves[int(t)] = int(w[1])
+    last = 0
+    for q in range(200, end + 1, 200):
+        for t in sorted(k for k in moves if last <= k < q):     # (a move on the count's own tick comes after it)
+            out.append([t, moves[t], 0.0, 0])
+        last = q
+        p = end_people if q >= end else people.get(q)
+        if p is None:
+            continue
+        out[-1][2] += p * TAX_R10[out[-1][1]] / 40.0
+        out[-1][3] += 1
+    for t in sorted(k for k in moves if k >= last):
+        out.append([t, moves[t], 0.0, 0])
+    return [[t, lv, int(round(gold)), n] for t, lv, gold, n in out]
+
+
 def in_words(space, timed, round_no):
     """A game in a line, for lists: the round, how many moves, and the buildings he placed most."""
     import collections
@@ -728,6 +760,7 @@ class Run:
                              # dropped: builds he chose that had no ground and were chosen again
                              "dropped": int(g["dropped"].sum()),
                              "decisions": int(g["n"]), "did": int((g["action"] > 0).sum()), "refused": int(((g["action"] > 0) & (g["accepted"] == 0)).sum()),
+                             "taxed": taxed(self.spec, g, res.people),
                              "genome": {"lanes": [], "timed": did}, "ops": ["branch" if tag else "policy"], "parent": None, **({"mood": True} if mood is not None else {}), **army, **tag,
                              **({"wealth": res.wealth} if self.st.get("goal") == "wealth" else {}), **extra})
                 self.games += 1
@@ -959,9 +992,38 @@ def clone(a):
     print("saved", run.net, flush=True)
 
 
+def taxed_file(a):
+    """`taxed NAME`: what each tax setting brought in, for the run's games played before their log
+    line had it, into RUN/taxed.jsonl ({"id", "taxed"} a line; the console reads it). Reads only;
+    safe beside a running run."""
+    run = os.path.join(RUNS, a.name)
+    spec = json.load(open(os.path.join(run, "spec.json")))
+    out, n = os.path.join(run, "taxed.jsonl"), 0
+    with open(os.path.join(run, "games.jsonl")) as f, open(out + ".part", "w") as w:
+        for line in f:
+            r = json.loads(line)
+            rec = os.path.join(run, "rec", "g%07d.rec" % r["id"]) if "id" in r else ""
+            if "taxed" in r or not os.path.exists(rec):
+                continue
+            try:
+                _, g = game(rec)
+                if g["action"].max() >= len(spec["actions"]):
+                    continue        # (played on an earlier list of moves)
+                rows = taxed(spec, g, r["score"][-1])
+            except Exception:
+                continue
+            if [x[:2] for x in rows[1:]] != [[t, s[1]] for t, s in r["genome"]["timed"] if s[0] == "tax"]:
+                continue            # (the record does not match the log's moves: say nothing)
+            w.write(json.dumps({"id": r["id"], "taxed": rows}) + "\n")
+            n += 1
+    os.replace(out + ".part", out)
+    print(n, "games ->", out)
+
+
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("taxed").add_argument("name")
     for name in ("teach", "clone", "play"):
         p = sub.add_parser(name)
         p.add_argument("name")
@@ -974,7 +1036,7 @@ def main():
     sub.choices["clone"].add_argument("--passes", type=int, default=40)
     sub.choices["play"].add_argument("--rounds", type=int)
     a = ap.parse_args()
-    {"teach": teach, "clone": clone, "play": play}[a.cmd](a)
+    {"teach": teach, "clone": clone, "play": play, "taxed": taxed_file}[a.cmd](a)
 
 
 if __name__ == "__main__":
