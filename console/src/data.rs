@@ -27,6 +27,28 @@ pub fn score(gold: i64, people: i64) -> f64 {
     100.0 * ((gold.max(0) as f64 / HUMAN_GOLD) * ((people.max(0) as f64).min(PEOPLE_ENOUGH) / PEOPLE_ENOUGH)).sqrt()
 }
 
+/// Whether a run is scored by its people alone (its settings.json has "goal": "people"): read
+/// once a run.
+pub fn people_goal(run: &str) -> bool {
+    static SEEN: std::sync::OnceLock<Mutex<HashMap<String, bool>>> = std::sync::OnceLock::new();
+    let mut seen = SEEN.get_or_init(Default::default).lock().unwrap();
+    if let Some(&g) = seen.get(run) {
+        return g;
+    }
+    let g = crate::runs::runs_dir()
+        .and_then(|d| std::fs::read(d.join(run).join("settings.json")).ok())
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .is_some_and(|v| v["goal"].as_str() == Some("people"));
+    seen.insert(run.to_string(), g);
+    g
+}
+
+/// A game's score as its run counts it: the people at the end for a run with that goal, else
+/// `score`.
+pub fn score_in(run: Option<&str>, gold: i64, people: i64) -> f64 {
+    if run.is_some_and(people_goal) { people.max(0) as f64 } else { score(gold, people) }
+}
+
 pub use crate::names::commas;
 
 #[derive(Clone, Default)]
@@ -125,7 +147,10 @@ pub fn poll(shared: Handle, edge_off: Arc<AtomicBool>, wake: impl Fn() + Send + 
                 let rs = if cmds.is_empty() { Vec::new() } else { man::send(&cmds, Duration::from_secs(12)).unwrap_or_default() };
                 for (i, g) in live.iter().enumerate() {
                     let pid = g["pid"].as_i64().unwrap_or(0) as u32;
-                    cams.insert(pid, cam_of(g, rs.get(3 * i), rs.get(3 * i + 1), rs.get(3 * i + 2)));
+                    let mut cam = cam_of(g, rs.get(3 * i), rs.get(3 * i + 1), rs.get(3 * i + 2));
+                    // (A window's role is "training RUN": its score is that run's kind of score.)
+                    cam.score = score_in(roles.get(&pid).and_then(|r| r.split_whitespace().nth(1)), cam.gold, cam.people);
+                    cams.insert(pid, cam);
                 }
                 // Edge scrolling, in the games the console shows (never in a replay's own window).
                 let want = if edge_off.load(Ordering::Relaxed) { EDGE_OFF } else { EDGE_ON };

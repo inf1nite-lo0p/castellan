@@ -269,6 +269,7 @@ fn read_file(path: &Path, modified: SystemTime, bench: bool) -> Option<(FileRow,
         game = game_in_title(&st.title);
     }
     let setup = if bench { None } else { Setup::of_replay(&v) };
+    let score = crate::data::score_in(Some(run.as_str()).filter(|r| !r.is_empty()), st.gold, st.people);
     let row = FileRow {
         path: path.to_path_buf(),
         title: st.title.clone(),
@@ -278,7 +279,7 @@ fn read_file(path: &Path, modified: SystemTime, bench: bool) -> Option<(FileRow,
         gold: st.gold,
         people: st.people,
         peak: st.peak,
-        score: score(st.gold, st.people),
+        score,
         modified,
     };
     Some((row, setup))
@@ -304,7 +305,8 @@ fn row_of(line: &[u8], off: u64) -> Option<GameRow> {
         id: e["id"].as_i64()?,
         off,
         len: line.len() as u32,
-        score: score(gold, people) as f32,
+        // (The trainer's own score when the line has one: a run may count by another goal.)
+        score: if sc.len() == 3 { sc[0].as_f64()? as f32 } else { score(gold, people) as f32 },
         gold: gold as i32,
         people: people as i32,
         peak: sum["peak"].as_i64().unwrap_or(people) as i32,
@@ -319,7 +321,7 @@ fn row_of(line: &[u8], off: u64) -> Option<GameRow> {
 }
 
 /// The cache's format: bumped whenever a row keeps more (an older cache is then read again).
-const CACHE_VERSION: u32 = 2;
+const CACHE_VERSION: u32 = 3;
 
 fn row_line(r: &GameRow) -> String {
     let checks = r.checks.iter().map(|c| format!("{},{}", c[0], c[1])).collect::<Vec<_>>().join(",");
@@ -676,8 +678,9 @@ mod tests {
 
     fn line(id: i64, gold: i64, people: i64) -> String {
         format!(
-            "{{\"id\":{id},\"parent\":{},\"ops\":[\"a\",\"b\"],\"score\":[1.0,{gold},{people}],\"summary\":{{\"peak\":{},\"failed\":2}},\"genome\":{{\"lanes\":[]}}}}\n",
+            "{{\"id\":{id},\"parent\":{},\"ops\":[\"a\",\"b\"],\"score\":[{},{gold},{people}],\"summary\":{{\"peak\":{},\"failed\":2}},\"genome\":{{\"lanes\":[]}}}}\n",
             id - 1,
+            score(gold, people),
             people + 5
         )
     }
@@ -748,13 +751,13 @@ mod tests {
         let again = Index::open(log.clone(), cache.clone());
         assert_eq!(again.rows, ix.rows);
         // A cache of the older format is read again from the log, not misread.
-        let text = std::fs::read_to_string(&cache).unwrap().replacen("shc-console-index 2", "shc-console-index 1", 1);
+        let text = std::fs::read_to_string(&cache).unwrap().replacen(&format!("shc-console-index {CACHE_VERSION}"), "shc-console-index 1", 1);
         std::fs::write(&cache, text).unwrap();
         let mut old_cache = Index::open(log.clone(), cache.clone());
         assert!(old_cache.rows.is_empty());
         assert!(old_cache.update(|_| {}).unwrap());
         assert_eq!(old_cache.rows, ix.rows);
-        assert!(std::fs::read_to_string(&cache).unwrap().starts_with("shc-console-index 2 "));
+        assert!(std::fs::read_to_string(&cache).unwrap().starts_with(&format!("shc-console-index {CACHE_VERSION} ")));
         let _ = std::fs::remove_dir_all(&d);
     }
 

@@ -13,7 +13,6 @@
 
 use serde_json::Value;
 
-use crate::data::score;
 use crate::names::{self, commas, describe, Act, MONTH};
 
 pub const END: i64 = 24_000;
@@ -654,7 +653,7 @@ pub fn when(tick: i64) -> String {
 
 impl Story {
     pub fn score(&self) -> f64 {
-        score(self.gold, self.people)
+        crate::data::score_in(self.run.as_deref(), self.gold, self.people)
     }
 
     pub fn failed(&self) -> usize {

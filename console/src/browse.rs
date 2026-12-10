@@ -533,7 +533,8 @@ impl Browser {
                 });
                 ui.add_space(14.0);
             };
-            fig(ui, "score (human = 100)", format!("{:.2}", st.score()), if st.score() >= 100.0 { RESEARCH } else { TRAIN });
+            let by_people = st.run.as_deref().is_some_and(crate::data::people_goal);
+            fig(ui, if by_people { "score (people at the end)" } else { "score (human = 100)" }, format!("{:.2}", st.score()), if !by_people && st.score() >= 100.0 { RESEARCH } else { TRAIN });
             fig(ui, "gold", commas(st.gold), FG);
             fig(ui, "people", st.people.to_string(), FG);
             if let Some(p) = st.peak {
