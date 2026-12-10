@@ -451,3 +451,31 @@ class MoodVector(unittest.TestCase):
                 where.update(d.tolist())
         self.assertTrue(150 < spiked < 250)             # (about half of the mood games)
         self.assertGreater(len(where), 120)             # (any group's turn comes)
+
+
+@unittest.skipIf(torch is None, "torch is not installed here")
+class MoodStepLeavesSpikesOut(MoodStep):
+    def test_spike_games_have_no_say_in_the_slopes(self):
+        import tempfile
+        import numpy as np
+        from shctrain import rl
+        _, _, kinds, mids = L.groups(self.ACTIONS)
+        n, nk = len(kinds) + len(mids), len(kinds)
+        which = nk + mids.index("build 2")
+        spiky = {"moods": 0.5, "moody": 1.0, "mood_spikes": 1, "mood_spike": 2.5, "mood_spiky": 0.5, "mood_spikes_from": 0}
+        games, spiked = [(10_000 + i, 50.0, False) for i in range(40)], 0
+        for i in range(600):
+            m = rl.mood_vector(i, n, nk, spiky, 3)
+            small = rl.mood_vector(i, n, nk, {**spiky, "mood_spikes": 0}, 3)
+            if np.array_equal(m, small):        # a small lean: 6 points a logit
+                games.append((i, 44.0 + 6.0 * small[which], True))
+            else:                               # a spike game: a disaster whatever it leaned to
+                spiked += 1
+                games.append((i, 5.0, True))
+        self.assertGreater(spiked, 200)
+        with tempfile.TemporaryDirectory() as tmp:
+            run = self.run_with(tmp, games)
+            run.st.update(spiky)
+            did = run.mood_step()
+        self.assertEqual(list(did["moved"]), ["build 2"])
+        self.assertAlmostEqual(did["moved"]["build 2"][1], 6.0, delta=0.05)

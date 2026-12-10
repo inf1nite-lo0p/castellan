@@ -539,13 +539,22 @@ class Run:
         """The score's slope along each group's lean, from mood games: games [(round, seed, score
         above the round's plain mean)]. -> (points a logit [n], z [n]); None with too few games."""
         n, nk = self.policy.moods(), self.policy.kind.out_features
-        if len(games) < 3 * n:
+        # Only the games with small leans: a slope is what a little more of a group does. A spike
+        # game (a hard lean) says what a lot more does, which for a group he already uses much is
+        # another thing; one such game would outweigh many small ones in the fit.
+        small = {**self.st, "moody": 2.0, "mood_spikes": 0}                        # (moody 2: it was a mood game, the log says so)
+        rows = []
+        for rd, seed, s in games:
+            m = mood_vector(seed, n, nk, small, rd)
+            if np.array_equal(m, mood_vector(seed, n, nk, {**self.st, "moody": 2.0}, rd)):
+                rows.append((m, s))
+        if len(rows) < 3 * n:
             return None
-        Z = np.empty((len(games), n + 1))
+        Z = np.empty((len(rows), n + 1))
         Z[:, n] = 1.0
-        for i, (rd, seed, _) in enumerate(games):
-            Z[i, :n] = mood_vector(seed, n, nk, {**self.st, "moody": 2.0}, rd)     # (it was a mood game: the log says so)
-        y = np.array([s for _, _, s in games], dtype=np.float64)
+        for i, (m, _) in enumerate(rows):
+            Z[i, :n] = m
+        y = np.array([s for _, s in rows], dtype=np.float64)
         G = Z.T @ Z + ridge * np.eye(n + 1) / max(self.st.get("moods") or 1.0, 1e-6) ** 2
         inv = np.linalg.inv(G)
         b = inv @ Z.T @ y
