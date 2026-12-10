@@ -104,12 +104,13 @@ pub const REACHES: [(&str, i32); 3] = [("near", 0), ("mid", 12), ("far", 25)];
 /// The market lots `policy hands on` adds (in one command each).
 pub const BIG_BATCHES: [i64; 2] = [50, 100];
 
-/// Groves of standing trees (`trees`): trees within 3 tiles of each other (on either axis) belong
-/// together, and a grove has at least `GROVE_MIN` of them. Each grove's place is its tree nearest
+/// Groves of standing trees (`trees`): trees within 4 tiles of each other (on both axes) belong
+/// together (Aw-Lub's groves stand in rows 4 tiles apart, trees 3 apart in a row: with 3 a grove
+/// fell apart into its rows and `trees2`/`trees3` were rows of the `trees` grove), and a grove has at least `GROVE_MIN` of them. Each grove's place is its tree nearest
 /// to `home`; the groves by that distance, nearest first, leaving out the one holding `nearest` (the
 /// `trees` anchor). Ties: by y, then x.
 pub const GROVE_MIN: usize = 10;
-pub const GROVE_LINK: i32 = 3;
+pub const GROVE_LINK: i32 = 4;
 
 pub fn groves(trees: &[(i32, i32)], home: (i32, i32), nearest: Option<(i32, i32)>) -> Vec<(i32, i32)> {
     let groups = patches(trees, GROVE_LINK);
@@ -3163,12 +3164,14 @@ mod hands_tests {
     fn groves_are_clusters_of_ten_by_their_tree_nearest_home_without_the_trees_anchor_s() {
         // Home (100, 100). Grove A (the anchor's) at x 100..105, y 120; B at x 60..69, y 100
         // (nearest tree (69, 100), 31 away); C at x 150..159, y 150 (50 away); D: 5 trees, too
-        // few; E two rows 3 apart join into one grove of 10 at y 30.
+        // few; E two rows 4 apart join into one grove of 10 at y 30; F two rows 5 apart stay two
+        // groves of 5, too few.
         let mut trees: Vec<(i32, i32)> = (100..110).map(|x| (x, 120)).collect();
         trees.extend((60..70).map(|x| (x, 100)));
         trees.extend((150..160).map(|x| (x, 150)));
         trees.extend((0..5).map(|x| (100 + x, 80)));
-        trees.extend((0..5).map(|x| (200 + 2 * x, 30)).chain((0..5).map(|x| (200 + 2 * x, 33))));
+        trees.extend((0..5).map(|x| (200 + 2 * x, 30)).chain((0..5).map(|x| (200 + 2 * x, 34))));
+        trees.extend((0..5).map(|x| (300 + 2 * x, 300)).chain((0..5).map(|x| (300 + 2 * x, 305))));
         let g = groves(&trees, (100, 100), Some((100, 120)));
         assert_eq!(g, [(69, 100), (150, 150), (200, 30)]);
         assert_eq!(groves(&trees, (100, 100), None), []);

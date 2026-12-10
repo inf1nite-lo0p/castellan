@@ -22,7 +22,10 @@ use crate::land::{self, Walks, SIZE};
 /// y0 + 5r .. y0 + 5r + 4, y0 = ay - 17.
 pub const CELLS: i32 = 7;
 pub const CELL: i32 = 5;
-pub const CHANNELS: [&str; 6] = ["own", "other", "trees", "free", "walk", "traffic"];
+/// Per tile: own = his building; other = someone else's building, or unwalkable ground with no
+/// building (off the map counts as other); trees = a standing tree; free = no building, walkable,
+/// no tree, no stone or iron ground; walk = reachable from his keep. Traffic is per cell.
+pub const CHANNELS: [&str; 6] =["own", "other", "trees", "free", "walk", "traffic"];
 /// A tile walked over this many times in the window (looks every 8 ticks) counts in `crowd_tiles`.
 pub const CROWD: u32 = 20;
 /// The traffic window (ticks): `detail::WINDOW`.
@@ -405,7 +408,7 @@ pub fn read(l: &Layout, player: u32, sp: &Space, cache: &mut Option<Cache>, sig:
         let walkable = c.walks.at(x, y) != 0;
         let tree = standing.contains(&(x, y));
         let free = b == 0 && walkable && !tree && land::flags(x, y) as u32 & rock == 0;
-        [mine, (b > 0 && !mine) || !walkable, tree, free, c.keep[idx(x, y)] >= 0]
+        [mine, (b > 0 && !mine) || (b == 0 && !walkable), tree, free, c.keep[idx(x, y)] >= 0]
     };
     for a in anchors_of(sp) {
         match anchors.get(a).copied().flatten() {
