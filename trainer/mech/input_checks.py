@@ -88,6 +88,8 @@ def lab(w, names, rep):
     lines = [(1, "norush 24000"), (1, "families off"), (50, "build 52 204 320"), (60, "build 80 190 330 near 20"), (70, "build 81 196 322 near 20"),
              (80, "build 77 212 312 near 20"), (90, "build 73 180 350 near 30"), (100, "build 73 185 355 near 30"), (110, "build 85 200 328 near 20"),
              (120, "build 54 215 320 near 20"), (130, "build 54 219 324 near 20"), (140, "build 92 208 334 near 20"), (150, "build 92 214 338 near 20"),
+             # (A woodcutter's hut on the west plateau, where no peasant comes: a cut-off, stuck job.)
+             (160, "build 51 116 258"),
              (400, "market buy ale 5"), (2000, "market buy ale 20"), (7000, "sleep 22 on"), (9000, "sleep 22 off")]
     ticks = list(range(500, 12001, 500))
     got, refused = play(w, lines, 12000, ticks)
@@ -118,6 +120,16 @@ def lab(w, names, rep):
     rep.check("not_yet:85 is 0 once the tanner has delivered", [(t, at(got[t][0], "not_yet:85"), 0.0) for t in late], need=1)
     rep.check("rate:85 is above 0 once the tanner has delivered", [(t, float((at(got[t][0], "rate:85") or 0) > 0), 1.0) for t in late], need=1)
     rep.check("since_delivery:85 is under 1 (some delivery) once the tanner has delivered", [(t, float((at(got[t][0], "since_delivery:85") or 1) < 1), 1.0) for t in late], need=1)
+    if "jobs_stuck" in names:
+        huts = lambda s: [d for d in s["detail"] if d[0] == 3]
+        rep.say("lab game: the hut on the plateau stands and never gets its worker", all(len(huts(got[t][1])) == 1 and huts(got[t][1])[0][3] == 0 for t in T), str([huts(got[t][1]) for t in T[:2]]))
+        later = [t for t in T if t >= 1500]
+        rep.check("cut_off:51 counts the hut no peasant can reach", [(t, at(got[t][0], "cut_off:51"), slog(1, 20)) for t in later])
+        rep.check("jobs_stuck is above 0 once checks have passed it by with peasants ready", [(t, float((at(got[t][0], "jobs_stuck") or 0) > 0), 1.0) for t in later if got[t][1]["campfire"]["ready"] > 0], need=5)
+        rep.check("oldest_delivery:51 is 0 for a hut with no worker", [(t, at(got[t][0], "oldest_delivery:51"), 0.0) for t in later])
+        waits = [at(got[t][0], "unstaffed_oldest:51") for t in later]
+        rep.say("unstaffed_oldest:51 grows while the hut waits", all(b > a > 0 for a, b in zip(waits, waits[1:])), str(waits[:4]))
+        rep.check("unstaffed_oldest:51 is the time since the hut was seen short, log-scaled", [(t, at(got[t][0], "unstaffed_oldest:51"), slog(t - 200, 24000)) for t in later], tol=0.01)
     horizon(rep, names, got)
     return got
 
