@@ -60,6 +60,9 @@ DEFAULTS = {"every": 100, "home": 100, "hidden": 256, "games": 128, "lr": 3e-4, 
             # and their inputs; view: the agent's `policy view` inputs ("" off, "all" every picture,
             # or the anchors pictured, "keep,stockpile,trees,last").
             "info": False, "hands": False, "view": "",
+            # ground: the agent's `policy ground` inputs: per building type, the stone, iron and
+            # farm tiles under his buildings of it (information only: no move changes).
+            "ground": False,
             # view_every / layout_every: the agent's `policy view|layout every N`: those inputs made
             # only at the first decision of each N-tick period and held between (0: every decision).
             "view_every": 0, "layout_every": 0,
@@ -339,6 +342,7 @@ class Run:
                                  layout=bool(self.st.get("layout")), info=bool(self.st.get("info")), hands=bool(self.st.get("hands")),
                                  view=view_setting(self.st.get("view")),
                                  view_every=int(self.st.get("view_every") or 0), layout_every=int(self.st.get("layout_every") or 0),
+                                 ground=bool(self.st.get("ground")),
                                  **({"wealth": True} if self.st.get("goal") == "wealth" else {}))
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
         sj = os.path.join(self.dir, "spec.json")
@@ -415,10 +419,11 @@ class Run:
 
     def load(self):
         s = torch.load(self.net, map_location=self.device, weights_only=False)
+        grew = False
         if s["hash"] != self.spec["hash"]:
-            # More inputs, added after the old ones (the same actions): the network is widened.
-            # Each new input starts with no say (weights 0), so he plays as he did and learns to
-            # use them from there. The curiosity networks and the optimisers start again.
+            # More inputs, added after the old ones (the same actions): the network is widened
+            # (`widen`): each new input starts with no say, so he plays as he did and learns to
+            # use them from there.
             was = self.was if self.was and self.was["hash"] == s["hash"] else None
             old = os.path.join(self.dir, f"spec-{s['hash']}.json")
             if not was and os.path.exists(old):
@@ -434,33 +439,40 @@ class Run:
                 return
             if not (was and was["actions"] == self.spec["actions"] and self.spec["obs"][:n] == was["obs"] and len(self.spec["obs"]) > n):
                 sys.exit(f"{self.net} was made for another list of inputs and actions (hash {s['hash']}, now {self.spec['hash']})")
-            for net, key in ((self.policy, "policy"), (self.critic, "critic")):
-                st = s[key]
-                w = st["body.0.weight"]
-                st["body.0.weight"] = torch.cat([w, torch.zeros(w.shape[0], len(self.spec["obs"]) - n, device=w.device)], 1)
-                net.load_state_dict(st)
+            # (The old files are kept as net-HASH.pt and net-best-HASH.pt; the safety net's copy is
+            # widened too, so that going back to it fits.)
+            shutil.copyfile(self.net, os.path.join(self.dir, f"net-{s['hash']}.pt"))
+            best = os.path.join(self.dir, "net-best.pt")
+            if os.path.exists(best):
+                b = torch.load(best, map_location=self.device, weights_only=False)
+                if b["hash"] == s["hash"]:
+                    shutil.copyfile(best, os.path.join(self.dir, f"net-best-{s['hash']}.pt"))
+                    torch.save(self.widen(b, n), best + ".tmp")
+                    os.replace(best + ".tmp", best)
+            s, grew = self.widen(s, n), True
             print(f"the network was widened: {n} inputs -> {len(self.spec['obs'])} (the new ones start with no say)", flush=True)
-        else:
-            grown = self.st.get("tree") and "kind.weight" not in s["policy"]
-            self.policy.load_state_dict(s["policy"], strict=not grown)
-            cst, widened = self.wide(s["critic"])
-            self.critic.load_state_dict(cst)
-            self.curious.load_state_dict(s["curious"])
-            if "vopt" in s:                           # (an older save: one optimiser for both, begun again)
-                if grown:
-                    # A network saved without the tree: the groups start with no say, so he plays
-                    # exactly as he did. The optimiser keeps what it knew of the old weights; the
-                    # groups' own state begins at their first step.
-                    s["opt"]["param_groups"][0]["params"] = list(range(len(list(self.policy.parameters()))))
-                    print("the tree was added: the groups start with no say", flush=True)
-                self.opt.load_state_dict(s["opt"])
-                if widened:
-                    print("the value network was widened for the moods: its optimiser starts again", flush=True)
-                else:
-                    self.vopt.load_state_dict(s["vopt"])
-            self.curious.opt.load_state_dict(s["copt"])
+        grown = self.st.get("tree") and "kind.weight" not in s["policy"]
+        self.policy.load_state_dict(s["policy"], strict=not grown)
+        cst, widened = self.wide(s["critic"])
+        self.critic.load_state_dict(cst)
+        self.curious.load_state_dict(s["curious"])
+        if "vopt" in s:                           # (an older save: one optimiser for both, begun again)
+            if grown:
+                # A network saved without the tree: the groups start with no say, so he plays
+                # exactly as he did. The optimiser keeps what it knew of the old weights; the
+                # groups' own state begins at their first step.
+                s["opt"]["param_groups"][0]["params"] = list(range(len(list(self.policy.parameters()))))
+                print("the tree was added: the groups start with no say", flush=True)
+            self.opt.load_state_dict(s["opt"])
+            if widened:
+                print("the value network was widened for the moods: its optimiser starts again", flush=True)
+            else:
+                self.vopt.load_state_dict(s["vopt"])
+        self.curious.opt.load_state_dict(s["copt"])
         self.round, self.games, self.best = s["round"], s["games"], s["best"]
         print(f"went on from round {self.round}, {self.games} games, best {self.best}", flush=True)
+        if grew:
+            self.save()
 
     def cut(self, s, was, rest=None):
         """A saved network made for a longer list, where every input and action of this list was
@@ -535,6 +547,52 @@ class Run:
         if w.shape[1] == want:
             return st, False
         return {**st, "body.0.weight": torch.cat([w, torch.zeros(w.shape[0], want - w.shape[1], device=w.device)], 1)}, True
+
+    def widen(self, s, n):
+        """A saved run (net.pt's contents) made for the first n inputs of this list, for the whole
+        list: every network that reads the inputs gets the new ones with no say. The policy's and
+        the value network's first layers and both curiosity networks' get a column of 0 for each
+        (the value network's mood inputs stay after them); the levelling (mu, sd) and the curiosity's
+        running figures (mean, var) start at 0 and 1 ("no change"; learn.Scaled.fit then takes a
+        new input's own figures at once). So every answer is the same as before, whatever the new
+        inputs are. The optimisers go on: a new column's step sizes start as those of its row's old
+        columns (Adam's running square: the row's mean), its running step at 0."""
+        import copy
+        k = len(self.spec["obs"]) - n
+
+        def cols(w, fill=0.0):
+            return torch.cat([w[:, :n], torch.full((w.shape[0], k), fill, dtype=w.dtype, device=w.device), w[:, n:]], 1)
+
+        def pad(v, fill):
+            return torch.cat([v, torch.full((k,), fill, dtype=v.dtype, device=v.device)])
+
+        def moments(o, net, name):
+            o = copy.deepcopy(o)
+            st = o["state"].get([x for x, _ in net.named_parameters()].index(name))
+            if st and "exp_avg" in st:
+                sq = st["exp_avg_sq"]
+                st["exp_avg"] = cols(st["exp_avg"])
+                st["exp_avg_sq"] = torch.cat([sq[:, :n], sq[:, :n].mean(1, keepdim=True).expand(-1, k), sq[:, n:]], 1)
+            return o
+
+        out = dict(s)
+        for key in ("policy", "critic"):
+            st = dict(s[key])
+            st["body.0.weight"] = cols(st["body.0.weight"])
+            if "mu" in st:
+                st["mu"], st["sd"] = pad(st["mu"], 0.0), pad(st["sd"], 1.0)
+            out[key] = st
+        u = dict(s["curious"])
+        for name in ("target.0.weight", "guess.0.weight"):
+            u[name] = cols(u[name])
+        u["mean"], u["var"] = pad(u["mean"], 0.0), pad(u["var"], 1.0)
+        out["curious"] = u
+        out["opt"] = moments(s["opt"], self.policy, "body.0.weight")
+        if "vopt" in s:
+            out["vopt"] = moments(s["vopt"], self.critic, "body.0.weight")
+        out["copt"] = moments(s["copt"], self.curious.guess, "0.weight")
+        out["hash"] = self.spec["hash"]
+        return out
 
     def mood_of(self, seed):
         """The mood of the game with this seed, played now (mood_vector; None: his plain play)."""

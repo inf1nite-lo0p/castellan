@@ -111,7 +111,12 @@ class Scaled(nn.Module):
             obs = torch.as_tensor(obs, dtype=torch.float32, device=self.mu.device)
             mu, var = obs.mean(0), obs.var(0, unbiased=False)
             if self.fitted > 0:
-                mu, var = keep * self.mu + (1 - keep) * mu, keep * self.sd ** 2 + (1 - keep) * var
+                # (An input still at "no change", 0 and 1, was added since (rl.Run.widen): it takes
+                # its own figures at once. A fitted input is there only if its figures came out
+                # exactly 0 and 1; it then takes this round's in full, which changes no answer either.)
+                new = (self.mu == 0) & (self.sd == 1)
+                mu = torch.where(new, mu, keep * self.mu + (1 - keep) * mu)
+                var = torch.where(new, var, keep * self.sd ** 2 + (1 - keep) * var)
             sd = var.sqrt().clamp_min(floor)
             n, w, b = len(self.mu), self.body[0].weight, self.body[0].bias
             b += (w[:, :n] / self.sd) @ (mu - self.mu)

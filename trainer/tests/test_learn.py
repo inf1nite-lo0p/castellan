@@ -1,5 +1,6 @@
 """The learning side (shctrain.learn). Needs torch: run with the .venv-learn environment; with the
 plain python3 (the pre-commit hook) these tests are skipped."""
+import os
 import unittest
 
 try:
@@ -517,3 +518,109 @@ class Elite(unittest.TestCase):
         self.assertNotIn("elite_logp", info)
         self.assertGreater(with_them, self.chance(p, elite) - before + 0.05)
         self.assertGreater(with_them, 0.05)
+
+
+@unittest.skipIf(torch is None, "torch is not installed here")
+class Widen(unittest.TestCase):
+    """rl.Run.load of a saved run made for fewer inputs (the same list with new names at its end):
+    every network answers as before, whatever the new inputs are, and goes on learning."""
+
+    ACTIONS = ["nothing", "build 1 keep", "build 1 trees", "build 2 keep", "tax 4", "tax 5", "market buy wood 5"]
+    N, K, H = 6, 3, 16
+
+    def made(self, tmp, n, hash_):
+        from shctrain import rl
+        r = rl.Run.__new__(rl.Run)
+        r.dir, r.net, r.device = tmp, os.path.join(tmp, "net.pt"), "cpu"
+        r.st = {**rl.DEFAULTS, "tree": True, "moods": 0.5, "norm": True, "hidden": self.H}
+        r.spec = {"obs": [f"o{i}" for i in range(n)], "actions": self.ACTIONS, "n_obs": n, "n_act": len(self.ACTIONS), "hash": hash_}
+        r.was = None
+        r.policy = L.Policy(n, len(self.ACTIONS), self.H, tree=L.groups(self.ACTIONS))
+        r.critic = L.Critic(n, self.H, extra=r.policy.moods())
+        r.curious = L.Curiosity(n)
+        r.opt, r.vopt = torch.optim.Adam(r.policy.parameters(), 1e-3), torch.optim.Adam(r.critic.parameters(), 1e-3)
+        r.round, r.games, r.best = 7, 900, [50.0, 1, 2, 3]
+        return r
+
+    def answers(self, r, obs, mood):
+        mask = torch.ones(len(obs), len(self.ACTIONS))
+        mask[:, 2] = 0
+        with torch.no_grad():
+            return r.policy.dist(obs, mask).probs, r.critic(obs, mood), r.curious.bonus(obs), r.policy.layers()[0]
+
+    def test_a_widened_run_answers_as_before_and_goes_on_learning(self):
+        import json, tempfile
+        torch.manual_seed(11)
+        with tempfile.TemporaryDirectory() as tmp:
+            old = self.made(tmp, self.N, 1)
+            # Trained a little: levelled, its optimisers and the curiosity with a history.
+            data = torch.randn(200, self.N) * 3 + 1
+            old.policy.fit(data)
+            old.critic.fit(data)
+            old.curious.learn(data)
+            mood = torch.randn(50, old.policy.moods())
+            for o, net in ((old.opt, lambda x: old.policy.logits(x).pow(2).mean()), (old.vopt, lambda x: old.critic(x, mood[:1].expand(len(x), -1)).pow(2).mean())):
+                for _ in range(3):
+                    o.zero_grad()
+                    net(data[:64]).backward()
+                    o.step()
+            old.save()
+            import shutil
+            shutil.copyfile(old.net, os.path.join(tmp, "net-best.pt"))
+            json.dump(old.spec, open(os.path.join(tmp, "spec-1.json"), "w"))
+            obs = torch.randn(50, self.N) * 2
+            p0, v0, c0, _ = self.answers(old, obs, mood)
+
+            new = self.made(tmp, self.N + self.K, 2)
+            new.spec["obs"] = old.spec["obs"] + ["under_stone:54", "under_iron:54", "under_farm:54"]
+            new.load()
+            for extra in (torch.zeros(50, self.K), torch.randn(50, self.K) * 5, torch.rand(50, self.K)):
+                p1, v1, c1, (w1, _) = self.answers(new, torch.cat([obs, extra], 1), mood)
+                self.assertLess(float((p1 - p0).abs().max()), 1e-6)
+                self.assertLess(float((v1 - v0).abs().max()), 1e-5)
+                self.assertLess(float((c1 - c0).abs().max()), 1e-5)
+                self.assertEqual(float(w1[:, self.N:].abs().max()), 0.0)       # (the agent's file: the new inputs have no say)
+            self.assertEqual((new.round, new.games, new.best), (7, 900, [50.0, 1, 2, 3]))
+            # Levelling: the new inputs start at "no change" and take their own figures at the next fit.
+            self.assertEqual(new.policy.mu[self.N:].tolist(), [0.0] * self.K)
+            self.assertEqual(new.policy.sd[self.N:].tolist(), [1.0] * self.K)
+            seen = torch.cat([torch.randn(300, self.N) * 3 + 1, torch.rand(300, self.K) * 0.2 + 0.5], 1)
+            x = torch.cat([obs, torch.rand(50, self.K)], 1)
+            before = self.answers(new, x, mood)
+            new.policy.fit(seen)
+            new.critic.fit(seen)
+            after = self.answers(new, x, mood)
+            self.assertLess(float((after[0] - before[0]).abs().max()), 1e-5)
+            self.assertLess(float((after[1] - before[1]).abs().max()), 1e-4)
+            self.assertTrue(torch.allclose(new.policy.mu[self.N:], seen[:, self.N:].mean(0), atol=1e-6))
+            self.assertFalse(torch.allclose(new.policy.mu[:self.N], seen[:, :self.N].mean(0), atol=1e-3))   # (the old ones still blend)
+            # The optimisers went on (one step each works), and the files: the old ones kept, the
+            # safety net's copy widened, net.pt saved for the new list.
+            self.assertEqual(tuple(new.opt.state[new.policy.body[0].weight]["exp_avg"].shape), (self.H, self.N + self.K))
+            self.assertEqual(tuple(new.vopt.state[new.critic.body[0].weight]["exp_avg_sq"].shape), (self.H, self.N + self.K + new.policy.moods()))
+            for o, f in ((new.opt, lambda: new.policy.logits(seen[:64]).pow(2).mean()), (new.vopt, lambda: new.critic(seen[:64]).pow(2).mean())):
+                o.zero_grad()
+                f().backward()
+                o.step()
+            new.curious.learn(seen)
+            for f in ("net-1.pt", "net-best-1.pt"):
+                self.assertEqual(torch.load(os.path.join(tmp, f), weights_only=False)["hash"], 1)
+            for f in ("net.pt", "net-best.pt"):
+                s = torch.load(os.path.join(tmp, f), weights_only=False)
+                self.assertEqual(s["hash"], 2)
+                self.assertEqual(tuple(s["policy"]["body.0.weight"].shape), (self.H, self.N + self.K))
+            # Going back to the safety net's copy fits the widened networks.
+            b = torch.load(os.path.join(tmp, "net-best.pt"), weights_only=False)
+            new.policy.load_state_dict(b["policy"])
+            new.critic.load_state_dict(new.wide(b["critic"])[0])
+
+    def test_a_list_that_is_not_the_old_one_plus_names_at_its_end_is_refused(self):
+        import json, tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            old = self.made(tmp, self.N, 1)
+            old.save()
+            json.dump(old.spec, open(os.path.join(tmp, "spec-1.json"), "w"))
+            new = self.made(tmp, self.N + 1, 2)
+            new.spec["obs"] = ["new"] + old.spec["obs"]
+            with self.assertRaises(SystemExit):
+                new.load()

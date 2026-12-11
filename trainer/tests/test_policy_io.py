@@ -169,3 +169,43 @@ class TestSetupView(unittest.TestCase):
             w = W()
             PP.setup(w, space.Space(), **kw)
             self.assertEqual([c for c in w.said if c.startswith(("policy view every", "policy layout every"))], want)
+
+
+class TestSetupGround(unittest.TestCase):
+    """policy_play.setup's ground argument: `policy ground on|off` always said; off is said only to
+    an agent that has it (an older one answers "policy takes ..."), on to one without it fails."""
+
+    def test_ground_is_said_on_or_off_and_an_older_agent_may_lack_it_only_when_off(self):
+        try:
+            from shctrain import policy_play as PP
+            from shctrain import evaluator as E
+        except Exception as err:
+            self.skipTest(f"policy_play does not import here: {err}")
+
+        class W:
+            def __init__(self, old=False):
+                self.said, self.old = [], old
+
+            def a(self, cmd):
+                if self.old and cmd.startswith("policy ground"):
+                    raise E.WindowError('policy takes space, spec, ... or spotcheck, not "ground"')
+                self.said.append(cmd)
+                return {"ok": True}
+
+        for ground, want in [(False, ["policy ground off"]), (True, ["policy ground on"])]:
+            w = W()
+            PP.setup(w, space.Space(), ground=ground)
+            self.assertEqual([c for c in w.said if c.startswith("policy ground")], want)
+            self.assertEqual(w.said[-1], "policy spec")
+        w = W(old=True)
+        PP.setup(w, space.Space())
+        self.assertEqual(w.said[-1], "policy spec")
+        with self.assertRaises(E.WindowError):
+            PP.setup(W(old=True), space.Space(), ground=True)
+
+    def test_a_run_has_it_off_by_default(self):
+        try:
+            from shctrain import rl
+        except Exception as err:
+            self.skipTest(f"rl does not import here: {err}")
+        self.assertIs(rl.DEFAULTS["ground"], False)
