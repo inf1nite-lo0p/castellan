@@ -1,6 +1,6 @@
 # The inputs, by name
 
-What the econ9 player is shown at every decision: 1,137 numbers, listed here as the agent names them (group, how many, and the keys they run over). What each means and how it was measured is in [econ9-plan.md](econ9-plan.md) and the mechanics notes under ; the code is  (, , ) and . econ8 saw 1,004; its list is in this file's history.
+What the econ9 player is shown at every decision: 1,137 numbers, listed here as the agent names them (group, how many, and the keys they run over). What each means and how it was measured is in [econ9-plan.md](econ9-plan.md) and the mechanics notes under `trainer/atlas/mechanics/`; the code is `bridge/shc-agent/src/policy/` (`core.rs`, `info.rs`, `v9.rs`) and `bridge/shc-agent/src/stages.rs`. econ8 saw 1,004; its list is in this file's history. This page is generated from a run's `spec.json`.
 
 A key after a colon is a building type's number, a good's name, a landmark, or a level.
 
