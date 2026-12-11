@@ -238,6 +238,9 @@ pub struct Space {
     /// `policy ground on`: the inputs `ground_names` (appended last, after the view's): per type,
     /// the stone, iron and farm tiles under his buildings of its kind (`under`).
     pub ground: bool,
+    /// `policy jobs on`: the inputs `jobs_names` (appended last, after the ground's): per type
+    /// that takes workers, the open jobs the game fills before a new one of its kind (`ahead`).
+    pub jobs: bool,
 }
 
 impl Space {
@@ -565,6 +568,8 @@ pub struct Town {
     /// Per `Space::types` (its kind): tiles of stone, iron and farm ground under his buildings
     /// (`under`).
     pub under: Vec<[i64; 3]>,
+    /// With `Space::jobs`: (kind, open jobs) of his awake buildings that are short of workers.
+    pub open_jobs: Vec<(i64, i64)>,
 }
 
 /// The window of the info flows, in ticks.
@@ -882,6 +887,9 @@ pub fn obs_names(s: &Space) -> Vec<String> {
     if s.ground {
         v.extend(ground_names(s));
     }
+    if s.jobs {
+        v.extend(jobs_names(s));
+    }
     v
 }
 
@@ -959,6 +967,45 @@ pub const UNDER_CAPS: [f64; 3] = [500.0, 500.0, 2000.0];
 
 /// The inputs of `policy ground on`: per ground of `UNDER`, per type (in `Space::types`' order):
 /// `under_stone:T`, then `under_iron:T`, then `under_farm:T`.
+/// The order in which the game gives waiting peasants to empty jobs, by building kind (measured:
+/// atlas/mechanics/raw_materials.md, "Which empty job gets the next peasant"). Every open job of
+/// an earlier kind is filled before any of a later one; where a building was placed, and when,
+/// does not matter. Measured one job at a time: apple orchard, hunter, dairy farm, wheat farm,
+/// bakery, mill, woodcutter, quarry, ox tether, iron mine, fletcher, blacksmith, poleturner,
+/// armourer, tanner, water pot, well, hops farm, brewery, inn. A kind not listed comes after all
+/// of these (the apothecary and the chapel do, in no fixed order between them; the church, the
+/// cathedral, the cesspit and the dancing bear were not measured).
+pub const JOB_ORDER: [i64; 20] = [32, 7, 33, 30, 17, 34, 3, 20, 4, 5, 12, 13, 14, 15, 16, 70, 27, 31, 18, 22];
+
+/// How many of the waiting peasants' worth of jobs the game fills before a new job of each kind:
+/// per kind of `kinds`, the open jobs (of awake buildings: `open` = (kind, jobs)) of the kinds
+/// before it in `JOB_ORDER`, and of its own (counted as before a new building's: not measured).
+/// Between two kinds that are not listed nothing is known: neither counts for the other.
+pub fn ahead(kinds: &[i64], open: &[(i64, i64)]) -> Vec<i64> {
+    let rank = |k: i64| JOB_ORDER.iter().position(|&o| o == k).unwrap_or(JOB_ORDER.len());
+    kinds.iter().map(|&k| open.iter().filter(|o| rank(o.0) < rank(k) || o.0 == k).map(|o| o.1).sum()).collect()
+}
+
+/// Open jobs counted to this many (`slog`).
+pub const AHEAD_CAP: f64 = 60.0;
+
+/// The inputs of `policy jobs on`: per type that takes workers (`info::work_types`), `ahead:T` =
+/// the open jobs the game fills before a new one of its kind, and `unfilled:T` = how many of those
+/// the peasants now waiting cannot fill (0: a new one would get a worker at the next check, as far
+/// as the waiting peasants go).
+pub fn jobs_names(s: &Space) -> Vec<String> {
+    let wt = super::info::work_types(s);
+    ["ahead", "unfilled"].iter().flat_map(|what| wt.iter().map(move |&i| format!("{what}:{}", s.types[i].0))).collect()
+}
+
+pub fn jobs_values(s: &Space, t: &Town) -> Vec<f32> {
+    let kinds: Vec<i64> = super::info::work_types(s).iter().map(|&i| s.types[i].1).collect();
+    let a = ahead(&kinds, &t.open_jobs);
+    let mut v: Vec<f32> = a.iter().map(|&n| slog(n, AHEAD_CAP)).collect();
+    v.extend(a.iter().map(|&n| slog((n - t.idle).max(0), AHEAD_CAP)));
+    v
+}
+
 pub fn ground_names(s: &Space) -> Vec<String> {
     UNDER.iter().flat_map(|what| s.types.iter().map(move |t| format!("{what}:{}", t.0))).collect()
 }
@@ -1209,6 +1256,9 @@ pub fn observe(s: &Space, t: &Town) -> Vec<f32> {
     }
     if s.ground {
         v.extend(ground_values(s, t));
+    }
+    if s.jobs {
+        v.extend(jobs_values(s, t));
     }
     v
 }
@@ -2002,6 +2052,7 @@ mod tests {
             sizes: vec![],
             costs: vec![],
             ground: false,
+            jobs: false,
         }
     }
 
@@ -2446,6 +2497,7 @@ mod tests {
             sizes: vec![],
             costs: vec![],
             ground: false,
+            jobs: false,
         }
     }
 
@@ -3374,6 +3426,38 @@ mod ground_tests {
             ground,
             ..Space::default()
         }
+    }
+
+    #[test]
+    fn with_jobs_off_nothing_changes_and_on_its_inputs_come_last() {
+        // (hovel: no workers; the two gardens: none either; the second of a kind is left out)
+        let base = Space { workers: vec![false, false, true, false, false, true], ..small(true) };
+        let on = Space { jobs: true, ..base.clone() };
+        let (n0, n1) = (obs_names(&base), obs_names(&on));
+        assert_eq!(&n1[..n0.len()], &n0[..]);
+        assert_eq!(&n1[n0.len()..], ["ahead:70", "ahead:90", "unfilled:70", "unfilled:90"]);
+        assert_eq!(actions(&on), actions(&base));
+        let t = Town { anchors: [false; N_ANCHORS], ..Town::default() };
+        // Wheat farm (kind 30) before the iron mine (5) in the game's order: 2 open farm jobs and
+        // 3 open mine jobs, 4 peasants waiting.
+        let busy = Town { open_jobs: vec![(5, 3), (30, 2)], idle: 4, ..t.clone() };
+        assert_eq!(observe(&base, &busy)[..n0.len()], observe(&on, &busy)[..n0.len()]);
+        let got = &observe(&on, &busy)[n0.len()..];
+        let want = [slog(2, AHEAD_CAP), slog(5, AHEAD_CAP), 0.0, slog(1, AHEAD_CAP)];
+        assert_eq!(got, &want[..]);
+        assert!(observe(&on, &t)[n0.len()..].iter().all(|&x| x == 0.0));
+    }
+
+    #[test]
+    fn the_job_order_names_each_kind_once_and_food_comes_before_weapons() {
+        let mut seen = JOB_ORDER.to_vec();
+        seen.sort();
+        seen.dedup();
+        assert_eq!(seen.len(), JOB_ORDER.len());
+        let at = |k: i64| JOB_ORDER.iter().position(|&o| o == k).unwrap();
+        assert!(at(34) < at(13) && at(32) < at(12) && at(13) < at(22));       // mill < blacksmith, orchard < fletcher, blacksmith < inn
+        // (blacksmith: the mill's 3 and its own 1. An unlisted kind: every listed one and its own, not another unlisted one's.)
+        assert_eq!(ahead(&[13, 99], &[(34, 3), (13, 1), (22, 4), (36, 5), (99, 2)]), vec![4, 10]);
     }
 
     #[test]

@@ -174,6 +174,8 @@ struct State {
     pictures: Vec<usize>,
     /// `policy ground on|off` (`Space::ground`).
     ground: bool,
+    /// `policy jobs on|off` (`Space::jobs`).
+    jobs: bool,
     /// `policy gap N` (0..=2): a policy build keeps N free tiles from every building (`gap_ok`).
     gap: i32,
     /// `policy high off | on [TYPE...]`: None off; Some(types) on, for those build types (empty:
@@ -370,6 +372,7 @@ impl State {
             view: false,
             pictures: Vec::new(),
             ground: false,
+            jobs: false,
             gap: 0,
             high: None,
             force: None,
@@ -747,6 +750,9 @@ fn read_town_now(l: &Layout, player: u32, spec: &Spec, game: &mut Game, r_home: 
     if sp.ground {
         t.under = core::under(sp, &own_ids(l, player), ground_at);
     }
+    if sp.jobs {
+        t.open_jobs = open_jobs(l, player);
+    }
     // The walk bits, read once for the view, info and layout (each keeps what it searched until
     // the buildings or these change).
     // (`policy view / layout every N`: made at this reading, or held from an earlier one.)
@@ -875,6 +881,24 @@ fn read_info(l: &Layout, player: u32, sp: &Space, game: &mut Game, r_home: i32, 
 
 /// The second part of the info inputs (`info::More`) but the mask's (`info::note_mask`) and the
 /// window's (`detail::read`). Game thread.
+/// (kind, open jobs) of the player's awake buildings that are short of workers, summed by kind.
+fn open_jobs(l: &Layout, player: u32) -> Vec<(i64, i64)> {
+    use crate::building::{read as field, Field};
+    let mut by: std::collections::BTreeMap<i64, i64> = std::collections::BTreeMap::new();
+    let last = Ty::I32.read(l.buildings).unwrap_or(0).clamp(0, 10_000) as u32;
+    for id in 1..=last {
+        let r = l.buildings + id * l.building_stride;
+        if w16(r + l.building.owner) != player as i64 {
+            continue;
+        }
+        let (kind, need, have) = (w16(r + l.building.kind), w16(r + l.building.workers_need), w16(r + l.building.workers_have));
+        if need > have && field(l, id, Field::Asleep) == 0 {
+            *by.entry(kind).or_insert(0) += need - have;
+        }
+    }
+    by.into_iter().collect()
+}
+
 fn read_more(l: &Layout, player: u32, sp: &Space, game: &mut Game, r_home: i32, anchors: &Anchors, t: &mut Town, walks: &crate::land::Walks) {
     use crate::building::{read as field, Field};
     let m = &mut t.more;
@@ -2306,6 +2330,7 @@ pub fn command(args: &[&str]) -> Result<String, String> {
                 space.view = with(|s| s.view);
                 space.pictures = with(|s| s.pictures.clone());
                 space.ground = with(|s| s.ground);
+                space.jobs = with(|s| s.jobs);
                 let kinds: Vec<(i32, i64)> = space.types.clone();
                 let got = crate::gamethread::run(move || kinds.iter().map(|t| (t.0, t.1, crate::why::kind_of(l, t.0))).collect::<Vec<_>>())?;
                 if let Some(bad) = got.iter().find(|g| g.1 != g.2) {
@@ -2541,6 +2566,17 @@ pub fn command(args: &[&str]) -> Result<String, String> {
             }
             Ok(status())
         }
+        Some("jobs") => {
+            let on = onoff(1)?;
+            let space = with(|s| {
+                s.jobs = on;
+                s.spec.as_ref().filter(|sp| sp.space.jobs != on).map(|sp| Space { jobs: on, ..sp.space.clone() })
+            });
+            if let Some(space) = space {
+                set_space(space);
+            }
+            Ok(status())
+        }
         Some("hands") => {
             let on = onoff(1)?;
             let space = with(|s| {
@@ -2756,7 +2792,7 @@ fn status() -> String {
             Some(types) if types.is_empty() => o.str("high", "all"),
             Some(types) => o.raw("high", &array(types.iter().map(|t| t.to_string()))),
         };
-        let o = o.bool("army", army_on()).bool("layout", s.layout).bool("wealth", wealth_on()).bool("info", s.info).bool("hands", s.hands).bool("view", s.view).bool("ground", s.ground).raw("pictures", &array(s.pictures.iter().map(|&i| string(ANCHORS[i]))));
+        let o = o.bool("army", army_on()).bool("layout", s.layout).bool("wealth", wealth_on()).bool("info", s.info).bool("hands", s.hands).bool("view", s.view).bool("ground", s.ground).bool("jobs", s.jobs).raw("pictures", &array(s.pictures.iter().map(|&i| string(ANCHORS[i]))));
         let o = o.int("view_every", VIEW_EVERY.load(Ordering::Acquire)).int("layout_every", LAYOUT_EVERY.load(Ordering::Acquire));
         let o = match s.force {
             Some(f) => o.raw(

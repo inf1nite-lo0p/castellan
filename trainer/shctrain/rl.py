@@ -63,6 +63,10 @@ DEFAULTS = {"every": 100, "home": 100, "hidden": 256, "games": 128, "lr": 3e-4, 
             # ground: the agent's `policy ground` inputs: per building type, the stone, iron and
             # farm tiles under his buildings of it (information only: no move changes).
             "ground": False,
+            # jobs: the agent's `policy jobs` inputs: per type that takes workers, the open jobs
+            # the game fills before a new one of its kind, and how many of those the waiting
+            # peasants cannot fill (information only: no move changes).
+            "jobs": False,
             # view_every / layout_every: the agent's `policy view|layout every N`: those inputs made
             # only at the first decision of each N-tick period and held between (0: every decision).
             "view_every": 0, "layout_every": 0,
@@ -342,7 +346,7 @@ class Run:
                                  layout=bool(self.st.get("layout")), info=bool(self.st.get("info")), hands=bool(self.st.get("hands")),
                                  view=view_setting(self.st.get("view")),
                                  view_every=int(self.st.get("view_every") or 0), layout_every=int(self.st.get("layout_every") or 0),
-                                 ground=bool(self.st.get("ground")),
+                                 ground=bool(self.st.get("ground")), jobs=bool(self.st.get("jobs")),
                                  **({"wealth": True} if self.st.get("goal") == "wealth" else {}))
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
         sj = os.path.join(self.dir, "spec.json")

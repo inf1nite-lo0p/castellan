@@ -21,10 +21,11 @@ def winpath(path):
     return subprocess.run(["wslpath", "-w", path], capture_output=True, text=True, check=True).stdout.strip()
 
 
-def setup(w, space, every=100, home=100, until=E.END, army=False, high=(), layout=False, wealth=False, info=False, hands=False, view=False, view_every=0, layout_every=0, ground=False):
+def setup(w, space, every=100, home=100, until=E.END, army=False, high=(), layout=False, wealth=False, info=False, hands=False, view=False, view_every=0, layout_every=0, ground=False, jobs=False):
     """Give the agent the action list (from a trainer Space) and the policy's settings; the spec.
     view_every / layout_every: the agent's `policy view|layout every N` (ticks; 0 every reading).
-    ground: the agent's `policy ground` inputs (what ground is under his buildings)."""
+    ground: the agent's `policy ground` inputs (what ground is under his buildings).
+    jobs: the agent's `policy jobs` inputs (the open jobs the game fills before a new one of each kind)."""
     w.a(P.space_command(space))
     w.a(f"policy every {every}")
     w.a(f"policy home {home}")
@@ -41,6 +42,7 @@ def setup(w, space, every=100, home=100, until=E.END, army=False, high=(), layou
     _every(w, "view", view_every)
     _every(w, "layout", layout_every)
     _switch(w, "ground", ground)
+    _switch(w, "jobs", jobs)
     return w.a("policy spec")
 
 

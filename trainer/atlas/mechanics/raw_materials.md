@@ -39,8 +39,14 @@ jobs; 8 games, three placement orders (`assign_order.py`, results in the data fo
 - **With 18**, also: the quarry's other 2, the iron mine (2), ox tether, fletcher, poleturner,
   blacksmith. Still empty: armourer, tanner, brewery, hops farm, inn, apothecary, chapel.
 - **With 24** (one short): everything but the chapel or the apothecary (one each, in different games).
-- So: food and wood first, then stone, iron and the first weapon workshops, then armourer, tanner
-  and the ale chain, religion and the apothecary last. The exact order inside a tier is not measured.
+- **The exact order, one job at a time** (`assign_rank.py`: all peasants but N are first given
+  work elsewhere, N from 1 to 24; 46 games): apple orchard, hunter, dairy farm, wheat farm, bakery,
+  mill (3 jobs), woodcutter, quarry (3), ox tether, iron mine (2), fletcher, blacksmith, poleturner,
+  armourer, tanner, water pot (3), well, hops farm, brewery, inn, then the apothecary and the
+  chapel (either first, in different games). A kind's every open job is filled before the next
+  kind gets one. Not measured: church, cathedral, cesspit, dancing bear (no worker came to the last
+  two with 10 peasants); whether, of two buildings of one kind, the older or the nearer is first.
+- The agent's `policy jobs` inputs (`ahead:T`, `unfilled:T`) are this order (`JOB_ORDER`).
 - A check fills as many jobs as there are ready peasants, all at the same tick (`tick % 200` fixed
   per game: 96 here, 130 in the games above).
 
