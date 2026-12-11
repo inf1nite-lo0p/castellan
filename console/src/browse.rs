@@ -2,6 +2,8 @@
 //! of every training run's log), sortable and filterable, and one game told in words: its
 //! timeline, the town at checkpoints, the goods and the buildings. Play puts it in a game window.
 
+#[cfg(test)]
+use crate::local::RunFile;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -1320,17 +1322,17 @@ mod tests {
         let dir = root.join(name);
         std::fs::create_dir_all(&dir).unwrap();
         if let Some(s) = &settings {
-            std::fs::write(dir.join("settings.json"), s.to_string()).unwrap();
+            std::fs::write(dir.join(RunFile::Settings.name()), s.to_string()).unwrap();
         }
-        std::fs::write(dir.join("games.jsonl"), lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+        std::fs::write(dir.join(RunFile::Games.name()), lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
         if lines.iter().any(|l| l["what"].is_string()) {
-            std::fs::write(dir.join("rounds.jsonl"), "").unwrap();
+            std::fs::write(dir.join(RunFile::Rounds.name()), "").unwrap();
         }
         let scale = Arc::new(crate::score::of_dir(&dir));
-        let mut ix = runs::Index::open(dir.join("games.jsonl"), root.join("index").join(format!("{name}.tsv")), scale.clone());
+        let mut ix = runs::Index::open(dir.join(RunFile::Games.name()), root.join("index").join(format!("{name}.tsv")), scale.clone());
         ix.update(|_| {}).unwrap();
         // Read back from its cache, as the console's next start would.
-        let again = runs::Index::open(dir.join("games.jsonl"), root.join("index").join(format!("{name}.tsv")), scale.clone());
+        let again = runs::Index::open(dir.join(RunFile::Games.name()), root.join("index").join(format!("{name}.tsv")), scale.clone());
         assert_eq!(again.rows, ix.rows, "{name}: the cache gives the same rows");
         let run = runs::Run {
             name: name.into(),

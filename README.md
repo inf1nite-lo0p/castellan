@@ -1,147 +1,132 @@
-# shc-bridge
+# Castellan
 
-A programmatic API for **Stronghold Crusader 1.1**: read the game's state and command it
-without the GUI. Scripts, bots and tools talk to the game the way Dota 2 bots talk to Dota:
-`state`, `build`, `tax`, with answers as JSON instead of screenshots and clicks.
+A reinforcement-learning agent that learns to run a castle economy in **Stronghold Crusader 1.1**,
+and the tools that make that possible: a programmatic bridge into the game, a trainer, and a
+desktop console for watching what it learns.
 
-Offline only: the agent will refuse to act in a multiplayer game.
+The agent is given the game's mechanics and nothing else. No build order, no "granary first", no
+hints. From a random start it found woodcutters by the trees, apple farms, iron to sell, extra
+rations paid for by taxes, and after about 47,000 ten-minute games its best game beat the human
+game it is measured against.
+
+![Score per training round](docs/images/econ8-learning-curve.svg)
+
+> A castellan is the officer who keeps a castle for its lord. This one is learning the job.
+
+## Results
+
+One task: ten game minutes (the no-rush period) on one skirmish map, economy only. The score is
+`sqrt(wealth / 13,017 x people / 300) x 100`, where wealth is gold plus the goods in store at the
+game's own selling prices. A good human game scores **106.2**.
+
+| Run | Method | Games | Result |
+|---|---|---|---|
+| econ2 | Evolutionary search over fixed plans | 59,587 | best plan 52 (on the older gold-and-people score, human = 100) |
+| econ5 | PPO, one small network | 53,147 | average 53, best 60 (same older score) |
+| **econ8** | PPO, richer inputs and moves, fresh start | 47,457 | **average about 100, best game 109.2** (human = 106.2) |
+
+The runs before econ8 used a different score, so their numbers are not comparable with econ8's.
+[docs/history.md](docs/history.md) tells what each run changed and why.
 
 ## How it works
 
-```
- your script / bot ──►  shc (CLI)  ──named pipe──►  shc-agent.dll (inside the game)
-                       JSON lines                    reads memory, calls game functions
-```
+![Architecture](docs/images/architecture.svg)
 
-* **shc-agent**: a 32-bit DLL loaded into the game. It serves `\\.\pipe\shc-bridge-PID`:
-  one command per line in, one JSON line out.
-* **shc**: the client. `shc inject` loads the agent; `shc <command>` sends one command;
-  `shc -` streams commands from stdin.
-* **shc-core**: shared code: build fingerprints, the protocol, Win32 bindings. No dependencies.
+**The bridge** (`bridge/`, Rust) is a 32-bit DLL loaded into the game. It reads the town from
+the game's memory and acts by queueing the same numbered commands the game's own interface
+queues, so the game's rules always apply. It can run a plan ("at tick 1,200 build a hovel
+here") exactly, and it can run a neural network inside the game, one decision every 50 ticks.
+Games are deterministic: the same seed and the same actions give the same game, at any speed.
 
-SHC 1.1 always loads at `0x400000` (its exe has no relocations), so an address found once is
-valid on every run of the same build. The agent checks the build fingerprint before it uses one.
+**The trainer** (`trainer/`, Python and PyTorch) plays rounds of games in up to nine game
+windows at once, at many times normal speed, then learns from them with PPO.
 
-## Build
+**The console** (`console/`, Rust and egui) shows the training charts, lists every game ever
+played and replays any of them in a real game window, tells a game in words, and has a plan
+editor for stepping through a game and changing it by hand.
 
-Needs Rust (stable) with the `i686-pc-windows-msvc` target and the MSVC build tools
-("Desktop development with C++": MSVC x86/x64 tools plus a Windows SDK).
+![One training round](docs/images/training-loop.svg)
 
-```
-cargo build --release
-```
+### What the agent sees and does
 
-Outputs `target/i686-pc-windows-msvc/release/{shc.exe, shc_agent.dll}`.
+- **Inputs (1,004 numbers):** gold, people, popularity and its causes, stocks, what each kind of
+  building is doing (staffed, asleep, delivering, walking), free ground near a set of landmarks,
+  what lies under a building site, market prices, time left.
+- **Moves (768, illegal ones hidden):** build a type of building near a landmark, delete, put a
+  kind of building to sleep, set tax or rations, buy or sell a good, choose what a workshop
+  makes, change how tightly buildings are packed, or do nothing.
+- **Network:** one hidden layer of 256 units, and a second network of the same size that
+  predicts the final score.
 
-## Use
+### The rule: mechanics, no strategy
 
-```
-shc inject                      # game running; prints the agent's info
-shc games                       # the running games: {"pid":24248,"agent":true}
-shc --game 24248 state          # with several games running, pick one (or set SHC_GAME=24248)
-shc inject --game all           # load the agent into every running game
-shc state                       # your town: date, speed, tax, rations, people, popularity, gold, goods
-shc state 2                     # another player (players are numbered 1..=8)
-shc tax 4                       # 0-2 bribes, 3 none, 4-11 taxes
-shc rations 3                   # 0 none, 1 half, 2 normal, 3 extra, 4 double
-shc speed 90                    # 20..=90 like the game; up to 1000 for training (1000: 0.8 s a month)
-shc build 95 215 330            # place a building (type, map x, y); replies once it is placed, or why not
-shc buildings 1                 # building records: id, owner, kind, x, y
-shc check 54 230 345            # would the game allow a hovel there? if not, the game's own reason
-shc afford 54                   # can you pay for it now? (goods in stores only)
-shc types                       # every placeable building type and its size
-shc setup                       # the skirmish settings: map, each player's lord and team
-shc setup map Aw-Lub-1x1-By_Ahilles   # any map in the maps folder (shc maps lists them)
-shc setup lord 2 sultan         # player 2's AI lord, by name or number (Rat 1 ... Abbot 16); adds player 2 if absent
-shc setup lord 2 remove         # take player 2 out of the game (`none` keeps them, with no AI)
-shc setup position 1 0          # where player 1 starts: one of the map's start positions 0..7 (swaps with whoever is there)
-shc popularity                  # the scribe's popularity factors: food, tax, crowding, fear, religion, ale (+ coverage, good/bad things, work speed)
-shc costs                       # every building kind's cost: wood, stone, iron, pitch, gold
-shc prices                      # market buy and sell price for 5 units of each good
-shc market buy wood 3           # 3 batches at your marketplace (refused without one, like the game)
-shc at 1200 build 54 190 318    # plan: run an action right after tick 1200, inside the game (exact, replayable)
-shc at 30000 snapshot           # plan: record the town at tick 30000
-shc plan                        # what is planned; `plan clear` drops it; `plan arm` runs it in this game
-shc results                     # what planned actions did: tick, cmd, ok, reply or error
-shc seed                        # the random seed games start from; `seed N` sets it (a restart then replays that game's randomness)
-shc market sell metal_armor     # goods by name or number
-shc sleep 3 on                  # every building of kind 3 (woodcutters) sleeps, like ZZZ; `sleep` lists
-shc delete 19                   # delete a building; the game's own delete check decides what may go
-shc command 38 0 2              # low-level: queue player command 38 with parameters, as the UI does (offline only)
-shc setup team 2 1              # teams: not supported yet (the game resets them when a skirmish starts)
-shc restart                     # start a game with those settings (also from the main menu) and check that map loaded
-shc quit                        # to the main menu, from an offline game or the intro
-shc lobby                       # from the main menu: open the offline skirmish lobby as the menu does (a fresh
-                                #   process must do this once, or its games give you nothing); then restart
-shc setup raw [HEX]              # the whole settings block: save a preset made in the game's skirmish screen, or load it
-shc watch on                    # note every command the game runs: then act in the GUI...
-shc watch                       # ...and read them: [{"seq":0,"id":34,"params":[5,0,0,0,0,0]}] (tax 5)
-shc text 77 22                  # a line of the game's text (group 77 holds the placement messages)
-shc unload                      # remove the agent (puts the game's window procedure back)
+Everything the agent is given must be something the game itself tells a player or enforces. It
+may be told that a farm needs fertile ground, because the game refuses the placement otherwise.
+It may not be told that farms are a good idea. When a change is proposed, this is the test it
+has to pass. [docs/training.md](docs/training.md) has the details, and the methods tried along
+the way.
+
+## Getting started
+
+You need Windows with WSL, your own copy of Stronghold Crusader 1.1, Rust, and Python.
+
+```sh
+# In WSL, in the repository:
+tools/setup.sh --game "C:\path\to\Stronghold Crusader"   # writes local.env, then checks everything
+tools/build-agent.sh                                      # builds the bridge
 ```
 
-```
-$ shc state
-{"ok":true,"player":1,"local":true,"year":1181,"month":7,"speed":50,"tax":0,"rations":2,
- "housing":10,"people":10,"popularity":94,"gold_shown":3000,"gold":3000,
- "stock":{"wood":150,"hops":0,"stone":0,...},"pending":{"wood":0,"hops":20,"stone":150,...}}
-$ shc build 72 215 340
-{"ok":false,"error":"the game refuses 72 at 215,340: Farms must be placed on an oasis. (reason 22)"}
-$ shc build 54 215 330
-{"ok":true,"type":54,"x":215,"y":330,"size":4,"placed":true,"id":19,"kind":1}
+```bat
+rem On Windows: the game manager. Leave its window open.
+tools\shcman-loop.cmd
 ```
 
-`stock` is what is in your stores and can be spent; `pending` is what you own but has not
-arrived: starting goods still counting in, and goods with no store to go to (food needs a
-granary, weapons an armory). `gold` is the real amount; `gold_shown` is the panel's, which
-catches up a moment later.
-
-Every reply is one JSON line with `"ok"`; failures add `"error"`. Exit status is 0 if all replies
-were ok. `shc -` reads commands from stdin, one per line, and prints each answer as soon as it
-comes, so a program can hold one `shc -` open and talk to the game through it.
-
-Commands that change the game run on the game's main thread: the agent subclasses the game
-window and runs each command when the game's message loop delivers a private message, so the
-game never sees its state change under it. They call the game's own functions where it has them
-(`set_rations`, the tax commit), and they run only in game modes confirmed to be offline.
-
-Every player action in the game is a numbered command (about 120 of them) with up to six
-parameters, queued on the game's command queue; the UI, the AI and multiplayer all go through
-it. `build` fills the parameters and queues command 0x1C exactly as the build menu does, so the
-game applies its own rules (cost, territory, free ground). The rest of the command table is the
-road map for more commands.
-
-### Finding more of the game
-
-```
-shc scan gold i32 1500          # value search in the game's static data (add `all` for the heap)
-shc keep gold 1320              # narrow after the value changes
-shc keep gold changed           # or: same, up, down
-shc peek i32 0xD6476C
-shc read 0x58C000 64
+```sh
+tools/windows.sh open 2                # two game windows, each with the bridge loaded
+cd trainer
+python3 -m shcbot.man 'agent PID state'                                  # talk to a game
+python3 -m shctrain.rl play my-run --pids $(../tools/windows.sh pids)    # train
 ```
 
-Everything known about the game lives in `crates/shc-core/src/addresses.rs`, each entry with a
-note on how it was confirmed.
-
-## Status
-
-| Milestone | What | State |
-|---|---|---|
-| 1 | Agent loads, pipe, memory read and scan | done |
-| 2 | Live state: date, speed, tax, rations, people, housing, popularity, gold, goods | done (food types next) |
-| 3 | Commands on the game thread: tax, rations, speed | done |
-| 4 | Building placement through the game's own command queue | done (type table and walls next) |
-| 5 | Skirmish setup and restart without the menus | map, lords, adding and removing players, restart (also from the menu), quit done; teams next |
-| 6 | Map and tile data | |
+`tools/setup.sh --check` tells you at any time what is missing and how to get it.
+[docs/getting-started.md](docs/getting-started.md) walks through all of it, including the
+console and replaying a game.
 
 ## Layout
 
-- `crates/`: the bridge (the agent that runs inside the game, and the `shc` command).
-- `console/`: the desktop app (training figures, replays, game windows).
-- `tools/`: the game manager (`shcman.py`), `deploy-agent.sh`, chart insights.
-- `trainer/`: the search that learns the economy (Python: `shctrain`, `shcbot`, tests, research
-  scripts in `mech/`, notes in `atlas/`). Its data (every run's games) is not in the repository:
-  `trainer/data.path` names the folder (see `trainer/shctrain/paths.py`). Tests:
-  `cd trainer && python3 -m unittest discover -s tests -t .`; before a long run:
-  `python3 -m shctrain.preflight --pids ... -- <the run's settings>`.
+| Folder | What is in it |
+|---|---|
+| `bridge/` | The bridge: `shc-agent` (the DLL in the game), `shc` (the command-line client), `shc-core` (addresses, protocol) |
+| `trainer/` | `shctrain` (the learning run, the older plan search, the action space), `shcbot` (the client for the game manager), `mech/` and `atlas/mechanics/` (measurements of the game's rules), tests |
+| `console/` | The desktop app and the plan editor |
+| `tools/` | Setup, the game manager, build and deploy scripts |
+| `docs/` | How each part works, the training method, the history |
+| `legacy/` | Where the project started: a bot that played with the mouse and read the screen |
+
+Run data (every game, the networks) is not in the repository. It lives in a data folder named in
+`local.env`; [docs/data-layout.md](docs/data-layout.md) describes it.
+
+## Documentation
+
+- [Getting started](docs/getting-started.md)
+- [Architecture](docs/architecture.md)
+- [The bridge: commands and how it works](docs/bridge.md)
+- [Training: the method, the inputs, the safeguards](docs/training.md)
+- [The console and the plan editor](docs/console.md)
+- [History: econ1 to econ8](docs/history.md)
+- [Game mechanics, measured](trainer/atlas/mechanics/)
+- [For coding agents: AGENTS.md](AGENTS.md)
+
+## Scope and limits
+
+- **Offline only.** The bridge refuses to act in a multiplayer game, and this is not to be
+  changed.
+- **One map, one task.** Economy during the ten-minute no-rush period on one skirmish map. No
+  combat yet.
+- **One game build.** Addresses are for Stronghold Crusader 1.1 and are checked against the
+  build's fingerprint before use.
+- **It needs the real game.** There is no simulator: every training game is a real game
+  process. Training speed is limited by CPU cores, one game window a core.
+
+This project is not affiliated with or endorsed by Firefly Studios. Stronghold Crusader is their
+game; you need your own copy.

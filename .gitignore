@@ -8,6 +8,5 @@ policy-runs/
 replays/
 
 # Each PC's own settings and paths.
-tools/local.cmd
-console/runs.path
+local.env
 trainer/data.path

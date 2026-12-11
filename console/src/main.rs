@@ -24,6 +24,7 @@
 //! own index folder, and print the last points of each chart's series, the time and the memory).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod local;
 mod browse;
 mod cams;
 mod charts;
@@ -40,6 +41,7 @@ mod train;
 mod why;
 mod win;
 
+use crate::local::RunFile;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -435,7 +437,7 @@ fn story_cli(what: &str) -> Result<String, String> {
         browse::Key::Game(run, id) => {
             let dir = runs::runs_dir().ok_or("no runs folder (--runs DIR)")?.join(&run);
             let cache = std::env::temp_dir().join(format!("shc-console-story-{run}.tsv"));
-            let mut ix = runs::Index::open(dir.join("games.jsonl"), cache, score::of_run(&run));
+            let mut ix = runs::Index::open(dir.join(RunFile::Games.name()), cache, score::of_run(&run));
             let had = ix.rows.len();
             ix.update(|_| {})?;
             out.push_str(&format!("index: {} games ({} from the cache) in {:.1} s\n", ix.rows.len(), had, t0.elapsed().as_secs_f32()));
@@ -474,12 +476,12 @@ fn series_cli(run: &str) -> Result<String, String> {
     let t0 = Instant::now();
     let dir = runs::runs_dir().ok_or("no runs folder (--runs DIR)")?.join(run);
     let cache = arg("--index").map(PathBuf::from).unwrap_or_else(|| std::env::temp_dir().join("shc-console-series")).join(format!("{run}.tsv"));
-    let mut ix = runs::Index::open(dir.join("games.jsonl"), cache, score::of_run(run));
+    let mut ix = runs::Index::open(dir.join(RunFile::Games.name()), cache, score::of_run(run));
     let had = ix.rows.len();
     ix.update(|_| {})?;
     let read = t0.elapsed();
     let games = Arc::new(std::mem::take(&mut ix.rows));
-    let rechecks = std::fs::read_to_string(dir.join("rechecks.jsonl")).map(|t| train::read_rechecks(&t)).unwrap_or_default();
+    let rechecks = std::fs::read_to_string(dir.join(RunFile::Rechecks.name())).map(|t| train::read_rechecks(&t)).unwrap_or_default();
     let t1 = Instant::now();
     let d = train::deep_of(games.clone(), &rechecks);
     let csv = std::fs::read_to_string(man::dir().join(format!("train-{run}.csv"))).ok();
@@ -521,7 +523,7 @@ fn series_cli(run: &str) -> Result<String, String> {
     tail("kept% slow", &c.success_slow, &mut out);
     let _ = writeln!(out, "bursts           {} covering {:.1}% of games, {} of {} new bests inside: {:?}", c.bursts.len(), c.burst_bests.1, c.burst_bests.0, c.bests.len(), c.bursts.iter().take(12).collect::<Vec<_>>());
     // Openings: recorded (openings.jsonl), else worked out from the log; the latest round's.
-    let (recorded, rounds) = match std::fs::read_to_string(dir.join("openings.jsonl")) {
+    let (recorded, rounds) = match std::fs::read_to_string(dir.join(RunFile::Openings.name())) {
         Ok(t) => (true, openings::read(&t)),
         Err(_) => (false, openings::from_rows(&games)),
     };
@@ -531,7 +533,7 @@ fn series_cli(run: &str) -> Result<String, String> {
             let _ = writeln!(out, "  {:5.1}%  {:5}  mean {:6.2}  best {:6.2}  {}{}", 100.0 * f.share, f.n, f.mean, f.best, f.name, f.kinds.map(|k| format!(" ({k} openings)")).unwrap_or_default());
         }
     }
-    if let Some(v) = std::fs::read(dir.join("insights.json")).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()) {
+    if let Some(v) = std::fs::read(dir.join(RunFile::Insights.name())).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()) {
         let i = train::read_insights(&v);
         let _ = writeln!(out, "insights         {} games, top cut {:.2} ({} / {})", i.games, i.top_cut, i.top_n, i.rest_n);
         let _ = writeln!(out, "  gold           {:?}", i.gold);
@@ -577,7 +579,7 @@ fn now_playing() -> Option<Now> {
         let dir = runs::runs_dir()?;
         let mut best: Option<(f64, Now)> = None;
         for e in std::fs::read_dir(dir).ok()?.flatten() {
-            let Ok(text) = std::fs::read_to_string(e.path().join("now.json")) else { continue };
+            let Ok(text) = std::fs::read_to_string(e.path().join(RunFile::Now.name())) else { continue };
             let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else { continue };
             let t = v["time"].as_f64().unwrap_or(0.0);
             let n = Now {

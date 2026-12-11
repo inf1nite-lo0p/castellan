@@ -4,6 +4,8 @@
 //! where it starts and how long it is), kept beside the console's log index and brought up to date
 //! with what was appended since; one game's member is read when it is opened.
 
+#[cfg(test)]
+use crate::local::RunFile;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::Path;
@@ -141,7 +143,7 @@ mod tests {
     fn members_are_found_and_read_and_the_index_grows() {
         let dir = std::env::temp_dir().join(format!("shc-console-frames-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
-        let path = dir.join("frames.jsonl.gz");
+        let path = dir.join(RunFile::Frames.name());
         let cache = dir.join("cache.tsv");
         let member = |id: i64| {
             let mut e = GzEncoder::new(Vec::new(), Compression::fast());

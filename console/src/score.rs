@@ -12,6 +12,7 @@
 //! A recorded game's score is always its log line's own (`line_score`): never worked out again,
 //! except for the oldest logs, whose lines have only [gold, people].
 
+use crate::local::RunFile;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -318,7 +319,7 @@ impl Scale {
 
 /// A run's scale from its folder's settings.json.
 pub fn of_dir(dir: &Path) -> Scale {
-    let v = std::fs::read(dir.join("settings.json")).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+    let v = std::fs::read(dir.join(RunFile::Settings.name())).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
     Scale::of_settings(v.as_ref())
 }
 
@@ -341,7 +342,7 @@ pub fn of_run(name: &str) -> Arc<Scale> {
         }
     }
     let dir = root.join(name);
-    let m = std::fs::metadata(dir.join("settings.json")).and_then(|m| m.modified()).ok();
+    let m = std::fs::metadata(dir.join(RunFile::Settings.name())).and_then(|m| m.modified()).ok();
     let s = match seen.get(name) {
         Some((_, was, s)) if *was == m => s.clone(),
         _ => Arc::new(of_dir(&dir)),

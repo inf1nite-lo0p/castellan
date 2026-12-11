@@ -117,6 +117,7 @@ pub const RATIONS: [&str; 5] = ["none", "half", "normal", "extra", "double"];
 pub const MONTH: i64 = 800;
 
 /// Every building type the game has a name for: (type, name), by name. (For a list to choose from.)
+#[allow(dead_code)] // (the plan editor's list)
 pub fn building_types() -> Vec<(i64, &'static str)> {
     let mut v: Vec<(i64, &'static str)> = TYPES.iter().map(|t| (t.0, t.1)).collect();
     v.sort_by_key(|t| t.1);
@@ -125,6 +126,7 @@ pub fn building_types() -> Vec<(i64, &'static str)> {
 }
 
 /// The goods' names as plans write them ("wood", "stone", ...).
+#[allow(dead_code)] // (the plan editor's list)
 pub fn good_names() -> Vec<&'static str> {
     GOODS.iter().map(|g| g.1).collect()
 }

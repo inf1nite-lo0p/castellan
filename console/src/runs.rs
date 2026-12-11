@@ -7,6 +7,7 @@
 //! next start only reads what the trainer appended since. One game's line is read when it is
 //! opened. Nothing here writes anywhere but the console's own index folder.
 
+use crate::local::{RunFile, Setting};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -204,7 +205,7 @@ fn arg(name: &str) -> Option<String> {
 /// The repo's replays folder: --replays, SHC_REPLAYS, or a `replays` folder above the program (or
 /// beside a worktree, in the main checkout).
 pub fn replays_dir() -> PathBuf {
-    if let Some(p) = arg("--replays").or_else(|| std::env::var("SHC_REPLAYS").ok()) {
+    if let Some(p) = arg("--replays").or_else(|| Setting::Replays.get()) {
         return p.into();
     }
     let mut at = std::env::current_exe().ok();
@@ -222,26 +223,18 @@ pub fn replays_dir() -> PathBuf {
     "replays".into()
 }
 
-/// The trainer's runs/train folder: --runs, SHC_RUNS, or the one line of `console/runs.path`
-/// (not in git: each PC has its own; the trainer runs in WSL, so here it is a \\wsl.localhost path).
+/// The trainer's runs/train folder: --runs, or SHC_RUNS (the environment's, or local.env's: the
+/// trainer runs in WSL, so here it is a \\wsl.localhost path).
 pub fn runs_dir() -> Option<PathBuf> {
-    if let Some(p) = arg("--runs").or_else(|| std::env::var("SHC_RUNS").ok()) {
+    if let Some(p) = arg("--runs").or_else(|| Setting::Runs.get()) {
         return Some(p.into());
-    }
-    let mut at = std::env::current_exe().ok();
-    while let Some(p) = at {
-        if let Ok(line) = std::fs::read_to_string(p.join("runs.path")) {
-            let dir = PathBuf::from(line.trim());
-            return dir.is_dir().then_some(dir);
-        }
-        at = p.parent().map(|p| p.to_path_buf());
     }
     None
 }
 
 /// Where the console keeps its indexes.
 fn index_dir() -> PathBuf {
-    if let Some(p) = arg("--index").or_else(|| std::env::var("SHC_INDEX").ok()) {
+    if let Some(p) = arg("--index").or_else(|| Setting::Index.get()) {
         return p.into();
     }
     let base = std::env::var("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|_| std::env::temp_dir());
@@ -357,7 +350,7 @@ pub fn settle(st: &mut Story, scale: Arc<Scale>, row: Option<&GameRow>) {
 
 /// One game's log line, read from its place in the file.
 pub fn read_game(dir: &Path, row: &GameRow) -> Result<Value, String> {
-    let mut f = std::fs::File::open(dir.join("games.jsonl")).map_err(|e| e.to_string())?;
+    let mut f = std::fs::File::open(dir.join(RunFile::Games.name())).map_err(|e| e.to_string())?;
     f.seek(SeekFrom::Start(row.off)).map_err(|e| e.to_string())?;
     let mut buf = vec![0u8; row.len as usize];
     f.read_exact(&mut buf).map_err(|e| e.to_string())?;
@@ -466,7 +459,7 @@ pub struct Index {
 impl Index {
     pub fn open(log: PathBuf, cache: PathBuf, scale: Arc<Scale>) -> Index {
         let fingerprint = Self::fingerprint_of(&log);
-        let openings = log.parent().is_some_and(|d| d.join("rounds.jsonl").is_file());
+        let openings = log.parent().is_some_and(|d| d.join(RunFile::Rounds.name()).is_file());
         let mut ix = Index { log, cache, rows: Vec::new(), indexed: 0, fingerprint, scale, openings };
         if let Ok(text) = std::fs::read_to_string(&ix.cache) {
             let mut lines = text.lines();
@@ -560,7 +553,7 @@ impl Index {
 
 fn milestones(dir: &Path) -> HashMap<i64, Milestone> {
     let mut out = HashMap::new();
-    if let Ok(text) = std::fs::read_to_string(dir.join("milestones.jsonl")) {
+    if let Ok(text) = std::fs::read_to_string(dir.join(RunFile::Milestones.name())) {
         for l in text.lines() {
             if let Ok(v) = serde_json::from_str::<Value>(l) {
                 if let Some(id) = v["id"].as_i64() {
@@ -652,10 +645,10 @@ pub fn poll(handle: Handle, wake: impl Fn() + Send + 'static) {
             // The runs.
             if let Some(root) = &runs_at {
                 let mut names: Vec<String> = std::fs::read_dir(root)
-                    .map(|rd| rd.flatten().filter(|e| e.path().join("games.jsonl").is_file()).map(|e| e.file_name().to_string_lossy().to_string()).collect())
+                    .map(|rd| rd.flatten().filter(|e| e.path().join(RunFile::Games.name()).is_file()).map(|e| e.file_name().to_string_lossy().to_string()).collect())
                     .unwrap_or_default();
                 // Newest first.
-                names.sort_by_key(|n| std::cmp::Reverse(modified(&root.join(n).join("games.jsonl"))));
+                names.sort_by_key(|n| std::cmp::Reverse(modified(&root.join(n).join(RunFile::Games.name()))));
                 if names != cat.runs.iter().map(|r| r.name.clone()).collect::<Vec<_>>() {
                     let old = std::mem::take(&mut cat.runs);
                     cat.runs = names
@@ -679,7 +672,7 @@ pub fn poll(handle: Handle, wake: impl Fn() + Send + 'static) {
                 }
                 for k in 0..cat.runs.len() {
                     let (name, dir) = (cat.runs[k].name.clone(), cat.runs[k].dir.clone());
-                    let log = dir.join("games.jsonl");
+                    let log = dir.join(RunFile::Games.name());
                     let m = modified(&log);
                     let rescaled = indexes.get(&name).is_some_and(|ix| *ix.scale != *score::of_run(&name));
                     if m == cat.runs[k].modified && cat.runs[k].error.is_none() && !rescaled {
@@ -695,7 +688,7 @@ pub fn poll(handle: Handle, wake: impl Fn() + Send + 'static) {
                     });
                     cat.runs[k].bytes = std::fs::metadata(&log).map(|m| m.len()).unwrap_or(0);
                     cat.runs[k].milestones = Arc::new(milestones(&dir));
-                    cat.runs[k].best = std::fs::read(dir.join("best.json")).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).and_then(|v| v["id"].as_i64());
+                    cat.runs[k].best = std::fs::read(dir.join(RunFile::Best.name())).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).and_then(|v| v["id"].as_i64());
                     // Show the cached part at once, then the rest as it is read.
                     cat.runs[k].games = Arc::new(ix.rows.clone());
                     cat.runs[k].indexed = ix.indexed;
@@ -784,7 +777,7 @@ pub fn load(cat: &Catalog, file: Option<&Path>, run: Option<&str>, game: Option<
 /// The refusal reasons of a log game, from its run's frames.jsonl.gz when the run has one (older
 /// runs do not: their refusals stay "refused by the game").
 pub fn with_reasons(st: &mut Story, dir: &Path, run: &str, id: i64) {
-    let path = dir.join("frames.jsonl.gz");
+    let path = dir.join(RunFile::Frames.name());
     if !path.exists() {
         return;
     }
@@ -830,7 +823,7 @@ mod tests {
     #[test]
     fn the_index_reads_appends_and_keeps_its_cache() {
         let d = tmp("index");
-        let log = d.join("games.jsonl");
+        let log = d.join(RunFile::Games.name());
         let cache = d.join("cache").join("run.tsv");
         std::fs::write(&log, format!("{}{}", line(0, 100, 4), line(1, 13017, 304))).unwrap();
         let mut ix = Index::open(log.clone(), cache.clone(), Arc::new(Scale::yours()));
@@ -872,7 +865,7 @@ mod tests {
     #[test]
     fn the_index_keeps_checkpoints_and_when_plans_act() {
         let d = tmp("deep");
-        let log = d.join("games.jsonl");
+        let log = d.join(RunFile::Games.name());
         let cache = d.join("cache").join("run.tsv");
         // A game of today's log, and one of an older log without diag or steps.
         let new = r#"{"id":0,"parent":null,"ops":["random"],"score":[7.4,1019,21],"summary":{"gold":1019,"people":21,"failed":3,"steps":12,"peak":58,"checks":{"2400":[126,35,58],"4800":[0,58,58],"24000":[1019,21,58]}},"diag":{"ticks":{"1":[0,16,64,66],"0":[4,6,8,10,12],"2":[89,91,108]}}}"#;

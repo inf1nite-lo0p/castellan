@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# None of these jobs needs the game: they are the tests that run without it.
+jobs:
+  bridge:
+    name: Bridge (Rust, 32-bit Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: rustup show
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release
+      - name: Test
+        run: cargo test --release -p shc-agent
+
+  console:
+    name: Console (Rust, Windows)
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: console
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: console
+      - name: Build
+        run: cargo build --release --target x86_64-pc-windows-msvc
+      - name: Test
+        run: cargo test --release --target x86_64-pc-windows-msvc
+
+  trainer:
+    name: Trainer (Python)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: trainer
+    env:
+      SHC_DATA: ${{ runner.temp }}/castellan-data
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: trainer/requirements.txt
+      - name: Dependencies
+        run: pip install --index-url https://download.pytorch.org/whl/cpu torch && pip install numpy
+      - name: An empty data folder
+        run: mkdir -p "$SHC_DATA/runs/train"
+      - name: Test
+        run: python -W ignore -m unittest discover -s tests -t .

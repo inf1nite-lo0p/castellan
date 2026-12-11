@@ -29,9 +29,10 @@ import time
 import zlib
 
 def _data():
-    """The trainer's data folder: SHC_DATA, or the one line of trainer/data.path."""
-    f = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "trainer", "data.path")
-    return os.environ.get("SHC_DATA") or open(f).read().strip()
+    """The trainer's data folder (trainer/shctrain/paths.py)."""
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "trainer"))
+    from shctrain.paths import DATA
+    return DATA
 
 
 SHC = _data()

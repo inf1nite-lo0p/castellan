@@ -3,6 +3,7 @@
 //! file left (an old one) is charted from the index of its log (runs.rs), without the parts only
 //! the progress file has (what the archive kept, kinds of town, speed).
 
+use crate::local::RunFile;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -813,7 +814,7 @@ pub fn poll(handle: Handle, catalog: runs::Handle, wake: impl Fn() + Send + 'sta
             }
             // insights.json (tools/insights.py), read again when it changes.
             for r in &cat.runs {
-                let p = r.dir.join("insights.json");
+                let p = r.dir.join(RunFile::Insights.name());
                 let m = std::fs::metadata(&p).and_then(|m| m.modified()).ok();
                 if m.is_some() && insights.get(&r.name).map(|x| x.0) != Some(m) {
                     if let Some(v) = std::fs::read(&p).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()) {
@@ -824,10 +825,10 @@ pub fn poll(handle: Handle, catalog: runs::Handle, wake: impl Fn() + Send + 'sta
             }
             // rounds.jsonl (a run that learns by playing), read again when it grows or changes.
             for r in &cat.runs {
-                let m = std::fs::metadata(r.dir.join("rounds.jsonl")).ok();
+                let m = std::fs::metadata(r.dir.join(RunFile::Rounds.name())).ok();
                 let key = m.as_ref().map(|m| (m.len(), m.modified().ok()));
                 if key.is_some() && rounds.get(&r.name).map(|x| x.0) != Some(key) {
-                    if let Ok(text) = std::fs::read_to_string(r.dir.join("rounds.jsonl")) {
+                    if let Ok(text) = std::fs::read_to_string(r.dir.join(RunFile::Rounds.name())) {
                         rounds.insert(r.name.clone(), (key, Arc::new(read_rounds(&text))));
                         changed = true;
                     }
@@ -835,10 +836,10 @@ pub fn poll(handle: Handle, catalog: runs::Handle, wake: impl Fn() + Send + 'sta
             }
             // openings.jsonl (a run that records its openings), read again when it grows or changes.
             for r in &cat.runs {
-                let m = std::fs::metadata(r.dir.join("openings.jsonl")).ok();
+                let m = std::fs::metadata(r.dir.join(RunFile::Openings.name())).ok();
                 let key = m.as_ref().map(|m| (m.len(), m.modified().ok()));
                 if key.is_some() && openings.get(&r.name).map(|x| x.0) != Some(key) {
-                    if let Ok(text) = std::fs::read_to_string(r.dir.join("openings.jsonl")) {
+                    if let Ok(text) = std::fs::read_to_string(r.dir.join(RunFile::Openings.name())) {
                         openings.insert(r.name.clone(), (key, (true, Arc::new(crate::openings::read(&text)))));
                         changed = true;
                     }
@@ -847,14 +848,14 @@ pub fn poll(handle: Handle, catalog: runs::Handle, wake: impl Fn() + Send + 'sta
             // The log charts: at most every few seconds a run (a live run adds a game a second),
             // and at once when a run is first seen or its index is done reading.
             for r in &cat.runs {
-                let rf = std::fs::metadata(r.dir.join("rechecks.jsonl")).ok();
+                let rf = std::fs::metadata(r.dir.join(RunFile::Rechecks.name())).ok();
                 let key = (r.games.len(), rf.as_ref().map(|m| m.len()).unwrap_or(0), rf.and_then(|m| m.modified().ok()));
                 let due = match deep_seen.get(&r.name) {
                     None => true,
                     Some((k, at)) => *k != key && (at.elapsed() >= DEEP_EVERY || (!r.reading && r.games.len() != k.0 && !r.live())),
                 };
                 if due && !r.games.is_empty() {
-                    let rechecks = std::fs::read_to_string(r.dir.join("rechecks.jsonl")).map(|t| read_rechecks(&t)).unwrap_or_default();
+                    let rechecks = std::fs::read_to_string(r.dir.join(RunFile::Rechecks.name())).map(|t| read_rechecks(&t)).unwrap_or_default();
                     deep.insert(r.name.clone(), Arc::new(deep_of(r.games.clone(), &rechecks)));
                     // A run that does not record its openings: worked out from its log.
                     if openings.get(&r.name).is_none_or(|o| !o.1 .0) {
@@ -1053,7 +1054,7 @@ mod tests {
     #[ignore]
     fn real_rounds() {
         let dir = runs::runs_dir().expect("the runs folder");
-        let p = dir.join("econ5").join("rounds.jsonl");
+        let p = dir.join("econ5").join(RunFile::Rounds.name());
         let text = std::fs::read_to_string(&p).expect("rounds.jsonl");
         let r = read_rounds(&text);
         let lines = text.lines().filter(|l| !l.trim().is_empty()).count();

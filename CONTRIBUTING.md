@@ -1,8 +1,12 @@
 # Contributing
 
+Start with [AGENTS.md](AGENTS.md): it has the rules, the layout, and how to build and test each
+part. `tools/setup.sh --check` tells you what your PC is missing. This page adds the rules that
+are specific to the bridge.
+
 ## The rule for addresses
 
-Everything the bridge knows about the game lives in `crates/shc-core/src/addresses.rs`, keyed
+Everything the bridge knows about the game lives in `bridge/shc-core/src/addresses.rs`, keyed
 by game build. An address goes in only once it has been **confirmed**, and its doc comment says
 how: a value that followed the screen over time, or game code that reads or writes it. Guesses
 stay out of the table (and out of `state`) until they are confirmed.
@@ -31,7 +35,9 @@ stay out of the table (and out of `state`) until they are confirmed.
 ## Checks
 
 ```
-cargo fmt --check
-cargo clippy --all-targets
-cargo test
+cargo test --release -p shc-agent                                  # bridge
+cd console && cargo test --release --target x86_64-pc-windows-msvc # console
+cd trainer && python3 -m unittest discover -s tests -t .           # trainer
 ```
+
+CI runs the same three on every push and pull request.

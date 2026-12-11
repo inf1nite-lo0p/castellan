@@ -1,4 +1,4 @@
-"""Client for shcman, the Windows-side game manager (shc-bridge/tools/shcman.py).
+"""Client for shcman, the Windows-side game manager (tools/shcman.py).
 
 It talks through request/result files, so it needs no network and no way to start Windows
 programs (it keeps working when WSL's interop is down).
@@ -14,7 +14,10 @@ import time
 import uuid
 from pathlib import Path
 
-QUEUE = Path(os.environ.get("SHCMAN_QUEUE", "/mnt/c/Users/Mohammad/AppData/Local/Temp/shcman"))
+from shcbot.local import setting
+
+# (The manager's request folder: SHCMAN_QUEUE in local.env. Unset, the manager counts as down.)
+QUEUE = Path(setting("SHCMAN_QUEUE", "shcman-queue-not-set"))
 
 
 class ManagerDown(RuntimeError):
@@ -32,7 +35,8 @@ def up(max_age=5.0):
 def send(cmds, timeout=600):
     """Send a list of commands; return the list of replies."""
     if not up():
-        raise ManagerDown("shcman is not running (start tools/shcman-loop.cmd on Windows)")
+        raise ManagerDown(f"shcman is not running, or its queue is not at {QUEUE} (start tools/shcman-loop.cmd on Windows; "
+                          f"SHCMAN_QUEUE in local.env names the folder: tools/setup.sh)")
     rid = f"{time.time():.6f}-{uuid.uuid4().hex[:6]}"
     tmp = QUEUE / f"tmp-{rid}"
     tmp.write_text(json.dumps(cmds))

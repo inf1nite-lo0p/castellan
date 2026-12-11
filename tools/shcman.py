@@ -49,10 +49,12 @@ import time
 import traceback
 from pathlib import Path
 
-# (Where the game is installed: SHC_GAME_DIR, set in tools\local.cmd.)
-GAME_DIR = Path(os.environ.get("SHC_GAME_DIR", r"C:\Program Files (x86)\Stronghold Crusader"))
-GAME_EXE = GAME_DIR / "Stronghold Crusader.exe"
 REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / "trainer"))
+from shcbot.local import need  # noqa: E402  (this PC's settings: the repository's local.env)
+
+GAME_DIR = Path(need("SHC_GAME_DIR"))
+GAME_EXE = GAME_DIR / "Stronghold Crusader.exe"
 SHC = REPO / "target" / "i686-pc-windows-msvc" / "release" / "shc.exe"
 CARGO = Path(os.environ.get("CARGO", Path.home() / ".cargo" / "bin" / "cargo.exe"))
 TEMP = Path(os.environ["TEMP"])

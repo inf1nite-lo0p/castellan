@@ -11,6 +11,7 @@
 //! A log game with a saved replay gets both (`merge`). Older records lack the newer parts: the
 //! story says what is missing instead of guessing it.
 
+use crate::local::RunFile;
 use serde_json::Value;
 
 use crate::names::{self, commas, describe, Act, MONTH};
@@ -452,7 +453,7 @@ pub fn from_log_on(e: &Value, run: &str, setup: Option<&Setup>, scale: std::sync
     if st.taxed.is_empty() {
         // Games played before the log had it: the run's taxed.jsonl (rl.py `taxed NAME`), one {"id", "taxed"} a line.
         if let (Some(id), Some(root)) = (i(&e["id"]), crate::runs::runs_dir()) {
-            if let Ok(text) = std::fs::read_to_string(root.join(run).join("taxed.jsonl")) {
+            if let Ok(text) = std::fs::read_to_string(root.join(run).join(RunFile::Taxed.name())) {
                 let key = format!("{{\"id\": {id},");
                 if let Some(v) = text.lines().find(|l| l.starts_with(&key)).and_then(|l| serde_json::from_str::<Value>(l).ok()) {
                     st.taxed = rows(&v["taxed"]);
