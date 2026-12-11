@@ -1257,6 +1257,19 @@ fn main() -> eframe::Result<()> {
         String::new()
     };
     let end = base["end"]["tick"].as_i64().unwrap_or(24_000);
+    // His plan names exact tiles, chosen for his own town. Once you change anything, the town differs
+    // (other buildings in the way, a tree not yet cut), so each of his builds may also go on the
+    // nearest tile the game allows when its own is taken: a granary further, as it must touch
+    // another. Where its own tile is free nothing changes: his unedited game plays the same.
+    // (--exact: tiles as written.)
+    if !std::env::args().any(|a| a == "--exact") {
+        for x in steps.iter_mut().filter(|x| x.tick > 50) {
+            let w: Vec<&str> = x.cmd.split_whitespace().collect();
+            if w.len() == 4 && w[0] == "build" {
+                x.cmd = format!("{} near {}", x.cmd, if w[1] == "80" { 30 } else { 12 });
+            }
+        }
+    }
     let st = Arc::new(Mutex::new(St {
         next_id: steps.len() as u64,
         steps,
@@ -1286,19 +1299,6 @@ fn main() -> eframe::Result<()> {
         plan: plan.clone(),
         out,
     };
-    // His plan names exact tiles, chosen for his own town. Once you change anything, the town differs
-    // (other buildings in the way, a tree not yet cut), so each of his builds may also go on the
-    // nearest tile the game allows when its own is taken: a granary further, as it must touch
-    // another. Where its own tile is free nothing changes: his unedited game plays the same.
-    // (--exact: tiles as written.)
-    if !std::env::args().any(|a| a == "--exact") {
-        for x in steps.iter_mut().filter(|x| x.tick > 50) {
-            let w: Vec<&str> = x.cmd.split_whitespace().collect();
-            if w.len() == 4 && w[0] == "build" {
-                x.cmd = format!("{} near {}", x.cmd, if w[1] == "80" { 30 } else { 12 });
-            }
-        }
-    }
     let base_score: Option<f64> = base["title"].as_str().and_then(|t| t.split("score ").nth(1)).and_then(|t| t.split(' ').next()).and_then(|t| t.parse().ok());
     let title = format!("Plan editor: {}", plan.file_name().and_then(|n| n.to_str()).unwrap_or("plan"));
     let viewport = egui::ViewportBuilder::default().with_title(title).with_inner_size([470.0, 900.0]).with_min_inner_size([380.0, 400.0]).with_always_on_top();
