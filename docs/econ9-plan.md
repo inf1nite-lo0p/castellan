@@ -405,3 +405,23 @@ Confirmed, not fixed yet (work for before step 5):
 - Ranked inputs 1 and 3 of the review (migration counter, tax in force and accrued) are step 3
   as planned; 5, 7 and 8 (unfinished batches, field and herd state, food rotation) fit step 4 and
   need the readers the notes name.
+
+### After step 2: the plateau, and a fourth delete (2026-12-11)
+
+- **Ordinary builds keep off ground no peasant can reach.** The two huts that never got a
+  worker stood on the west plateau (height 80, no way from the keep): a build beside its own
+  kind, or near trees at the plateau's foot, could land on it. With `policy econ9 on` a build
+  from any anchor but `high` skips those tiles. In econ8's newest 208 games 116 workplaces were
+  built up there (106 woodcutter's huts, in 68 of the games); in a 208-game test run on the new
+  build, 1 (an ox tether at the edge, by a 3x3 test that may overcount).
+- **`delete TYPE unreached`**: the oldest building of the type that the layout finds cut off
+  (takes workers, no free tile beside it that a walker from the keep reaches). With it,
+  `cut_off:T` per type with jobs. Asked for by the user after the review's finding that a
+  walled-in, staffed building could not be picked. Used 4 times in the test run.
+- **Test run on the final build**: 208 games on eight windows, no failed game, 1,014 inputs and
+  799 moves (econ8: 1,004 and 768), 109 inputs constant, none by construction.
+
+**Later, the right fix for delete (user, 2026-12-11): let him point.** He picks "delete", then
+one of his own buildings from a list, each described to the network by its own facts. It is the
+same machinery as the per-building view (step 4b's larger version) and changes the network's
+shape; not in econ9's first run.

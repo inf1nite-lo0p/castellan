@@ -83,6 +83,8 @@ pub struct More {
     pub taken: i64,
     /// Open jobs the game leaves open (`core::Stuck`).
     pub stuck: i64,
+    /// Per type: his buildings of its kind that are cut off (`hands::cut_off`).
+    pub cut_off: Vec<i64>,
     pub drink_serving: i64,
     pub drink_least: i64,
     pub good_things: i64,

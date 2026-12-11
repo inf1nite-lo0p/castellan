@@ -170,7 +170,7 @@ def labour(rep, names, got):
 
 def lists(names, rep, econ9):
     gone = ["score:people", "idle", "staffed:301", "unstaffed:324", "to_job_fill", "time_left", "norush_left", "ratpop:0", "taxgold:3", "taxpop:0", "at_sites:wood", "starved:74", "rate:92", "rate:56", "walk:56", "canmove:tax", "canmove:gap", "ratmonths:0", "short:52"]
-    here = ["ale_cover", "ale_to_step", "peasants_ready", "peasants_coming", "peasants_taken", "to_staffing", "jobs_stuck", "jobs_before:51", "jobs_same:51", "inns_all", "inns_serving", "inns_dry", "inn_drink_serving", "inn_drink_least", "score:now", "horizon:0", "initial_pending:wood", "walk_gap:51", "walk_none:51",
+    here = ["ale_cover", "ale_to_step", "peasants_ready", "peasants_coming", "peasants_taken", "to_staffing", "jobs_stuck", "cut_off:51", "jobs_before:51", "jobs_same:51", "inns_all", "inns_serving", "inns_dry", "inn_drink_serving", "inn_drink_least", "score:now", "horizon:0", "initial_pending:wood", "walk_gap:51", "walk_none:51",
             "reach:keep:stockpile", "rate:85", "rate:51", "rate:78", "wealth:goods", "tick", "canmove:build", "canmove:market buy", "short:51", "ratmonths:1"]
     if econ9:
         rep.say("the list has none of the inputs econ9 leaves out", not [n for n in gone if n in names], str([n for n in gone if n in names]))

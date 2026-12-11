@@ -61,6 +61,9 @@ pub fn reset() {
     if let Ok(mut m) = MAKE.lock() {
         *m = None;
     }
+    if let Ok(mut c) = CUT_OFF.lock() {
+        c.clear();
+    }
 }
 
 /// The product in force for a kind (its default when none was set).
@@ -107,15 +110,46 @@ fn apply(l: &Layout) {
     }
 }
 
-/// Which of his buildings of a kind a delete takes.
-pub const WHICH: [&str; 3] = ["newest", "oldest", "idle"];
+/// Which of his buildings of a kind a delete takes. The last (`unreached`) is offered with
+/// `policy econ9 on` only (`WHICH_OLD`: the rules before it).
+pub const WHICH: [&str; 4] = ["newest", "oldest", "idle", "unreached"];
+pub const WHICH_OLD: usize = 3;
+
+/// His workplaces no free tile beside which a walker from the keep reaches (id, stamp), as the
+/// layout last found them (`policy::layout`, with `policy layout on`): walled in by other
+/// buildings, or on ground cut off from the keep.
+static CUT_OFF: Mutex<Vec<(u32, i64)>> = Mutex::new(Vec::new());
+
+pub fn set_cut_off(l: &Layout, ids: &[u32]) {
+    let stamp = |id: u32| unsafe { ((l.buildings + id * l.building_stride + l.building.stamp) as *const i32).read_unaligned() as i64 };
+    if let Ok(mut c) = CUT_OFF.lock() {
+        *c = ids.iter().map(|&id| (id, stamp(id))).collect();
+    }
+}
+
+/// Per kind: how many of his buildings are cut off (those of `set_cut_off` still standing).
+pub fn cut_off(l: &Layout, player: u32) -> BTreeMap<i64, i64> {
+    let cut = CUT_OFF.lock().map(|c| c.clone()).unwrap_or_default();
+    let mut out = BTreeMap::new();
+    for (id, kind, stamp, _, _) in own(l, player) {
+        if cut.contains(&(id, stamp)) {
+            *out.entry(kind).or_insert(0) += 1;
+        }
+    }
+    out
+}
 
 /// Per kind of his buildings: the record of the newest, the oldest (by stamp: the order they were
-/// placed), and the oldest of those that take workers and have none (idle). Game thread.
-pub fn picks(l: &Layout, player: u32) -> BTreeMap<i64, [Option<u32>; 3]> {
-    let mut out: BTreeMap<i64, [Option<(i64, u32)>; 3]> = BTreeMap::new();
+/// placed), the oldest of those that take workers and have none (idle), and the oldest of those
+/// that are cut off (`set_cut_off`). Game thread.
+pub fn picks(l: &Layout, player: u32) -> BTreeMap<i64, [Option<u32>; 4]> {
+    let cut = CUT_OFF.lock().map(|c| c.clone()).unwrap_or_default();
+    let mut out: BTreeMap<i64, [Option<(i64, u32)>; 4]> = BTreeMap::new();
     for (id, kind, stamp, need, have) in own(l, player) {
-        let e = out.entry(kind).or_insert([None; 3]);
+        let e = out.entry(kind).or_insert([None; 4]);
+        if cut.contains(&(id, stamp)) && e[3].is_none_or(|(s, _)| stamp < s) {
+            e[3] = Some((stamp, id));
+        }
         if e[0].is_none_or(|(s, _)| stamp > s) {
             e[0] = Some((stamp, id));
         }

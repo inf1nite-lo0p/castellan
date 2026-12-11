@@ -647,6 +647,7 @@ fn read_town_now(l: &Layout, player: u32, spec: &Spec, game: &mut Game, r_home: 
         }
         anchors[A_HIGH] = game.high.as_ref().and_then(|h| h.tiles.first().copied());
     }
+    KEEP_OFF.with(|k| *k.borrow_mut() = if sp.v9 { game.high.as_ref().map(|h| h.on.clone()) } else { None });
     if sp.hands {
         let g = core::groves(&trees, home, anchors[core::A_TREES]);
         anchors[core::A_TREES2] = g.first().copied();
@@ -733,7 +734,7 @@ fn read_town_now(l: &Layout, player: u32, spec: &Spec, game: &mut Game, r_home: 
         // building picked.)
         let mut ok: BTreeMap<u32, bool> = BTreeMap::new();
         let mut deletable = |id: u32| *ok.entry(id).or_insert_with(|| crate::actions::delete_check(l, id).is_ok());
-        t.del_ok = sp.types.iter().map(|ty| picks.get(&ty.1).map_or([false; 3], |p| p.map(|x| x.is_some_and(&mut deletable)))).collect();
+        t.del_ok = sp.types.iter().map(|ty| picks.get(&ty.1).map_or([false; 4], |p| p.map(|x| x.is_some_and(&mut deletable)))).collect();
         t.make_now = sp
             .types
             .iter()
@@ -768,6 +769,8 @@ fn read_town_now(l: &Layout, player: u32, spec: &Spec, game: &mut Game, r_home: 
             *by.entry(kind).or_insert(0) += n - game.stuck.of(b);
         }
         t.open_jobs = by.into_iter().filter(|o| o.1 > 0).collect();
+        let cut = crate::hands::cut_off(l, player);
+        t.more.cut_off = sp.types.iter().map(|ty| cut.get(&ty.1).copied().unwrap_or(0)).collect();
         t.more.stuck = game.stuck.jobs.values().sum();
     }
     // The walk bits, read once for the view, info and layout (each keeps what it searched until
@@ -1236,7 +1239,23 @@ pub struct High {
     /// Nearest to home first; the first is the `high` anchor's tile.
     tiles: Vec<(i32, i32)>,
     /// By y * 400 + x.
-    on: Vec<bool>,
+    on: std::sync::Arc<Vec<bool>>,
+}
+
+thread_local! {
+    /// With `policy econ9 on`: the high ground's tiles (`High::on`), which a build looked for
+    /// from any anchor but `high` keeps off. Before, a build near its own kind or near trees at
+    /// the foot of a plateau could land on it, where no peasant comes: the job stayed open for
+    /// the rest of the game (seen in econ8's games, mech/staff_check.py). Game thread.
+    static KEEP_OFF: std::cell::RefCell<Option<std::sync::Arc<Vec<bool>>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// A footprint (top-left `x`, `y`, `size` a side) with a tile on the ground builds keep off.
+fn kept_off(x: i32, y: i32, size: i32) -> bool {
+    use crate::land::SIZE;
+    KEEP_OFF.with(|k| {
+        k.borrow().as_ref().is_some_and(|on| (y..y + size).any(|v| (x..x + size).any(|u| (0..SIZE).contains(&u) && (0..SIZE).contains(&v) && on[(v * SIZE + u) as usize])))
+    })
 }
 
 /// A `high` search asks the game about at most this many tiles: as many as a search that finds
@@ -1258,7 +1277,7 @@ impl High {
         for &(x, y) in &tiles {
             on[(y * SIZE + x) as usize] = true;
         }
-        High { tiles, on }
+        High { tiles, on: std::sync::Arc::new(on) }
     }
 
     fn contains(&self, x: i32, y: i32) -> bool {
@@ -1376,7 +1395,7 @@ fn search_with(l: &Layout, player: u32, ty: i32, from: (i32, i32), home: (i32, i
         if let Some(kind) = beside_kind(ty, b) {
             let (x0, y0, x1, y1) = home_box(home, r_home);
             let inside = |x: i32, y: i32| (x0..=x1).contains(&x) && (y0..=y1).contains(&y);
-            return search_beside(l, player, ty, kind, size, start(from, home, r_home), &inside, b, stats);
+            return search_beside(l, player, ty, kind, size, start(from, home, r_home), &|x, y| inside(x, y) && !kept_off(x, y, size), b, stats);
         }
     }
     let gap = gap_for(ty, b, gap);
@@ -1394,7 +1413,7 @@ fn search_with(l: &Layout, player: u32, ty: i32, from: (i32, i32), home: (i32, i
         None => NEAR,
     };
     let now = Ty::I32.read(l.tick).unwrap_or(0);
-    let free = |x: i32, y: i32| (y..y + size).all(|v| (x..x + size).all(|u| crate::land::on_map(u, v) && crate::land::building_at(u, v) == 0));
+    let free = |x: i32, y: i32| !kept_off(x, y, size) && (y..y + size).all(|v| (x..x + size).all(|u| crate::land::on_map(u, v) && crate::land::building_at(u, v) == 0));
     if let Some((g, _)) = special {
         // Its ground's tiles in home, in the rings' order (nearest on either axis, then by y, x).
         let sites = g.sites(ty, size, (x0, y0, x1, y1));
@@ -1434,7 +1453,7 @@ fn search_with(l: &Layout, player: u32, ty: i32, from: (i32, i32), home: (i32, i
                 stats.skipped += 1;
                 return false;
             }
-            if !gap_ok(x, y, size, gap) {
+            if kept_off(x, y, size) || !gap_ok(x, y, size, gap) {
                 stats.skipped += 1;
                 return false;
             }

@@ -105,6 +105,7 @@ pub fn names(s: &Space, legacy: Vec<String>) -> Vec<String> {
     v.extend(walks.iter().map(|k| format!("walk_none:{k}")));
     v.extend(LABOUR.iter().map(|n| n.to_string()));
     let wt = job_types(s);
+    v.extend(wt.iter().map(|&i| format!("cut_off:{}", s.types[i].0)));
     v.extend(wt.iter().map(|&i| format!("jobs_before:{}", s.types[i].0)));
     v.extend(wt.iter().map(|&i| format!("jobs_same:{}", s.types[i].0)));
     if s.layout {
@@ -145,6 +146,7 @@ pub fn values(s: &Space, t: &Town, legacy_names: &[String], legacy: Vec<f32>) ->
     v.extend([m.ready, m.coming, m.taken].map(|n| slog(n, 60.0)));
     v.push((STAFF_AT - t.tick).rem_euclid(200) as f32 / 200.0);
     v.push(slog(m.stuck, AHEAD_CAP));
+    v.extend(job_types(s).iter().map(|&i| slog(m.cut_off.get(i).copied().unwrap_or(0), 20.0)));
     let kinds: Vec<i64> = job_types(s).iter().map(|&i| s.types[i].1).collect();
     let q = queue(&kinds, &t.open_jobs);
     v.extend(q.iter().map(|x| slog(x.0, AHEAD_CAP)));
@@ -254,6 +256,14 @@ mod tests {
         assert_eq!((at("jobs_before:51"), at("jobs_same:51")), (0.0, slog(2, AHEAD_CAP)));
         assert_eq!((at("jobs_before:85"), at("jobs_same:85")), (slog(3, AHEAD_CAP), slog(4, AHEAD_CAP)));
         assert!(!new_n.iter().any(|n| n == "idle") && old_n.iter().any(|n| n == "idle"));
+        // Cut-off buildings per type, and the fourth delete rule: with econ9 only.
+        t.more.cut_off = vec![0, 2, 0, 0, 0, 0];
+        let new_v = observe(&on, &t);
+        let at = |n: &str| new_v[new_n.iter().position(|x| x == n).unwrap_or_else(|| panic!("{n}"))];
+        assert_eq!((at("cut_off:51"), at("cut_off:56")), (0.0, slog(2, 20.0)));
+        let dels = |s: &Space| super::super::core::hands_acts(s).iter().filter(|a| matches!(a, super::super::core::Act::Delete { .. })).count();
+        let (h_off, h_on) = (Space { hands: true, ..space(false) }, Space { hands: true, ..space(true) });
+        assert_eq!((dels(&h_off), dels(&h_on)), (6 * 3, 6 * 4));
         // A job a check left open with peasants still free is stuck until its building is
         // staffed; one opened after the last look before the check is not judged yet.
         let mut st = super::super::core::Stuck::default();

@@ -335,7 +335,8 @@ pub fn actions(s: &Space) -> Vec<Act> {
 pub fn hands_acts(s: &Space) -> Vec<Act> {
     let mut v = Vec::new();
     for t in 0..s.types.len() {
-        v.extend((0..crate::hands::WHICH.len()).map(|which| Act::Delete { t, which }));
+        let rules = if s.v9 { crate::hands::WHICH.len() } else { crate::hands::WHICH_OLD };
+        v.extend((0..rules).map(|which| Act::Delete { t, which }));
     }
     for t in 0..s.types.len() {
         v.extend((0..crate::hands::products(s.types[t].1).len()).map(|p| Act::Make { t, p }));
@@ -519,7 +520,7 @@ pub struct Town {
     /// force (index into `hands::products`). The side and reach in force. Per `MORE_ANCHORS`:
     /// dist, free10, free40, own10 (as the placing anchors'), the side of the largest free square
     /// near it (`info::rooms`, with info on).
-    pub del_ok: Vec<[bool; 3]>,
+    pub del_ok: Vec<[bool; 4]>,
     pub make_now: Vec<usize>,
     pub side_now: i64,
     pub reach_now: i64,
@@ -3429,7 +3430,7 @@ mod hands_tests {
     fn the_hands_mask_offers_a_delete_only_with_a_building_and_never_the_setting_in_force() {
         let s = small(true);
         let acts = actions(&s);
-        let mut t = Town { del_ok: vec![[true, true, false], [false; 3], [false; 3]], make_now: vec![0, 0, 0], side_now: 2, reach_now: 0, ..Town::default() };
+        let mut t = Town { del_ok: vec![[true, true, false, false], [false; 4], [false; 4]], make_now: vec![0, 0, 0], side_now: 2, reach_now: 0, ..Town::default() };
         t.anchors[A_TREES2] = true;
         t.afford = vec![true; 3];
         t.built = vec![0; 3];

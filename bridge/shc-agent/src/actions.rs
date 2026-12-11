@@ -208,7 +208,7 @@ impl Action {
             "deleteof" => {
                 let ty = req.int(0, "building type")? as i32;
                 let w = req.str(1, "newest, oldest or idle")?;
-                let which = crate::hands::WHICH.iter().position(|&x| x == w).ok_or("deleteof TYPE newest|oldest|idle")?;
+                let which = crate::hands::WHICH.iter().position(|&x| x == w).ok_or("deleteof TYPE newest|oldest|idle|unreached")?;
                 Action::DeleteOf { ty, which }
             }
             "make" => {

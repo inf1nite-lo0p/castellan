@@ -56,14 +56,17 @@ pub fn read(l: &Layout, player: u32, anchors: &Anchors, cache: &mut Option<Cache
         let at = |x: i32, y: i32| if land::on_map(x, y) { land::building_at(x, y) } else { 0 };
         let reached = |x: i32, y: i32| land::on_map(x, y) && from_keep[(y * SIZE + x) as usize] >= 0;
         let (mut boxed, mut free, mut unreached) = (0, 0, 0);
+        let mut cut: Vec<u32> = Vec::new();
         for (&id, fp) in &tiles {
             let (n, touch) = core::edges(fp, id, at);
             boxed += (n > 0 && 4 * touch >= 3 * n) as i64;
             free += (touch == 0) as i64;
             if mine.get(&(id as u32)).is_some_and(|w| w.0 > 0) && !core::reached_beside(fp, id, at, reached) {
                 unreached += 1;
+                cut.push(id as u32);
             }
         }
+        crate::hands::set_cut_off(l, &cut);
         *cache = Some(Cache { sig, counts: (boxed, free, tiles.len() as i64, unreached) });
     }
     let c = cache.as_ref().expect("made above");
