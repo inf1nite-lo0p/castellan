@@ -64,7 +64,7 @@ def analyse(polls, snaps, P_of):
         if d:
             events.append((b, d))
     # clean readings: consistent housing/people with the snapshot of that tick, not mid-update
-    clean = [v for v in polls if v[0] in snaps and v[5] and v[6] and 0 <= v[2] <= 4000]
+    clean = [v for v in polls if v[0] in snaps and v[5] and v[6] and 0 <= v[2] <= 4000 and v[0] == v[-1]]
     rows = []
     for i, (e, d) in enumerate(events):
         prev = events[i - 1][0] if i else 0
@@ -81,7 +81,11 @@ def analyse(polls, snaps, P_of):
             people, housing, idle = snaps.get(u - 1, (None, None, None))
             if people is None:
                 break
-            R += rate(P_of(u))
+            P = P_of(u)
+            if P is None:
+                pred, kind = None, "noP"
+                break
+            R += rate(P)
             if R >= 4000:
                 if people < housing and idle < 24:
                     pred, kind = u + 1, +1
@@ -108,14 +112,14 @@ def p_table(polls, snaps):
     """block (t // 200) -> P read inside it (not on its first tick)."""
     out = {}
     for v in polls:
-        if v[0] in snaps and v[5] and v[6] and v[0] % 200 not in (0, 1, 199):
+        if v[0] in snaps and v[5] and v[6] and v[0] == v[-1] and v[0] % 200 not in (0, 199):
             out.setdefault(v[0] // 200, v[1])
     return out
 
 
 def score(events, rows):
     ok = sum(1 for r in rows if r["pred"] == r["event"] and r["kind"] == r["d"])
-    have = sum(1 for r in rows if r["pred"] is not None or "from" in r)
+    have = sum(1 for r in rows if r["pred"] is not None)
     return ok, have
 
 
@@ -127,9 +131,7 @@ def check(polls, snaps, name):
             k = u // 200
             if mode == "old" and u % 200 == 0:
                 k -= 1
-            while k not in pt and k > 0:
-                k -= 1
-            return pt.get(k, 10000)
+            return pt.get(k)
         events, rows = analyse(polls, snaps, P_of)
         res[mode] = (score(events, rows), rows)
     (ok_n, have_n), rows_n = res["new"]

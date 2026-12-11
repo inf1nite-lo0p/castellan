@@ -88,6 +88,8 @@ pub struct More {
     pub taken: i64,
     /// Open jobs the game leaves open (`core::Stuck`).
     pub stuck: i64,
+    /// Goods on their way, workers' phases, the arrival counter (`stages::read`; econ9).
+    pub chain: crate::stages::Chain,
     /// Per type: his buildings of its kind that are cut off (`hands::cut_off`).
     pub cut_off: Vec<i64>,
     pub drink_serving: i64,

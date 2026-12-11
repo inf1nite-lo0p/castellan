@@ -26,6 +26,9 @@ enum Fate {
 
 /// Whether a build type's workers bring goods to a store (the delivery inputs mean something for
 /// it): the types `detail::walks` knows a way for, but the quarry's own (its oxen carry).
+/// Goods at each stage of the raw-material chains, each in its own unit (`stages::Chain`).
+const STAGES: [&str; 6] = ["logs_at_huts", "pieces_at_huts", "blocks_at_quarries", "blocks_to_tethers", "blocks_at_tethers", "iron_at_mines"];
+
 pub fn delivers(ty: i32) -> bool {
     super::detail::delivers(ty)
 }
@@ -110,6 +113,24 @@ pub fn names(s: &Space, legacy: Vec<String>) -> Vec<String> {
     v.extend(walks.iter().map(|k| format!("walk_gap_max:{k}")));
     v.extend(wt.iter().filter(|&&i| delivers(s.types[i].0)).map(|&i| format!("oldest_delivery:{}", s.types[i].0)));
     v.extend(wt.iter().map(|&i| format!("unstaffed_oldest:{}", s.types[i].0)));
+    // (Steps 3 and 4: the arrival counter, goods at each stage, hands, phases, products.)
+    v.push("arrival_counter".to_string());
+    v.push("tax_accrued".to_string());
+    v.push("bribe_accrued".to_string());
+    v.push("tax_in_force".to_string());
+    v.extend(STAGES.iter().map(|n| n.to_string()));
+    v.extend(crate::stages::HANDS.iter().map(|g| format!("in_hands:{g}")));
+    for &(kind, _, _) in &crate::stages::PROCESSING {
+        if let Some(ty) = s.types.iter().find(|t| t.1 == kind) {
+            v.extend(crate::stages::PHASES.iter().map(|p| format!("phase_{p}:{}", ty.0)));
+        }
+    }
+    for &kind in &crate::stages::WORKSHOPS {
+        if let Some(ty) = s.types.iter().find(|t| t.1 == kind) {
+            v.push(format!("job_second:{}", ty.0));
+            v.push(format!("ordered_second:{}", ty.0));
+        }
+    }
     v.extend(wt.iter().map(|&i| format!("jobs_before:{}", s.types[i].0)));
     v.extend(wt.iter().map(|&i| format!("jobs_same:{}", s.types[i].0)));
     if s.layout {
@@ -159,6 +180,24 @@ pub fn values(s: &Space, t: &Town, legacy_names: &[String], legacy: Vec<f32>) ->
     let works = |i: usize| all.iter().position(|&x| x == i).and_then(|j| m.works.get(j));
     v.extend(job_types(s).iter().filter(|&&i| delivers(s.types[i].0)).map(|&i| slog(works(i).map_or(0, |w| w.oldest), 24000.0).min(1.0)));
     v.extend(job_types(s).iter().map(|&i| slog(works(i).map_or(0, |w| w.short_longest), 24000.0).min(1.0)));
+    let c = &m.chain;
+    v.push(c.arrival as f32 / 2000.0);
+    v.extend([c.tax_accrued, c.bribe_accrued].map(|x| slog(x / 10, 2000.0)));
+    v.push(c.tax_level as f32 / 11.0);
+    v.extend([(c.logs, 200.0), (c.pieces, 200.0), (c.blocks_piles, 400.0), (c.blocks_walking, 40.0), (c.blocks_tethers, 200.0), (c.iron_mines, 20.0)].map(|(n, cap)| slog(n, cap)));
+    v.extend(c.hands.iter().map(|&n| slog(n, 600.0)));
+    for (k, &(kind, _, each)) in crate::stages::PROCESSING.iter().enumerate() {
+        if s.types.iter().any(|t| t.1 == kind) {
+            let all = (c.shops[k] * each).max(1) as f32;
+            v.extend(c.phases[k].iter().map(|&n| (n as f32 / all).min(1.0)));
+        }
+    }
+    for (k, &kind) in crate::stages::WORKSHOPS.iter().enumerate() {
+        if s.types.iter().any(|t| t.1 == kind) {
+            let (n, job, ordered) = c.products[k];
+            v.extend([job, ordered].map(|x| x as f32 / n.max(1) as f32));
+        }
+    }
     let kinds: Vec<i64> = job_types(s).iter().map(|&i| s.types[i].1).collect();
     let q = queue(&kinds, &t.open_jobs);
     v.extend(q.iter().map(|x| slog(x.0, AHEAD_CAP)));

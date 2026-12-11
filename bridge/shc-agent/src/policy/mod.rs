@@ -774,6 +774,7 @@ fn read_town_now(l: &Layout, player: u32, spec: &Spec, game: &mut Game, r_home: 
             *by.entry(kind).or_insert(0) += n - game.stuck.of(b);
         }
         t.open_jobs = by.into_iter().filter(|o| o.1 > 0).collect();
+        t.more.chain = crate::stages::read(l, player);
         let cut = crate::hands::cut_off(l, player);
         t.more.cut_off = sp.types.iter().map(|ty| cut.get(&ty.1).copied().unwrap_or(0)).collect();
         t.more.stuck = game.stuck.jobs.values().sum();

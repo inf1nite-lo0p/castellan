@@ -1,6 +1,6 @@
 # econ9 plan
 
-Status: **steps 0, 1 and 2 built (2026-12-11); steps 3 to 5 not started.** See
+Status: **steps 0 to 4b built (2026-12-11); steps 3 to 5 not started.** See
 [What is built](#what-is-built) at the end for what was done, how it was checked, and what of
 steps 0 and 1 is still open.
 
@@ -448,3 +448,42 @@ unchanged (no such rows without the switch).
 Checked: unit tests on both sides; a three-round run with practice games on eight windows, no
 failed game; in 60 of its games 32 dropped draws, 32 rows, each matching its decision's count,
 each allowed under its own mask and hidden in its decision's.
+
+### Steps 3, 4 and 4b, and the small items (2026-12-12, built)
+
+Five helpers each took one game window and measured the readings; a sixth checked the worker
+phases on replayed games. Their notes and scripts are `trainer/mech/v3_*`, `v4_*`, `v9_*`.
+What went in (reader: `bridge/shc-agent/src/stages.rs`, inputs in `policy/v9.rs`):
+
+| Input | What it is | Measured |
+|---|---|---|
+| `arrival_counter` | player block +0x99C, stored as 2000 + 2C: a peasant comes at 4000 with room, one leaves at 0 | 1,224 of 1,224 tick-to-tick changes on a trace; 274 of 275 arrivals and 9 of 9 departures predicted to the tick on 9 games (the plan asked for 20) |
+| `tax_accrued`, `bribe_accrued` | player block +0x2A88 and +0x2A74, tenths of gold: a quarter's share is added on ticks % 200 == 0, the sum is paid in whole gold and reset on ticks % 800 == 0 | the payment rule exact on 900 of 900 months of 30 replayed games |
+| `tax_in_force` | the committed level (+0x950); 3 (no tax) until the first tax order, though the slider reads 0 | with the payments above; the report field +0x2AB8 is not safe (it read 11 and 12 after a plan ended) |
+| `logs_at_huts`, `pieces_at_huts`, `blocks_at_quarries`, `blocks_to_tethers`, `blocks_at_tethers`, `iron_at_mines` | goods at each stage, each in its own unit | conservation on 10 replayed games: 3,890 of 3,901 (wood), 489 of 492 (stone), 148 of 148 (iron); the misses are goods a sleep order destroys |
+| `in_hands:G` (10 goods) | what carriers hold, read only at the step where the hand is goods | hand falls at a store against goods made: 96 to 100% a good |
+| `phase_fetch/work/hold/deliver/idle:T` (8 processing types) | each worker's phase from its unit kind and task step, as a share of the type's workers | on 22 replayed games each phase is followed by what it says in 94 to 100% of episodes; `phase_work` equals the building's own working flag at 97 to 100% of decisions |
+| `job_second:T`, `ordered_second:T` (fletcher, poleturner, blacksmith) | share of the type's buildings whose job under way (+0x2A2), and whose next job (+0x2A4), is the second product | 12 of 12 delivered items were the +0x2A2 product |
+| `walk_gap_max:T`, `oldest_delivery:T`, `unstaffed_oldest:T` | step 4b: the worst building of a type | live check with a hut on the plateau |
+
+Not built, and why:
+
+- **Idle told apart from waiting for input.** `phase_idle` is standing at the workplace: a rest
+  after a trip or a wait for input. At the brewery and poleturner it is nearly always the rest.
+  He sees the store's stock of the input beside it; no "waiting" label is given.
+- **Pitch and goods lying at farms.** No pitch rig near his keep on this map; farms hold no
+  amount in their records (cut wheat lies on the map).
+- **Progress through the current job.** Not measured in the time.
+- **The ale inputs** needed no change: the game's ale points equalled the report's on 58 of 58
+  free steps.
+
+Found on the way, not acted on: a sleep order destroys the goods a building holds (a hut's
+logs and pieces, the block an ox carries). The workshop product is set per building; only the
+agent's re-sending every 10 ticks makes it look per type. Before the first tax order the old
+`tax` input reads 0 (the highest bribe) while the game applies no tax. Workshop output
+alternates 1 and 2 an item a job. Recipes: crossbow 3 wood, bow 2, pike 2, spear 1, mace and
+sword 1 iron.
+
+Checks: `mech.input_checks` (all pass, 1,426 inputs) and the new `mech.chain_check` on his best
+game (all pass: counter 31 of 31 quiet intervals, tax figures change only on quarter ticks and
+reset on pay days, tax level 414 of 414).

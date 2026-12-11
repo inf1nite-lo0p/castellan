@@ -31,6 +31,7 @@ mod why;
 mod det;
 mod detrng;
 mod steady;
+mod stages;
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};

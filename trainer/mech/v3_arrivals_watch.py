@@ -2,7 +2,8 @@
 
     python3 -m mech.v3_arrivals_watch PID SECONDS OUT.jsonl
 
-Each line: [tick, P(+0x990), C(+0x99C), +0x998, +0x994, housing(+0x9A4), people(+0x9A8)].
+Each line: [tick, P(+0x990), C(+0x99C), +0x998, +0x994, housing(+0x9A4), people(+0x9A8), tick again]
+(a read is atomic only when both ticks agree).
 """
 import json
 import sys
@@ -11,7 +12,7 @@ import time
 from shcbot import man
 
 B = 0xD60000 + 0x39F4
-ADDRS = [0xD81614, B + 0x990, B + 0x99C, B + 0x998, B + 0x994, B + 0x9A4, B + 0x9A8]
+ADDRS = [0xD81614, B + 0x990, B + 0x99C, B + 0x998, B + 0x994, B + 0x9A4, B + 0x9A8, 0xD81614]
 CMD = "peek i32 " + " ".join(f"0x{a:X}" for a in ADDRS)
 
 
