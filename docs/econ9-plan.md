@@ -425,3 +425,11 @@ Confirmed, not fixed yet (work for before step 5):
 one of his own buildings from a list, each described to the network by its own facts. It is the
 same machinery as the per-building view (step 4b's larger version) and changes the network's
 shape; not in econ9's first run.
+
+### The hunter's post on Aw-Lub (2026-12-11)
+
+There are no deer on this map (user), which is why step 1 never saw a hunter's delivery: it
+is not a gap in the tracker. In econ8's 200 newest games no meat was ever made, yet he builds
+about 11 hunter's posts a game (32,282 in his newest 3,000 games) and 99% are staffed at the
+end: at 5 wood each they are his cheapest way to hold people in jobs. Whether to leave the
+type out of econ9's list (`--skip`) is the user's decision; it is not left out by default.
