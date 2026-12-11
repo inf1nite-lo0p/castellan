@@ -245,11 +245,6 @@ Run data (every game, the networks) is not in the repository. It lives in a data
 - **It needs the real game.** There is no simulator: every training game is a real game
   process. Training speed is limited by CPU cores, one game window a core.
 
-## Citing
-
-If you use this in your own work, [CITATION.cff](CITATION.cff) has the details; GitHub's "Cite
-this repository" button reads it.
-
 ## License
 
 [MIT](LICENSE). The code, documentation and data formats here are free to use, change and build
