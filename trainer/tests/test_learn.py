@@ -648,3 +648,54 @@ class Widen(unittest.TestCase):
             new.spec["obs"] = ["new"] + old.spec["obs"]
             with self.assertRaises(SystemExit):
                 new.load()
+
+
+@unittest.skipIf(torch is None, "needs torch")
+class DroppedDraws(unittest.TestCase):
+    """A decision's dropped draws are rows of their own: its town and advantage, their own mask."""
+
+    def test_each_drop_is_a_row_with_its_decisions_town_and_advantage(self):
+        from shctrain import learn as L
+        import numpy as np
+        torch.manual_seed(0)
+        T, D, N = 5, 4, 6
+        obs = torch.randn(T, D).numpy()
+        mask = np.ones((T, N), dtype=np.float32)
+        mask[:, 2] = 0.0                       # (the final masks: the dropped build is hidden)
+        g = {"obs": obs, "mask": mask, "action": np.array([0, 1, 3, 0, 1]), "logp": np.full(T, -1.0, dtype=np.float32),
+             "scores": np.arange(T + 1, dtype=np.float32)}
+        critic = lambda o, m=None: torch.zeros(len(o))
+        plain = L.batch([g], critic)
+        drops = {"at": np.array([1, 3, 3]), "mask": np.ones((3, N), dtype=np.float32), "action": np.array([2, 2, 4]),
+                 "logp": np.array([-0.5, -0.6, -0.7], dtype=np.float32)}
+        b = L.batch([{**g, "drops": drops}], critic)
+        self.assertEqual(len(b["obs"]), T + 3)
+        for k in plain:                        # the decisions' own rows are unchanged
+            self.assertTrue(torch.equal(b[k][:T], plain[k]), k)
+        self.assertTrue(torch.equal(b["obs"][T:], plain["obs"][[1, 3, 3]]))
+        self.assertTrue(torch.equal(b["adv"][T:], plain["adv"][[1, 3, 3]]))
+        self.assertEqual(b["action"][T:].tolist(), [2, 2, 4])
+        self.assertTrue(bool((b["mask"][T:] == 1).all()))
+        self.assertTrue(torch.allclose(b["logp"][T:], torch.tensor([-0.5, -0.6, -0.7])))
+
+    def test_a_record_file_with_dropped_rows_reads_as_decisions_and_drops(self):
+        import os, struct, tempfile
+        from shctrain import policy_io as P, rl
+        n_obs, n_act = 3, 10
+        size = P.record_size(n_obs, n_act)
+        head = P.HEADER.pack(b"SHCR", 2, 64, size, 7, n_obs, n_act, (n_act + 7) // 8, 50, 0, 1, 100, 0, b"\0" * 8)
+        def rec(tick, action, logp, source, flags, bits):
+            b = P.FIXED.pack(tick, 5, 6, action, logp, source, int(source == 0), 0, -1, -1, 0, flags, 0xFFFF)
+            b += struct.pack("<3f", tick, 0.0, 1.0) + struct.pack("<H", bits)
+            return b.ljust(size, b"\0")
+        rows = [rec(50, 1, -1.0, 0, 0, 0x3FF), rec(100, 4, -2.0, 3, 32, 0x3FF), rec(100, 5, -2.5, 3, 32, 0x3EF),
+                rec(100, 2, -0.5, 0, 0, 0x3CF), rec(150, 0, -0.1, 0, 0, 0x3FF), rec(200, 7, -3.0, 3, 32, 0x3FF)]
+        with tempfile.TemporaryDirectory() as d:
+            f = os.path.join(d, "g.rec")
+            open(f, "wb").write(head + b"".join(rows))
+            _, g = rl.game(f)
+        self.assertEqual((g["n"], g["tick"].tolist(), g["action"].tolist()), (3, [50, 100, 150], [1, 2, 0]))
+        self.assertEqual(g["obs"].shape, (3, 3))
+        d = g["drops"]                        # (the last one has no decision after it: left out)
+        self.assertEqual((d["at"].tolist(), d["action"].tolist()), ([1, 1], [4, 5]))
+        self.assertEqual(d["mask"].sum(1).tolist(), [10.0, 9.0])

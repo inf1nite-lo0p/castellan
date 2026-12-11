@@ -316,7 +316,11 @@ def batch(games, critic, device="cpu", curiosity=None, weight=0.0, lam=0.95):
     the full game, with the forecast and the tail standing in for the part not played.
     A game may say learn_from (a branch game, rl.py: one decision was forced): its decisions
     before that one are not learned from. The set then has "use" [n] (1 learned from, 0 not), which
-    improve() and explained() read; without any such game it has no "use" and nothing changes."""
+    improve() and explained() read; without any such game it has no "use" and nothing changes.
+    A game may have drops (rl.game: draws that were dropped before a decision's last draw, each
+    {at, mask, action, logp}). Each is one more row: its decision's town, mood, advantage and
+    return, with its own mask, action and log-probability. A decision's draws are then learned
+    from as the path they were (the sum of the rows' log-probabilities is the path's)."""
     f = lambda a: torch.as_tensor(a, dtype=torch.float32)
     out = {k: [] for k in ("obs", "mask", "action", "logp", "adv", "ret")}
     width = max([len(g["mood"]) for g in games if g.get("mood") is not None], default=0)
@@ -351,6 +355,16 @@ def batch(games, critic, device="cpu", curiosity=None, weight=0.0, lam=0.95):
         for k, v in (("obs", obs), ("mask", f(g["mask"])), ("action", torch.as_tensor(g["action"], dtype=torch.long)),
                      ("logp", f(g["logp"])), ("adv", adv), ("ret", ret)):
             out[k].append(v)
+        d = g.get("drops")
+        if d is not None and len(d["at"]):
+            at = torch.as_tensor(d["at"], dtype=torch.long)
+            for k, v in (("obs", obs[at]), ("mask", f(d["mask"])), ("action", torch.as_tensor(d["action"], dtype=torch.long)),
+                         ("logp", f(d["logp"])), ("adv", adv[at]), ("ret", ret[at])):
+                out[k].append(v)
+            if width:
+                out["mood"].append(mood[at])
+            if "use" in out:
+                out["use"].append(out["use"][-1][at])
     return {k: torch.cat(v).to(device) for k, v in out.items()}
 
 

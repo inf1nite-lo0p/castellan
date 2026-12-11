@@ -433,3 +433,18 @@ is not a gap in the tracker. In econ8's 200 newest games no meat was ever made, 
 about 11 hunter's posts a game (32,282 in his newest 3,000 games) and 99% are staffed at the
 end: at 5 wood each they are his cheapest way to hold people in jobs. Whether to leave the
 type out of econ9's list (`--skip`) is the user's decision; it is not left out by default.
+
+### The recorded probability of a move (2026-12-11, built)
+
+Review finding 5. A drawn build with no tile is hidden and the draw made again; only the last
+draw was recorded, under a mask the earlier draws had shrunk, so the learner's gradient was
+biased. With `policy econ9 on` each dropped draw is now a record of its own before its
+decision's (`FLAG_DROPPED`, source 3: the mask it was drawn under, the action, its
+log-probability). `rl.game` keeps those out of the decisions and gives them as `drops`;
+`learn.batch` adds each as a row with its decision's town, advantage and return. The sum of the
+rows' log-probabilities is the path's, so the whole path is learned from. econ8's files are
+unchanged (no such rows without the switch).
+
+Checked: unit tests on both sides; a three-round run with practice games on eight windows, no
+failed game; in 60 of its games 32 dropped draws, 32 rows, each matching its decision's count,
+each allowed under its own mask and hidden in its decision's.

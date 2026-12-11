@@ -1998,7 +1998,8 @@ fn decide(l: &'static Layout, s: &mut State, player: u32) -> Option<String> {
     let force = s.force.filter(|f| f.k == s.game.decisions);
     let mut tile = None;
     let gap = s.game.gap;
-    let (a, dropped, flags) = core::draw(&scores, &mut mask, &mut rng, s.greedy, force.map(|f| f.a), |a, mask, remember_it| {
+    let mut path: Vec<(usize, Vec<bool>)> = Vec::new();
+    let (a, dropped, flags) = core::draw_path(&scores, &mut mask, &mut rng, s.greedy, force.map(|f| f.a), |a, mask, remember_it| {
         tile = None;
         if let Act::Delete { t, which } = spec.acts[a] {
             // (The game's delete tool must take the building the rule picks; when it will not,
@@ -2074,7 +2075,7 @@ fn decide(l: &'static Layout, s: &mut State, player: u32) -> Option<String> {
             }
         }
         found.is_some()
-    });
+    }, &mut path);
     if let Some(f) = force {
         if flags & core::FLAG_FORCED != 0 {
             s.stats.forced += 1;
@@ -2101,6 +2102,15 @@ fn decide(l: &'static Layout, s: &mut State, player: u32) -> Option<String> {
     }
     let decided = spec.acts[a];
     let lp = scores.logp(&mask, a) as f32;
+    if spec.space.v9 && !s.greedy {
+        // (Each dropped draw as a record of its own, before the decision's: `core::FLAG_DROPPED`.)
+        for (d, before) in path {
+            let lp = scores.logp(&before, d) as f32;
+            let mut r = record(&town, obs.clone(), before, d, lp, core::SOURCE_DROPPED);
+            (r.accepted, r.code, r.flags) = (false, Refusal::Placement as u16, core::FLAG_DROPPED);
+            s.game.out.push_back((r, None));
+        }
+    }
     let mut rec = record(&town, obs, mask, a, lp, 0);
     rec.dropped = dropped;
     rec.flags = flags;

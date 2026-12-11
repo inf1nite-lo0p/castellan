@@ -114,6 +114,7 @@ def view_setting(v):
 
 
 FLAG_FORCED, FLAG_FORCE_NOT_POSSIBLE = 8, 16      # record flags (the agent's core.rs)
+FLAG_DROPPED = 32                                 # a dropped draw, a record of its own (econ9)
 POST = 86               # the mercenary post (kind 8, 10 wood; trainer/atlas/mechanics/troops.md)
 BUILD_ANCHORS = 8
 
@@ -222,13 +223,31 @@ def game(path):
     """A record file as arrays: obs [T, D], mask [T, N] (1 possible), action, logp, gold, people,
     tick, source, accepted, code, x, y, flags, forced (the decision `policy force` took: not a
     draw) and force_not_possible (the forced action could not be taken there: drawn as usual); and
-    the header."""
+    the header.
+    With `--econ9` a draw that was dropped (a build with no tile) is a record of its own before
+    its decision's. Those are not decisions and are left out of the arrays above; they come as
+    drops: {at: the decision each belongs to, mask, action, logp} (None when there are none),
+    which learn.batch scores beside the decision, so that the whole path of draws is learned
+    from and not only its last."""
     h, c = P.columns(path)
     n, d, a = c["n"], h["n_obs"], h["n_act"]
     mask = np.unpackbits(np.frombuffer(c["mask"], dtype=np.uint8).reshape(n, -1), axis=1, bitorder="little")[:, :a]
     out = {k: np.asarray(c[k]) for k in ("tick", "gold", "people", "action", "source", "accepted", "code", "x", "y", "flags", "dropped")}
     out.update(obs=np.asarray(c["obs"], dtype=np.float32).reshape(n, d), mask=mask.astype(np.float32),
                logp=np.asarray(c["logp"], dtype=np.float32), n=n)
+    out["drops"] = None
+    sub = (out["flags"] & FLAG_DROPPED) != 0
+    if sub.any():
+        keep = ~sub
+        # (A dropped draw's decision is the next record that is not one: the count of kept
+        # records before it. One with no decision after it, a game cut off, is left out.)
+        at = np.cumsum(keep)[sub]
+        ok = at < int(keep.sum())
+        out["drops"] = {"at": at[ok].astype(np.int64), "mask": out["mask"][sub][ok], "action": out["action"][sub][ok], "logp": out["logp"][sub][ok]}
+        for k, v in list(out.items()):
+            if isinstance(v, np.ndarray):
+                out[k] = v[keep]
+        out["n"] = int(keep.sum())
     out.update(forced=(out["flags"] & FLAG_FORCED) != 0, force_not_possible=(out["flags"] & FLAG_FORCE_NOT_POSSIBLE) != 0)
     return h, out
 
@@ -895,6 +914,9 @@ class Run:
             raise ValueError(f"a cut game's record has no decision at tick {self.st['cut']['tick']}")
         gain = self.forecast.gain(g["obs"][i], mood)
         out = {k: g[k][:i] for k in ("obs", "mask", "action", "logp", "gold", "people")}
+        if g.get("drops") is not None:
+            d = g["drops"]
+            out["drops"] = {k: v[d["at"] < i] for k, v in d.items()}
         out.update(scores=np.append(np.asarray(at[:i], dtype=np.float32), np.float32(at[i] + gain)), mood=mood, cut=True, edge=g["obs"][i], at=float(at[i]))
         return out, {"at": round(float(at[i]), 2), "forecast": round(float(at[i] + gain), 2)}
 

@@ -1775,6 +1775,13 @@ pub struct Force {
 pub const FLAG_GREEDY: u8 = 1;
 pub const FLAG_FORCED: u8 = 8;
 pub const FLAG_FORCE_NOT_POSSIBLE: u8 = 16;
+/// A draw that was dropped (a build with no tile, a delete the game would not take), kept as a
+/// record of its own before its decision's record (`policy econ9 on`): the mask as it was at
+/// that draw, the action drawn, its log-probability under that mask; source `SOURCE_DROPPED`,
+/// not accepted. With these a decision's whole path of draws can be scored again by the
+/// trainer: before, only the last draw was, under a mask the earlier draws had already shrunk.
+pub const FLAG_DROPPED: u8 = 32;
+pub const SOURCE_DROPPED: u8 = 3;
 
 /// One decision's pick: the action, the builds drawn and dropped for want of a tile, the record's
 /// flags. `place(a, mask, remember)` says whether action `a` can be carried out (a build: a tile
@@ -1789,7 +1796,13 @@ pub const FLAG_FORCE_NOT_POSSIBLE: u8 = 16;
 /// as one draw would (once, or not when greedy), so the decisions after use the same numbers as a
 /// game whose draw here took one number. Otherwise the decision is drawn as above and flagged
 /// force not possible.
-pub fn draw(scores: &Scores, mask: &mut [bool], rng: &mut Rng, greedy: bool, force: Option<usize>, mut place: impl FnMut(usize, &mut [bool], bool) -> bool) -> (usize, u8, u8) {
+pub fn draw(scores: &Scores, mask: &mut [bool], rng: &mut Rng, greedy: bool, force: Option<usize>, place: impl FnMut(usize, &mut [bool], bool) -> bool) -> (usize, u8, u8) {
+    draw_path(scores, mask, rng, greedy, force, place, &mut Vec::new())
+}
+
+/// `draw`, giving in `path` each dropped draw in order: the action and the mask it was drawn
+/// under.
+pub fn draw_path(scores: &Scores, mask: &mut [bool], rng: &mut Rng, greedy: bool, force: Option<usize>, mut place: impl FnMut(usize, &mut [bool], bool) -> bool, path: &mut Vec<(usize, Vec<bool>)>) -> (usize, u8, u8) {
     let mut flags = if greedy { FLAG_GREEDY } else { 0 };
     if let Some(f) = force {
         if f < mask.len() && mask[f] && place(f, mask, false) {
@@ -1804,9 +1817,11 @@ pub fn draw(scores: &Scores, mask: &mut [bool], rng: &mut Rng, greedy: bool, for
     loop {
         let u = if greedy { None } else { Some(rng.next_f64()) };
         let a = scores.choose(mask, u).unwrap_or(0);
+        let before = mask.to_vec();
         if place(a, mask, true) {
             return (a, dropped, flags);
         }
+        path.push((a, before));
         mask[a] = false;
         dropped = dropped.saturating_add(1);
     }
@@ -3164,6 +3179,32 @@ mod tests {
             let j = joint(&l, &h, &t, &m, 0.3);
             assert!(close(j.iter().map(|x| x.exp()).sum::<f64>(), 1.0, 1e-9));
             assert!(j.iter().zip(&m).all(|(x, &ok)| ok == x.is_finite()));
+        }
+    }
+
+    #[test]
+    fn the_path_of_dropped_draws_is_each_action_and_the_mask_it_was_drawn_under() {
+        let logits = [0.0f32, 1.0, 2.0, 0.5, 0.0, 3.0];
+        for seed in 0..200u64 {
+            let (mut mask, mut rng, mut path) = (vec![true; 6], Rng(seed), Vec::new());
+            let (a, dropped, _) = draw_path(&Scores::Flat(&logits), &mut mask, &mut rng, false, None, |a, m, _| {
+                if a == 5 {
+                    m[2] = false; // (a failure may hide more than the action itself)
+                }
+                a != 2 && a != 5
+            }, &mut path);
+            assert_eq!(path.len(), dropped as usize);
+            // Replaying the path from the full mask gives the final mask, and no drop is the pick.
+            let mut m = vec![true; 6];
+            for (d, before) in &path {
+                assert_eq!(before, &m);
+                assert!(m[*d] && *d != a && logp(&logits, before, *d).is_finite());
+                if *d == 5 {
+                    m[2] = false;
+                }
+                m[*d] = false;
+            }
+            assert_eq!(m, mask);
         }
     }
 
