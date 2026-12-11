@@ -74,6 +74,8 @@ struct Step {
     /// Given to the game (it runs on its tick, or has run).
     sent: bool,
     stat: Stat,
+    /// The last look ahead: why this step would be refused if the plan were played as it is.
+    ahead: Option<String>,
 }
 
 #[derive(Default)]
@@ -103,6 +105,89 @@ struct St {
     /// A build step waiting for its place: the next building of its type put down in the game
     /// window with the mouse becomes this step (its tile and its tick).
     pick: Option<u64>,
+    /// The look ahead: the whole plan as it is now, played to the end in a second game window.
+    ahead: Option<Ahead>,
+    ahead_busy: bool,
+    /// The plan was changed since the last look ahead.
+    ahead_old: bool,
+    want_ahead: bool,
+}
+
+struct Ahead {
+    score: f64,
+    gold: i64,
+    people: i64,
+    goods: i64,
+    refused: usize,
+}
+
+fn why_of(x: &Value) -> String {
+    let w = &x["why"];
+    if let Some(short) = w["short"].as_object() {
+        let parts: Vec<String> = short.iter().map(|(g, n)| format!("{} {}", n, names::good(g))).collect();
+        if !parts.is_empty() {
+            return format!("cannot pay for it: short of {}", parts.join(", "));
+        }
+    }
+    w["text"].as_str().or(w["code"].as_str()).or(x["error"].as_str()).unwrap_or("refused").chars().take(110).collect()
+}
+
+/// Plays `steps` (tick, command) from tick 0 to `end` in the game window `pid`, as fast as the
+/// game goes, and gives the town at `end` and every step the game refused: (tick, command, why).
+fn look_ahead(pid: u32, raw: &str, seed: i64, end: i64, steps: &[(i64, String)]) -> Result<(Ahead, Vec<(i64, String, String)>), String> {
+    let agent = |c: &str| man::call(&format!("agent {pid} {c}"), Duration::from_secs(120));
+    let mark = format!("speed {}", 95_000 + std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() % 5000) as i64);
+    agent("policy off")?;
+    agent("quit")?;
+    agent("lobby")?;
+    if agent(&format!("setup raw {raw}"))?["raw"].as_str() != Some(raw) {
+        return Err("the second game window did not take the game's settings".into());
+    }
+    agent(&format!("seed {seed}"))?;
+    agent("plan clear")?;
+    let _ = agent("policy wealth on");
+    let _ = agent(&format!("poke i32 {FRAME_TICKS_AT} 1000"));
+    let mut lines = vec![format!("at 1 {mark}")];
+    lines.extend(steps.iter().filter(|(t, _)| *t <= end).map(|(t, c)| format!("at {t} {c}")));
+    lines.push(format!("at {end} snapshot"));
+    lines.push(format!("at {end} speed 20"));
+    for part in lines.chunks(200) {
+        let cmds: Vec<String> = part.iter().map(|c| format!("agent {pid} {c}")).collect();
+        let out = man::send(&cmds, Duration::from_secs(120)).ok_or("no answer from the game manager")?;
+        if let Some((c, o)) = part.iter().zip(&out).find(|(_, o)| o["ok"].as_bool() != Some(true)) {
+            return Err(format!("the second game window does not take {c:?}: {}", o["error"].as_str().unwrap_or("?")));
+        }
+    }
+    agent("restart nowait")?;
+    let t0 = Instant::now();
+    let res = loop {
+        if t0.elapsed() > Duration::from_secs(240) {
+            let _ = agent("quit");
+            return Err("the look ahead did not reach the end in four minutes".into());
+        }
+        std::thread::sleep(Duration::from_millis(400));
+        let Ok(st) = agent("state") else { continue };
+        if st["tick"].as_i64().unwrap_or(0) < end {
+            continue;
+        }
+        let Ok(r) = agent("results 0 100000") else { continue };
+        let list = r["results"].as_array().cloned().unwrap_or_default();
+        if list.first().and_then(|x| x["cmd"].as_str()) == Some(mark.as_str()) && list.iter().any(|x| x["cmd"].as_str() == Some("snapshot") && x["tick"].as_i64() == Some(end)) {
+            break list;
+        }
+    };
+    let _ = agent(&format!("poke i32 {FRAME_TICKS_AT} 11"));
+    let _ = agent("quit");
+    let snap = res.iter().find(|x| x["cmd"].as_str() == Some("snapshot") && x["tick"].as_i64() == Some(end)).map(|x| x["reply"].clone()).unwrap_or(Value::Null);
+    let (gold, people) = (snap["state"]["gold"].as_i64().unwrap_or(0), snap["state"]["people"].as_i64().unwrap_or(0));
+    let goods = snap["wealth"]["goods"].as_f64().unwrap_or(0.0) as i64;
+    let bad: Vec<(i64, String, String)> = res
+        .iter()
+        .filter(|x| x["ok"].as_bool() != Some(true))
+        .filter_map(|x| Some((x["tick"].as_i64()?, x["cmd"].as_str()?.to_string(), why_of(x))))
+        .filter(|(_, c, _)| !c.starts_with("speed") && !c.starts_with("snapshot"))
+        .collect();
+    Ok((Ahead { score: score(gold, goods, people), gold, people, goods, refused: bad.len() }, bad))
 }
 
 enum Cmd {
@@ -112,6 +197,8 @@ enum Cmd {
     Play(Option<i64>),
     Pause,
     Save,
+    /// Play the plan as it is now to the end in the second game window, and say what it gives.
+    Ahead,
 }
 
 struct Game {
@@ -155,6 +242,11 @@ struct Engine {
     fed_to: i64,
     /// For checking the editor without a person: the state written here as it changes.
     dump: Option<PathBuf>,
+    /// How many times the game was played again (each go marks its own start).
+    gen: u64,
+    /// A second game window, for looking ahead (--shadow PID).
+    shadow: Option<u32>,
+    ctx: egui::Context,
 }
 
 impl Engine {
@@ -163,7 +255,8 @@ impl Engine {
         let s = self.st.lock().unwrap();
         let t = &s.town;
         let v = json!({"tick": t.tick, "gold": t.gold, "people": t.people, "goods": t.goods, "score": score(t.gold, t.goods, t.people), "playing": s.playing, "paused": s.paused,
-            "busy": s.busy, "note": s.note, "saved": s.saved, "steps": s.steps.len(), "sent": s.steps.iter().filter(|x| x.sent).count(),
+            "busy": s.busy, "note": s.note, "ahead": s.ahead.as_ref().map(|a| serde_json::json!([a.score, a.gold, a.goods, a.people, a.refused])), "ahead_busy": s.ahead_busy,
+            "would_refuse": s.steps.iter().filter_map(|x| x.ahead.as_ref().map(|w| format!("{} {}: {}", x.tick, x.cmd, w))).collect::<Vec<_>>(), "saved": s.saved, "steps": s.steps.len(), "sent": s.steps.iter().filter(|x| x.sent).count(),
             "done": s.steps.iter().filter(|x| x.stat == Stat::Done).count(), "yours": s.steps.iter().filter(|x| x.yours).map(|x| format!("{} {}", x.tick, x.cmd)).collect::<Vec<_>>(),
             "refused": s.steps.iter().filter(|x| matches!(x.stat, Stat::Refused(_))).map(|x| format!("{} {}", x.tick, x.cmd)).collect::<Vec<_>>()});
         let _ = std::fs::write(p, v.to_string());
@@ -212,6 +305,22 @@ impl Engine {
         let _ = self.agent(&format!("poke i32 {FRAME_TICKS_AT} {}", if fast { 1000 } else { 11 }));
     }
 
+    /// Running fast from tick `from` to be slow again by tick `slow`: the game plays a whole batch
+    /// of ticks between two frames and takes a new speed only at a frame, so a slow-down planned
+    /// in the middle of a batch of 1,000 comes up to 1,000 ticks late. The batch is sized so that
+    /// one ends just before `slow`, and the slow-down is planned inside that last batch.
+    /// Returns the tick to plan `speed 20` on; None when the stretch is too short to run fast.
+    fn sprint(&self, from: i64, slow: i64) -> Option<i64> {
+        let span = slow - from;
+        if span < 120 {
+            return None;
+        }
+        let k = (span + 999) / 1000;
+        let n = span / k;
+        let _ = self.agent(&format!("poke i32 {FRAME_TICKS_AT} {n}"));
+        Some(from + n * k - 2)
+    }
+
     fn send_steps(&self, lines: &[String]) -> Result<(), String> {
         for part in lines.chunks(200) {
             let cmds: Vec<String> = part.iter().map(|c| format!("agent {} {c}", self.g.pid)).collect();
@@ -241,10 +350,16 @@ impl Engine {
         let _ = self.agent("policy wealth on");
         self.agent("watch on")?;
         let _ = self.agent("watch");
-        let fast = to > 300;
-        self.frames(fast);
+        let brake = if to > 300 { self.sprint(0, to - 15) } else { None };
+        let fast = brake.is_some();
+        if !fast {
+            self.frames(false);
+        }
         // (Fast, but no faster than the game keeps up with: past that it owes ticks and runs on after the brake.)
-        let mut lines = vec![format!("at 1 speed {}", if fast { FAST } else { 20 })];
+        // (The mark: a speed no other go of this session used, see the wait below.)
+        self.gen += 1;
+        let mark = format!("speed {}", if fast { FAST + (self.gen % 50) as i64 } else { 20 + (self.gen % 8) as i64 });
+        let mut lines = vec![format!("at 1 {mark}")];
         {
             let mut s = self.st.lock().unwrap();
             for x in s.steps.iter_mut() {
@@ -257,8 +372,8 @@ impl Engine {
             s.stale_from = None;
             s.playing = false;
         }
-        if fast {
-            lines.push(format!("at {} speed 20", to - 15));
+        if let Some(b) = brake {
+            lines.push(format!("at {b} speed 20"));
         }
         self.send_steps(&lines)?;
         self.results_from = 0;
@@ -266,6 +381,17 @@ impl Engine {
         self.seen.clear();
         self.agent("restart nowait")?;
         self.no_edge_scroll();
+        // (The restart takes a moment: until then the old game's tick is still read, and one past
+        // `to` would end the wait at once, with the new game then running on unheld. The new game
+        // is known by its first planned line, the speed with this go's own mark in it.)
+        let t1 = Instant::now();
+        while t1.elapsed() < Duration::from_secs(40) {
+            let first = self.agent("results 0 1").ok().and_then(|r| r["results"][0]["cmd"].as_str().map(|c| c.to_string()));
+            if first.as_deref() == Some(mark.as_str()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
         let t0 = Instant::now();
         loop {
             match self.tick() {
@@ -366,22 +492,26 @@ impl Engine {
                     x.stat = Stat::Done;
                     s.pick = None;
                     s.note = "placed: that step now uses the tile you chose".into();
+                    s.want_ahead = true;
                     s.steps.sort_by_key(|x| (x.tick, x.id));
                     continue;
                 }
             }
             let nid = s.next_id;
             s.next_id += 1;
-            s.steps.push(Step { id: nid, tick: tick.max(2), cmd, yours: true, skip: false, sent: true, stat: Stat::Done });
+            s.steps.push(Step { id: nid, tick: tick.max(2), cmd, yours: true, skip: false, sent: true, stat: Stat::Done, ahead: None });
+            s.want_ahead = true;
             s.steps.sort_by_key(|x| (x.tick, x.id));
         }
     }
 
     /// The steps coming up in the next moments, given to the game.
-    fn feed(&mut self, now: i64) {
+    fn feed(&mut self, now: i64, held: bool) {
         let speed = self.st.lock().unwrap().speed;
-        // (At full speed the game outruns any feeding: everything up to where it stops is given at once.)
-        let ahead = if speed > 1000 { 1_000_000 } else { (speed * 3).clamp(150, 4000) };
+        // (At full speed the game outruns any feeding: everything up to where it stops is given at once.
+        // Held, the game still creeps on, one tick a second: the plan goes with it, a few ticks ahead,
+        // so no step is left behind however long the hold lasts.)
+        let ahead = if held { 4 } else if speed > 1000 { 1_000_000 } else { (speed * 3).clamp(150, 4000) };
         let lines: Vec<String> = {
             let mut s = self.st.lock().unwrap();
             let lim = self.target.map_or(now + ahead, |t| (now + ahead).min(t)).max(now + 2);
@@ -422,14 +552,19 @@ impl Engine {
             (s.speed, s.town.tick)
         };
         self.target = until.map(|t| t.min(self.g.end));
-        self.feed(now);
+        self.feed(now, false);
         self.hold(false);
-        self.frames(speed > 2000);
-        let _ = self.agent(&format!("speed {speed}"));
-        if let (Some(t), true) = (self.target, speed > 90) {
-            if t - 15 > now + 5 {
-                let _ = self.agent(&format!("at {} speed 20", t - 15));
-            }
+        // (Without a tick to stop on, a fast run still ends at the game's end.)
+        let stop_at = self.target.unwrap_or(self.g.end);
+        let brake = if speed > 2000 { self.sprint(now, stop_at - 15) } else { None };
+        if brake.is_none() {
+            self.frames(false);
+        }
+        let _ = self.agent(&format!("speed {}", if speed > 2000 && brake.is_none() { 90 } else { speed }));
+        if let Some(b) = brake {
+            let _ = self.agent(&format!("at {b} speed 20"));
+        } else if speed > 90 && stop_at - 15 > now + 5 {
+            let _ = self.agent(&format!("at {} speed 20", stop_at - 15));
         }
         let mut s = self.st.lock().unwrap();
         s.playing = true;
@@ -474,6 +609,42 @@ impl Engine {
         s.note = note;
     }
 
+    /// The look ahead, on its own thread: the editor goes on meanwhile.
+    fn ahead(&mut self) {
+        let Some(pid) = self.shadow else {
+            self.st.lock().unwrap().note = "no second game window to look ahead in (start the editor with --shadow PID)".into();
+            return;
+        };
+        let steps: Vec<(i64, String)> = {
+            let mut s = self.st.lock().unwrap();
+            if s.ahead_busy {
+                s.want_ahead = true;
+                return;
+            }
+            s.ahead_busy = true;
+            s.ahead_old = false;
+            s.want_ahead = false;
+            s.steps.iter().filter(|x| !x.skip).map(|x| (x.tick, x.cmd.clone())).collect()
+        };
+        let (st, ctx, raw, seed, end) = (self.st.clone(), self.ctx.clone(), self.g.raw.clone(), self.g.seed, self.g.end);
+        std::thread::spawn(move || {
+            let out = look_ahead(pid, &raw, seed, end, &steps);
+            let mut s = st.lock().unwrap();
+            s.ahead_busy = false;
+            match out {
+                Ok((a, bad)) => {
+                    for x in s.steps.iter_mut() {
+                        x.ahead = bad.iter().find(|(t, c, _)| *c == x.cmd && (*t - x.tick).abs() <= 1).map(|(_, _, w)| w.clone());
+                    }
+                    s.ahead = Some(a);
+                }
+                Err(e) => s.note = e,
+            }
+            drop(s);
+            ctx.request_repaint();
+        });
+    }
+
     fn run(mut self) {
         self.no_edge_scroll();
         loop {
@@ -496,6 +667,10 @@ impl Engine {
                         self.save();
                         Ok(())
                     }
+                    Cmd::Ahead => {
+                        self.ahead();
+                        Ok(())
+                    }
                 };
                 let mut s = self.st.lock().unwrap();
                 s.busy.clear();
@@ -510,11 +685,14 @@ impl Engine {
                 let s = self.st.lock().unwrap();
                 (s.playing, s.started)
             };
+            if self.shadow.is_some() && { let s = self.st.lock().unwrap(); s.want_ahead && !s.ahead_busy } {
+                self.ahead();
+            }
             if playing {
                 let slow = self.last_slow.elapsed() > Duration::from_millis(900);
                 self.read_town(slow);
                 let now = self.st.lock().unwrap().town.tick;
-                self.feed(now);
+                self.feed(now, false);
                 if slow {
                     self.last_slow = Instant::now();
                     self.read_results();
@@ -538,7 +716,13 @@ impl Engine {
                 if started && self.last_slow.elapsed() > Duration::from_millis(500) {
                     self.last_slow = Instant::now();
                     self.read_town(true);
+                    let now = self.st.lock().unwrap().town.tick;
+                    if now < self.g.end {
+                        self.feed(now, true);
+                    }
+                    self.read_results();
                     self.read_hands();
+                    self.dump();
                     (self.wake)();
                 }
                 std::thread::sleep(Duration::from_millis(80));
@@ -562,6 +746,11 @@ struct App {
     at: Option<(i32, i32)>,
     /// When the game window was last brought back onto the screen.
     fetched: Option<Instant>,
+    /// His own game's score (from the plan's title), to compare a look ahead with.
+    base_score: Option<f64>,
+    /// A step to scroll the list to.
+    show: Option<u64>,
+    only_ahead: bool,
     /// The time slider while it is being dragged.
     seek: Option<f32>,
     // The new-step form.
@@ -699,6 +888,41 @@ impl eframe::App for App {
             } else if !s.started {
                 ui.label(RichText::new("Press Play or Next step to start the game. Between steps it is held (one tick a second), and you can build with the mouse meanwhile.").color(DIM));
             }
+            ui.horizontal_wrapped(|ui| {
+                if ui.add_enabled(!s.ahead_busy, egui::Button::new("Look ahead")).on_hover_text("Plays the plan as it is now to the end in a second game window (about 15 seconds) and says what it gives: the score, and every step the game would refuse and why. Your game here is not touched.").clicked() {
+                    let _ = self.tx.send(Cmd::Ahead);
+                }
+                if s.ahead_busy {
+                    ui.label(RichText::new("playing the plan to the end in the second window...").color(GOLD).small());
+                } else if let Some(a) = &s.ahead {
+                    let c = if s.ahead_old { DIM } else { FG };
+                    ui.label(RichText::new(format!("this plan ends on {:.2} ({} gold, {} goods, {} people)", a.score, commas(a.gold), commas(a.goods), a.people)).color(c));
+                    if let Some(b) = self.base_score {
+                        let d = a.score - b;
+                        ui.label(RichText::new(format!("{d:+.2} against his own {b:.2}")).color(if s.ahead_old { DIM } else if d >= 0.0 { GOOD } else { BAD }));
+                    }
+                    if s.ahead_old {
+                        ui.label(RichText::new("(before your last change: look ahead again)").color(GOLD).small());
+                    }
+                }
+            });
+            let will: Vec<(u64, i64, String, String)> = s.steps.iter().filter(|x| !x.skip).filter_map(|x| x.ahead.as_ref().map(|w| (x.id, x.tick, names::describe(&x.cmd).1, w.clone()))).collect();
+            if !will.is_empty() && !s.ahead_busy {
+                ui.label(RichText::new(format!("{} steps would be refused. Skip one, move it later, or free what it lacks:", will.len())).color(BAD).small());
+                for (id, tick, what, why) in will.iter().take(6) {
+                    if ui.selectable_label(self.sel == Some(*id), RichText::new(format!("{:>6}  {what}: {why}", commas(*tick))).color(BAD).small().monospace()).clicked() {
+                        self.sel = Some(*id);
+                        self.find.clear();
+                        self.show = Some(*id);
+                    }
+                }
+                if will.len() > 6 {
+                    ui.label(RichText::new(format!("and {} more: tick \"will be refused\" below to list them", will.len() - 6)).color(DIM).small());
+                }
+            }
+            if !busy && s.started && s.paused && !s.playing && s.town.tick < self.end {
+                ui.label(RichText::new("Held: the game moves one tick a second (it cannot be stopped fully), and the plan's steps still run on their ticks.").color(GOLD).small());
+            }
             if let Some(t) = s.stale_from {
                 ui.label(RichText::new(format!("A step that was already played was changed (tick {}): select it and press Back to selected to play the change.", commas(t))).color(GOLD));
             }
@@ -715,6 +939,7 @@ impl eframe::App for App {
             let mut resort = false;
             let mut copy: Option<(i64, String)> = None;
             let mut pick: Option<(u64, i64)> = None;
+            let mut changed = false;
             // A new step, written here: what, and on which tick.
             ui.horizontal_wrapped(|ui| {
                 if ui.button(if self.adding { "✕ New step" } else { "＋ New step" }).on_hover_text("Writes a new step into the plan (a building is easier placed with the mouse in the game: it is noted)").clicked() {
@@ -783,6 +1008,8 @@ impl eframe::App for App {
                     ui.label(RichText::new(names::describe(&x.cmd).1).color(if x.yours { YOURS } else { FG }).strong());
                     if let Stat::Refused(why) = &x.stat {
                         ui.label(RichText::new(format!("The game refused it: {why}")).color(BAD));
+                    } else if let Some(why) = &x.ahead {
+                        ui.label(RichText::new(format!("Looking ahead, the game would refuse it: {why}")).color(BAD));
                     }
                     ui.horizontal_wrapped(|ui| {
                         if ui.button(if x.skip { "Put back" } else { "Skip" }).on_hover_text("Leaves this step out of the plan (to do it yourself with the mouse, or not at all)").clicked() {
@@ -841,6 +1068,7 @@ impl eframe::App for App {
                         ui.add(egui::TextEdit::singleline(&mut x.cmd).desired_width(f32::INFINITY).font(egui::TextStyle::Monospace));
                     });
                     if before != (x.tick, x.cmd.clone(), x.skip) {
+                        changed = true;
                         resort = before.0 != x.tick;
                         if played || (x.sent && !x.skip) || (x.tick <= now) {
                             stale = Some(before.0.min(x.tick));
@@ -859,10 +1087,11 @@ impl eframe::App for App {
                 s.busy = "playing the game again up to that step...".into();
                 let _ = self.tx.send(Cmd::Goto((tick - 25).max(5)));
             }
+            let copy_made = copy.is_some();
             if let Some((tick, cmd)) = copy {
                 let id = s.next_id;
                 s.next_id += 1;
-                s.steps.push(Step { id, tick, cmd, yours: true, skip: false, sent: false, stat: Stat::Waiting });
+                s.steps.push(Step { id, tick, cmd, yours: true, skip: false, sent: false, stat: Stat::Waiting, ahead: None });
                 self.sel = Some(id);
                 resort = true;
                 if tick <= now + 1 {
@@ -878,6 +1107,9 @@ impl eframe::App for App {
                         s.steps.remove(i);
                     }
                 }
+            }
+            if changed || delete || copy_made {
+                s.ahead_old = true;
             }
             if resort {
                 s.steps.sort_by_key(|x| (x.tick, x.id));
@@ -900,6 +1132,7 @@ impl eframe::App for App {
                 ui.label(RichText::new(format!("{n_skip} skipped")).color(DIM));
                 ui.checkbox(&mut self.only_problems, RichText::new(format!("only refused ({n_bad})")).color(if n_bad > 0 { BAD } else { DIM }));
                 ui.checkbox(&mut self.hide_done, "hide played");
+                ui.checkbox(&mut self.only_ahead, "will be refused");
                 ui.add(egui::TextEdit::singleline(&mut self.find).hint_text("find: granary, tax, 174,340...").desired_width(150.0));
             });
             ui.separator();
@@ -910,6 +1143,7 @@ impl eframe::App for App {
                 .iter()
                 .filter(|x| x.tick > 1)
                 .filter(|x| !self.only_problems || matches!(x.stat, Stat::Refused(_)))
+                .filter(|x| !self.only_ahead || x.ahead.is_some())
                 .filter(|x| !self.hide_done || !(x.sent && x.tick <= now) || matches!(x.stat, Stat::Refused(_)))
                 .filter(|x| find.is_empty() || names::describe(&x.cmd).1.to_lowercase().contains(&find) || x.cmd.contains(&find))
                 .collect();
@@ -917,7 +1151,9 @@ impl eframe::App for App {
             let mut click: Option<u64> = None;
             let mut jump: Option<(u64, i64)> = None;
             let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
-            if self.follow && s.playing {
+            if let Some(i) = self.show.take().and_then(|id| rows.iter().position(|x| x.id == id)) {
+                area = area.vertical_scroll_offset((i as f32 - 4.0).max(0.0) * (row_h + ui.spacing().item_spacing.y));
+            } else if self.follow && s.playing {
                 if let Some(i) = rows.iter().position(|x| x.tick >= now) {
                     area = area.vertical_scroll_offset((i as f32 - 4.0).max(0.0) * (row_h + ui.spacing().item_spacing.y));
                 }
@@ -928,8 +1164,9 @@ impl eframe::App for App {
                     let played = x.sent && x.tick <= now;
                     let (mark, mc) = match (&x.stat, x.skip, played) {
                         (_, true, _) => ("–", DIM),
-                        (Stat::Refused(_), _, _) => ("✗", BAD),
-                        (Stat::Done, _, _) => ("✓", GOOD),
+                        (Stat::Refused(_), _, _) => ("✖", BAD),
+                        (Stat::Done, _, _) => ("✔", GOOD),
+                        _ if x.ahead.is_some() => ("!", BAD),
                         (_, _, true) => ("·", DIM),
                         _ if is_next => ("▸", ACCENT),
                         _ => (" ", DIM),
@@ -961,6 +1198,8 @@ impl eframe::App for App {
                         }
                         if let Stat::Refused(why) = &x.stat {
                             r.on_hover_text(format!("The game refused it: {why}"));
+                        } else if let Some(why) = &x.ahead {
+                            r.on_hover_text(format!("Looking ahead, the game would refuse it: {why}"));
                         }
                     });
                 }
@@ -1007,6 +1246,7 @@ fn main() -> eframe::Result<()> {
             skip: s["skip"].as_bool().unwrap_or(false),
             sent: false,
             stat: Stat::Waiting,
+            ahead: None,
         });
     }
     let note = if base.is_null() {
@@ -1030,6 +1270,11 @@ fn main() -> eframe::Result<()> {
         stale_from: None,
         saved: String::new(),
         pick: None,
+        ahead: None,
+        ahead_busy: false,
+        ahead_old: false,
+        // (With a second window, the plan as opened is looked ahead at once.)
+        want_ahead: true,
     }));
     let (tx, rx) = channel();
     let game = Game {
@@ -1041,6 +1286,7 @@ fn main() -> eframe::Result<()> {
         plan: plan.clone(),
         out,
     };
+    let base_score: Option<f64> = base["title"].as_str().and_then(|t| t.split("score ").nth(1)).and_then(|t| t.split(' ').next()).and_then(|t| t.parse().ok());
     let title = format!("Plan editor: {}", plan.file_name().and_then(|n| n.to_str()).unwrap_or("plan"));
     let viewport = egui::ViewportBuilder::default().with_title(title).with_inner_size([470.0, 900.0]).with_min_inner_size([380.0, 400.0]).with_always_on_top();
     let options = eframe::NativeOptions { viewport, ..Default::default() };
@@ -1066,6 +1312,10 @@ fn main() -> eframe::Result<()> {
                 last_slow: Instant::now(),
                 fed_to: 0,
                 dump: arg("--dump").map(PathBuf::from),
+                // (Not from 0: the game may still hold the results of an earlier session's go.)
+                shadow: arg("--shadow").and_then(|p| p.parse().ok()),
+                ctx: cc.egui_ctx.clone(),
+                gen: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()),
             };
             // (For checking without a person: --goto T, --play-to T, --skip-tick T.)
             if let Some(t) = arg("--skip-tick").and_then(|t| t.parse::<i64>().ok()) {
@@ -1085,7 +1335,7 @@ fn main() -> eframe::Result<()> {
             if pid != 0 {
                 std::thread::spawn(move || engine.run());
             }
-            Ok(Box::new(App { st: st2, tx, end, pid, sel: None, only_problems: false, hide_done: false, follow: true, find: String::new(), placed: false, at: None, fetched: None, seek: None, adding: false, new_tick: 100, new_kind: 0, new_type: 54, new_x: 200, new_y: 320, new_near: true, new_level: 4, new_good: "wood".into(), new_lots: 1, new_raw: String::new() }))
+            Ok(Box::new(App { st: st2, tx, end, pid, sel: None, only_problems: false, hide_done: false, follow: true, find: String::new(), placed: false, at: None, fetched: None, base_score, show: None, only_ahead: false, seek: None, adding: false, new_tick: 100, new_kind: 0, new_type: 54, new_x: 200, new_y: 320, new_near: true, new_level: 4, new_good: "wood".into(), new_lots: 1, new_raw: String::new() }))
         }),
     )
 }
