@@ -157,6 +157,46 @@ progress bins per type, only for types where it matches the measured job length 
 
 Not allowed here: time until delivery, or whether a job will finish before the end.
 
+## Step 4b: the worst building of each type, not only the average
+
+Today each building type is described by totals and averages, so one stuck building among
+five healthy ones barely shows. This step keeps the flat list of inputs and the same network
+(no per-building reader yet; see "Left out"), and adds, per workplace type, figures that let
+a single bad building show through.
+
+Per type that delivers goods (after the tracker of step 1 covers it):
+
+| Input | What it is | Replaces or joins |
+|---|---|---|
+| `oldest_delivery:T` | the longest time since a delivery among the type's staffed, awake buildings (capped at 2,000 ticks; a building that never delivered counts from when it was staffed) | joins `since_delivery:T`, which is the shortest |
+| `never_delivered:T` | how many staffed, awake buildings of the type have not delivered yet and were staffed more than 1,600 ticks ago | joins `not_yet:T` |
+| `gap_max:T` | the largest footprint gap to its target among the type's buildings | joins `walk:T`, which is the average |
+| `no_route:T` | how many of the type's buildings have no walkable way to their target | new (uses the reachable bit of step 1) |
+| `unstaffed_oldest:T` | the longest a building of the type has waited without its full staff | joins `unstaffed:T`, which is a count |
+
+Per processing type, the phase counts of step 4 already give the spread; nothing is added
+there.
+
+Rules for this step:
+
+- Facts only. "Longest time since a delivery" is a measurement; "this building is stalled"
+  is a judgement and is not an input. No thresholds that say what is too long, other than
+  the caps that keep a number in range.
+- A figure with no building to describe reads 0 and is told apart by the type's count, which
+  he already has.
+- These cannot say *which* building is the odd one. Only a per-building reader can. If
+  econ9 shows he reacts to these (for example by deleting or moving more often when
+  `no_route:T` is above zero), that is the case for building the full reader next.
+
+Checks (step 0 harness): a town with five bakeries, one walled off: `no_route:75` is 1,
+`oldest_delivery:75` climbs while `since_delivery:75` stays low; freeing it brings both back.
+
+Cost: about 5 inputs for each of roughly 20 types, so near 100 inputs. They come from the
+per-building loop that already runs for the totals; measure the time per decision before
+and after, and keep it under econ8's.
+
+**Done when:** the checks pass and time per decision has not risen by more than 10%.
+
 ## Step 5: launch
 
 1. Build the agent, run all tests, load the build into the eight windows
@@ -190,13 +230,17 @@ training seeds each.
 
 ## Short games
 
-Not at launch. A cut game needs a predictor trained on full games of a steady player with
-the same inputs, so there is nothing to use until econ9 itself plays steadily. Whether it is
-added later depends on the econ8 pilot (2026-12-11) and a repeat with a second seed.
+Not used. The econ8 pilot (2026-12-11) tested them: two arms from the same saved state, equal
+window time, then the same 256 fresh full games. Short games scored 1.41 points lower (95%
+range −2.70 to −0.12) and the weakest tenth fell by 2.11, against a bar of at least +1. The
+idea is closed for econ9.
 
 ## Left out of econ9
 
-- A network that reads each building separately, or one with memory.
+- A network that reads each building separately (a small shared reader over one row of
+  facts per building, combined by largest and average), or one with memory. Step 4b is the
+  cheap stand-in. The full reader is to be tried afterwards as its own two-arm experiment,
+  judged like the short-game pilot.
 - Map pictures, and a preview of where every possible building would land.
 - Each stockpile pile separately.
 - Full details of the last four moves.
@@ -223,6 +267,8 @@ added later depends on the econ8 pilot (2026-12-11) and a repeat with a second s
 | 2 labour | yes | one day |
 | 3 carried state | yes | one day; may end in "left out" |
 | 4 workplaces | yes | one to two days |
+| 4b worst building per type | one, for the checks | half a day |
 | 5 launch | all eight | an hour, then about two days of training |
 
 Steps 2, 3 and 4 do not depend on each other and can be done in any order after step 1.
+Step 4b needs the completed delivery tracker and the reachable bit from step 1.
