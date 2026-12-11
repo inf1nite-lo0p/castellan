@@ -39,7 +39,11 @@ const YOURS: Color32 = Color32::from_rgb(120, 180, 255);
 const GOLD: Color32 = Color32::from_rgb(240, 200, 90);
 
 const FRAME_TICKS_AT: u32 = 0x479D58; // (ticks between two drawn frames: 11 in the game, 1000 for running fast)
-const EDGE_AT: u32 = 0x467BE8;
+/// The game's four "cursor at an edge of the screen: scroll" tests (left, right, top, bottom).
+/// The game compares the cursor's place on the SCREEN, so with a window it scrolls whenever the
+/// mouse is right of the game's width: on this panel. Each test's jump is made unconditional
+/// (0xEB), so the map no longer scrolls by the edges; the arrow keys and the minimap still do.
+const EDGE_JUMPS: [u32; 4] = [0x467BE8, 0x467BFC, 0x467C07, 0x467C1A];
 const SPEED_AT: u32 = 0x00D1_9F08;
 const FAST: i64 = 8000;
 const YOU_WEALTH: f64 = 13017.0;
@@ -49,6 +53,8 @@ const YOU_PEOPLE: f64 = 300.0;
 extern "system" {
     fn PostMessageW(h: isize, msg: u32, w: usize, l: isize) -> i32;
     fn GetSystemMetrics(i: i32) -> i32;
+    fn SetWindowPos(h: isize, after: isize, x: i32, y: i32, w: i32, hh: i32, flags: u32) -> i32;
+    fn ShowWindow(h: isize, cmd: i32) -> i32;
 }
 
 #[derive(Clone, PartialEq)]
@@ -94,6 +100,9 @@ struct St {
     /// from this tick on (go back to it to play the change).
     stale_from: Option<i64>,
     saved: String,
+    /// A build step waiting for its place: the next building of its type put down in the game
+    /// window with the mouse becomes this step (its tile and its tick).
+    pick: Option<u64>,
 }
 
 enum Cmd {
@@ -194,6 +203,11 @@ impl Engine {
         self.st.lock().unwrap().paused = want;
     }
 
+    fn no_edge_scroll(&self) {
+        let cmds: Vec<String> = EDGE_JUMPS.iter().map(|a| format!("agent {} poke u8 {a} 235", self.g.pid)).collect();
+        let _ = man::send(&cmds, Duration::from_secs(5));
+    }
+
     fn frames(&self, fast: bool) {
         let _ = self.agent(&format!("poke i32 {FRAME_TICKS_AT} {}", if fast { 1000 } else { 11 }));
     }
@@ -251,10 +265,7 @@ impl Engine {
         self.fed_to = to - 1;
         self.seen.clear();
         self.agent("restart nowait")?;
-        let _ = man::send(
-            &[format!("agent {} poke u8 {EDGE_AT} 127", self.g.pid), format!("agent {} poke u8 {} 6", self.g.pid, EDGE_AT + 1)],
-            Duration::from_secs(5),
-        );
+        self.no_edge_scroll();
         let t0 = Instant::now();
         loop {
             match self.tick() {
@@ -341,6 +352,23 @@ impl Engine {
             });
             if plans {
                 continue;
+            }
+            if id == 28 {
+                let ty = at(2).to_string();
+                let hit = s.pick.and_then(|want| s.steps.iter().position(|x| x.id == want && x.cmd.split_whitespace().nth(1) == Some(ty.as_str())));
+                if let Some(i) = hit {
+                    let x = &mut s.steps[i];
+                    x.cmd = cmd;
+                    x.tick = tick.max(2);
+                    x.skip = false;
+                    x.yours = true;
+                    x.sent = true;
+                    x.stat = Stat::Done;
+                    s.pick = None;
+                    s.note = "placed: that step now uses the tile you chose".into();
+                    s.steps.sort_by_key(|x| (x.tick, x.id));
+                    continue;
+                }
             }
             let nid = s.next_id;
             s.next_id += 1;
@@ -447,6 +475,7 @@ impl Engine {
     }
 
     fn run(mut self) {
+        self.no_edge_scroll();
         loop {
             while let Ok(c) = self.rx.try_recv() {
                 let res = match c {
@@ -506,7 +535,7 @@ impl Engine {
                 (self.wake)();
                 std::thread::sleep(Duration::from_millis(60));
             } else {
-                if started && self.last_slow.elapsed() > Duration::from_millis(1500) {
+                if started && self.last_slow.elapsed() > Duration::from_millis(500) {
                     self.last_slow = Instant::now();
                     self.read_town(true);
                     self.read_hands();
@@ -529,6 +558,10 @@ struct App {
     follow: bool,
     find: String,
     placed: bool,
+    /// Where the panel was last put (beside the game window).
+    at: Option<(i32, i32)>,
+    /// When the game window was last brought back onto the screen.
+    fetched: Option<Instant>,
     /// The time slider while it is being dragged.
     seek: Option<f32>,
     // The new-step form.
@@ -564,15 +597,31 @@ impl App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         ctx.request_repaint_after(Duration::from_millis(200));
-        if !self.placed {
-            // Beside the game window: to its right when there is room, else at the screen's right edge.
+        // Attached to the game window: always at its right edge (its left one when there is no
+        // room), and it follows when the game window is moved. A game window the manager opened
+        // out of sight (training keeps them off the screen) is first brought onto the screen.
+        if let Some((_, h)) = win::game_windows().into_iter().find(|&(p, _)| p == self.pid) {
+            let mut r = win::window_rect(h);
+            let lost = win::minimised(h) || r.left < -10_000 || r.top < -10_000;
+            if lost && self.fetched.map_or(true, |t| t.elapsed() > Duration::from_secs(2)) {
+                self.fetched = Some(Instant::now());
+                unsafe {
+                    ShowWindow(h, 9);
+                    SetWindowPos(h, 0, 16, 16, 0, 0, 0x0001 | 0x0004 | 0x0010);
+                }
+                r = win::window_rect(h);
+            }
             self.placed = true;
-            if let Some((_, h)) = win::game_windows().into_iter().find(|&(p, _)| p == self.pid) {
-                let r = win::window_rect(h);
+            if r.left > -10_000 && !win::minimised(h) {
                 let ppp = ctx.pixels_per_point();
                 let (sw, w) = (unsafe { GetSystemMetrics(0) }, (470.0 * ppp) as i32);
                 let x = if r.right + w <= sw { r.right } else if r.left - w >= 0 { r.left - w } else { sw - w };
-                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(x as f32 / ppp, r.top.max(0) as f32 / ppp)));
+                let at = (x, r.top.max(0));
+                if self.at != Some(at) {
+                    self.at = Some(at);
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(at.0 as f32 / ppp, at.1 as f32 / ppp)));
+                }
             }
         }
         let mut s = self.st.lock().unwrap();
@@ -665,6 +714,7 @@ impl eframe::App for App {
             let mut delete = false;
             let mut resort = false;
             let mut copy: Option<(i64, String)> = None;
+            let mut pick: Option<(u64, i64)> = None;
             // A new step, written here: what, and on which tick.
             ui.horizontal_wrapped(|ui| {
                 if ui.button(if self.adding { "✕ New step" } else { "＋ New step" }).on_hover_text("Writes a new step into the plan (a building is easier placed with the mouse in the game: it is noted)").clicked() {
@@ -725,7 +775,7 @@ impl eframe::App for App {
             }
             match self.sel.and_then(|id| s.steps.iter_mut().find(|x| x.id == id)) {
                 None => {
-                    ui.label(RichText::new("Click a step to change it: skip it, move it in time, place it elsewhere, or rewrite it.").color(DIM));
+                    ui.label(RichText::new("Click a step to change it. Double-click a step to go to just before it.").color(DIM));
                 }
                 Some(x) => {
                     let before = (x.tick, x.cmd.clone(), x.skip);
@@ -747,6 +797,25 @@ impl eframe::App for App {
                         }
                         let w: Vec<String> = x.cmd.split_whitespace().map(|p| p.to_string()).collect();
                         if w.first().map(|p| p.as_str()) == Some("build") && w.len() >= 4 {
+                            if ui.add(egui::Button::new(RichText::new("Place it with the mouse").color(Color32::WHITE)).fill(ACCENT))
+                                .on_hover_text("Plays the game again up to just before this step and holds it there, without this building. Put the building down yourself in the game window: this step takes that tile.")
+                                .clicked()
+                            {
+                                x.skip = true;
+                                pick = Some((x.id, x.tick));
+                            }
+                            let (mut bx, mut by): (i64, i64) = (w[2].parse().unwrap_or(0), w[3].parse().unwrap_or(0));
+                            ui.label(RichText::new("x").color(DIM));
+                            let cx = ui.add(egui::DragValue::new(&mut bx).range(0..=399)).changed();
+                            ui.label(RichText::new("y").color(DIM));
+                            let cy = ui.add(egui::DragValue::new(&mut by).range(0..=399)).changed();
+                            if cx || cy {
+                                let mut v = w.clone();
+                                v[2] = bx.to_string();
+                                v[3] = by.to_string();
+                                x.cmd = v.join(" ");
+                            }
+                            let w: Vec<String> = x.cmd.split_whitespace().map(|p| p.to_string()).collect();
                             let near = w.len() >= 6 && w[4] == "near";
                             if ui.button(if near { "Exact tile only" } else { "Or the nearest free tile" }).on_hover_text("Lets the game put it on the nearest tile it allows, within 12 tiles, when its own tile is taken").clicked() {
                                 x.cmd = if near { w[..4].join(" ") } else { format!("{} near 12", w[..4].join(" ")) };
@@ -783,6 +852,12 @@ impl eframe::App for App {
                         }
                     }
                 }
+            }
+            if let Some((id, tick)) = pick {
+                s.pick = Some(id);
+                s.note = "put the building down in the game window: this step will take that tile".into();
+                s.busy = "playing the game again up to that step...".into();
+                let _ = self.tx.send(Cmd::Goto((tick - 25).max(5)));
             }
             if let Some((tick, cmd)) = copy {
                 let id = s.next_id;
@@ -840,6 +915,7 @@ impl eframe::App for App {
                 .collect();
             let row_h = 22.0;
             let mut click: Option<u64> = None;
+            let mut jump: Option<(u64, i64)> = None;
             let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
             if self.follow && s.playing {
                 if let Some(i) = rows.iter().position(|x| x.tick >= now) {
@@ -878,7 +954,9 @@ impl eframe::App for App {
                         ui.set_height(row_h);
                         ui.label(RichText::new(mark).color(mc).strong().monospace());
                         let r = ui.selectable_label(self.sel == Some(x.id), text);
-                        if r.clicked() {
+                        if r.double_clicked() {
+                            jump = Some((x.id, x.tick));
+                        } else if r.clicked() {
                             click = Some(x.id);
                         }
                         if let Stat::Refused(why) = &x.stat {
@@ -895,6 +973,13 @@ impl eframe::App for App {
                     }
                 }
                 self.sel = if self.sel == Some(id) { None } else { Some(id) };
+            }
+            if let Some((id, tick)) = jump {
+                self.sel = Some(id);
+                if !busy {
+                    s.busy = "going to that step...".into();
+                    let _ = self.tx.send(Cmd::Goto((tick - 25).max(5)));
+                }
             }
         });
     }
@@ -944,6 +1029,7 @@ fn main() -> eframe::Result<()> {
         speed: 40,
         stale_from: None,
         saved: String::new(),
+        pick: None,
     }));
     let (tx, rx) = channel();
     let game = Game {
@@ -999,7 +1085,7 @@ fn main() -> eframe::Result<()> {
             if pid != 0 {
                 std::thread::spawn(move || engine.run());
             }
-            Ok(Box::new(App { st: st2, tx, end, pid, sel: None, only_problems: false, hide_done: false, follow: true, find: String::new(), placed: false, seek: None, adding: false, new_tick: 100, new_kind: 0, new_type: 54, new_x: 200, new_y: 320, new_near: true, new_level: 4, new_good: "wood".into(), new_lots: 1, new_raw: String::new() }))
+            Ok(Box::new(App { st: st2, tx, end, pid, sel: None, only_problems: false, hide_done: false, follow: true, find: String::new(), placed: false, at: None, fetched: None, seek: None, adding: false, new_tick: 100, new_kind: 0, new_type: 54, new_x: 200, new_y: 320, new_near: true, new_level: 4, new_good: "wood".into(), new_lots: 1, new_raw: String::new() }))
         }),
     )
 }

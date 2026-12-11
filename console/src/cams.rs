@@ -296,7 +296,9 @@ impl Cams {
             s.size = win::client_size(s.hwnd);
         }
         let at = win::window_rect(self.hwnd);
-        if self.hide && (fresh || self.tucked_at != Some(at)) {
+        // (Not while the console itself is minimised: its place is then far off the screen, and a
+        // game window someone is using, with the plan editor for one, would be taken away there.)
+        if self.hide && !win::minimised(self.hwnd) && (fresh || self.tucked_at != Some(at)) {
             for s in self.shown.values() {
                 if win::minimised(s.hwnd) {
                     continue;
