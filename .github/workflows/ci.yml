@@ -42,8 +42,6 @@ jobs:
     defaults:
       run:
         working-directory: trainer
-    env:
-      SHC_DATA: ${{ runner.temp }}/castellan-data
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -54,6 +52,8 @@ jobs:
       - name: Dependencies
         run: pip install --index-url https://download.pytorch.org/whl/cpu torch && pip install numpy
       - name: An empty data folder
-        run: mkdir -p "$SHC_DATA/runs/train"
+        run: |
+          mkdir -p "$RUNNER_TEMP/castellan-data/runs/train"
+          echo "SHC_DATA=$RUNNER_TEMP/castellan-data" >> "$GITHUB_ENV"
       - name: Test
         run: python -W ignore -m unittest discover -s tests -t .

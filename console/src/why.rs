@@ -778,7 +778,7 @@ impl WhyTab {
         c.label(RichText::new(text).size(17.0).color(FG));
         if let Some((run, id)) = game {
             c.add_space(10.0);
-            c.label(RichText::new("To work it out, in WSL in the trainer's folder (~/inf1nite-lo0p/shc):").color(DIM));
+            c.label(RichText::new("To work it out, in WSL, in the repository's trainer folder:").color(DIM));
             c.add_space(6.0);
             let history = format!("python3 -m shctrain.why {run} {id}");
             self.command(&mut c, &history, "The history of every step, from the run's log: a few seconds, no game window.");
