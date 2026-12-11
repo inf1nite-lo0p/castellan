@@ -55,9 +55,8 @@ Each player has a counter C. Every tick, C changes by `RATE[floor(P/5)]` (P in p
   by leaving. Nobody arrives below popularity 50, and nobody leaves at 50 or above. Overcrowding
   makes nobody leave by itself.
 - **A new peasant** stands at the keep door for about 200 ticks and reaches the campfire about
-  225 ticks after spawning. Idle peasants are sent to empty jobs on ticks with `t % 200 == 130`
-  (seen at 330, 530 and 730). A building placed 50 ticks earlier was served; one placed 10 ticks
-  earlier waited for the next such tick.
+  225 ticks after spawning. Idle peasants are given to empty jobs on ticks with `t % 200 == 96`
+  and their units turn into workers at `t % 200 == 130` (raw_materials.md, "Worker arrival").
 - **How it was found:** popularity was driven to a target with taxes and then held; the steady
   intervals give the rates (`population_arrivals3.py`, `population_departures.py`,
   `population_departures2.py`).

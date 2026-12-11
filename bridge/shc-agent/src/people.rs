@@ -578,6 +578,33 @@ pub fn unstaffed(ticks: i64) -> Vec<(i64, i64)> {
     by.into_iter().collect()
 }
 
+/// The task steps of a peasant a staffing check takes: walking to the campfire (7) and standing
+/// at it (8). Before that a new peasant is at step 109, 4, then 5 at the keep door until it is
+/// 200 ticks old, and no check takes it (measured, mech/staff_check.py and docs/econ9-plan.md).
+pub const TO_FIRE: i64 = 7;
+pub const AT_FIRE: i64 = 8;
+
+/// The player's peasants now: (ready, coming, taken) = free and at or on the way to the campfire;
+/// still at the keep door;
+/// given a job by a check, the unit still a peasant (it turns into the worker 34 ticks later).
+pub fn peasants(l: &Layout, player: i64) -> (i64, i64, i64) {
+    let (mut ready, mut coming, mut taken) = (0, 0, 0);
+    for id in 1..l.unit_count {
+        let u = l.units + id * l.unit_stride;
+        if w16(u + l.unit.state) == 0 || w16(u + l.unit.kind) != PEASANT || w16(u + l.unit.owner) != player {
+            continue;
+        }
+        if w16(u + WORKPLACE) != 0 {
+            taken += 1;
+        } else if matches!(w16(u + STEP), TO_FIRE | AT_FIRE) {
+            ready += 1;
+        } else {
+            coming += 1;
+        }
+    }
+    (ready, coming, taken)
+}
+
 /// The idle count at the last look.
 pub fn idle_now() -> i64 {
     BOOK.lock().ok().and_then(|g| g.as_ref().map(|b| b.idle_now)).unwrap_or(0)
@@ -610,9 +637,13 @@ pub fn campfire_json(l: &Layout) -> String {
         }
     }
     open.sort_by_key(|r| (r.0, r.1, r.2));
+    let (ready, coming, taken) = peasants(l, b.player);
     Obj::new()
         .int("tick", b.tick)
         .int("idle", b.idle_now)
+        .int("ready", ready)
+        .int("coming", coming)
+        .int("taken", taken)
         .int("longest", b.longest_now)
         .raw("waited", &b.waited.json())
         .raw("histogram", &hist)

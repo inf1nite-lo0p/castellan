@@ -77,6 +77,12 @@ pub struct More {
     /// His inns in all; the drink in those awake and staffed, and the least in one of them (0
     /// with none).
     pub inns_all: i64,
+    /// His peasants (`people::peasants`): at the campfire and free, not there yet, given a job.
+    pub ready: i64,
+    pub coming: i64,
+    pub taken: i64,
+    /// Open jobs the game leaves open (`core::Stuck`).
+    pub stuck: i64,
     pub drink_serving: i64,
     pub drink_least: i64,
     pub good_things: i64,

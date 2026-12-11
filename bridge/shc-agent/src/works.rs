@@ -72,9 +72,13 @@ fn job(kind: i64) -> Option<(&'static str, i64, Option<&'static str>)> {
     })
 }
 
-/// Stone in one ox load at a fear level (-5..=5).
-pub fn ox_load(fear: i64) -> i64 {
-    (12 * (15 + (-fear).clamp(0, 5)) * 2 + 15) / 30
+/// Stone of `loads` ox loads at a fear level, as the game stores it: a load is 12 stone and a
+/// fifteenth more per level of fear below 0, and the fraction is carried to the next load
+/// (fear.json: 8 loads store 96, 102, 108, 115, 121, 128 at fear 0..-5). `frac`: fifteenths
+/// carried so far. Returns (stone, fifteenths carried on).
+pub fn ox_stone(frac: i64, fear: i64, loads: i64) -> (i64, i64) {
+    let acc = frac + loads * 12 * (15 + (-fear).clamp(0, 5));
+    (acc / 15, acc % 15)
 }
 
 #[derive(Clone, Copy)]
@@ -130,6 +134,8 @@ struct Book {
     works: HashMap<i32, Work>,
     /// What each pile (by id) held at the last look (for `dropped`).
     piles: HashMap<u32, i64>,
+    /// Per ox (unit id): the fifteenths of a stone carried to its next load (`ox_stone`).
+    ox_frac: HashMap<u32, i64>,
 }
 
 static BOOK: Mutex<Option<Book>> = Mutex::new(None);
@@ -167,8 +173,10 @@ fn store(l: &Layout, unit: u32, last: i64) -> u32 {
     if dx.max(dy) <= NEAR { t as u32 } else { 0 }
 }
 
-/// How many of `n` of `good` the store can take (a pile takes one good, up to its size).
-fn room(l: &Layout, at: u32, good: &str, n: i64) -> i64 {
+/// How many of `n` of `good` the store took (a pile takes one good, up to its size): by the room
+/// it had at the last look (`before`: what it held then), since what it holds now already has
+/// what was brought (a pile going from 47 to 48 took the one). Not known: its room now.
+fn room(l: &Layout, at: u32, good: &str, n: i64, before: Option<i64>) -> i64 {
     let rec = l.buildings + at * l.building_stride;
     if w16(rec + l.building.kind) != PILE {
         return n;
@@ -178,13 +186,14 @@ fn room(l: &Layout, at: u32, good: &str, n: i64) -> i64 {
         return n;
     }
     match l.goods.iter().find(|g| g.name == good) {
-        Some(g) if g.id as i64 == kind => n.min(holds - held).max(0),
+        Some(g) if g.id as i64 == kind => n.min(holds - before.map_or(held, |b| b.min(held))).max(0),
         _ => 0,
     }
 }
 
-/// Of `n` of `good` brought to pile `at`, what did not fit: only when the pile is full now, `n`
-/// less the room it had at the last look (`before`: what it held then). 0 when not known.
+/// Of `n` of `good` brought to pile `at`, what did not fit: when the pile is full now, `n` less
+/// the room it had at the last look (`before`: what it held then); all of it when the pile
+/// holds another good (units.md: flour unloaded onto a wood pile vanished). 0 when not known.
 fn lost(l: &Layout, at: u32, good: &str, n: i64, before: Option<i64>) -> i64 {
     let rec = l.buildings + at * l.building_stride;
     if w16(rec + l.building.kind) != PILE {
@@ -194,6 +203,7 @@ fn lost(l: &Layout, at: u32, good: &str, n: i64, before: Option<i64>) -> i64 {
     let ours = l.goods.iter().any(|g| g.name == good && g.id as i64 == kind);
     match before {
         Some(before) if ours && held >= holds && holds > 0 => (n - (holds - before).max(0)).clamp(0, n),
+        _ if !ours && held > 0 => n,
         _ => 0,
     }
 }
@@ -202,7 +212,7 @@ fn lost(l: &Layout, at: u32, good: &str, n: i64, before: Option<i64>) -> i64 {
 pub fn tick(l: &Layout, tick: i64) {
     let Ok(mut book) = BOOK.lock() else { return };
     if !matches!(book.as_ref(), Some(b) if tick >= b.tick) || tick <= 1 {
-        *book = Some(Book { tick, seen: HashMap::new(), works: HashMap::new(), piles: HashMap::new() });
+        *book = Some(Book { tick, seen: HashMap::new(), works: HashMap::new(), piles: HashMap::new(), ox_frac: HashMap::new() });
     }
     if tick % EVERY != 0 {
         return;
@@ -210,10 +220,8 @@ pub fn tick(l: &Layout, tick: i64) {
     let Ok(player) = crate::server::local_player(l) else { return };
     let b = book.as_mut().unwrap();
     b.tick = tick;
-    // An ox load: 12 stone, and a fifteenth more per level of fear below 0 (fear.md: 12.75, 13.5,
-    // 15.1 and 16 measured at -1, -2, -4 and -5), to the nearest whole stone.
+    // (An ox load follows fear: `ox_stone`.)
     let fear = l.addr(player, l.popularity.fear).and_then(|a| Ty::I32.read(a)).unwrap_or(0);
-    let ox_load = ox_load(fear);
     let last = w32(l.buildings).clamp(0, 10_000) as i64;
     let mut now: HashMap<u32, Seen> = HashMap::with_capacity(b.seen.len() + 16);
     for id in 1..l.unit_count {
@@ -270,19 +278,31 @@ pub fn tick(l: &Layout, tick: i64) {
                 let mut got = 0;
                 if kind == MILLER {
                     if a.step == 8 && s.step != 8 {
-                        got = room(l, at, good, 1);
+                        got = room(l, at, good, 1, b.piles.get(&at).copied());
+                        let gone = lost(l, at, good, 1, b.piles.get(&at).copied());
+                        if gone > 0 {
+                            w.dropped_good = good;
+                            w.dropped += gone;
+                        }
                     }
                 } else if d > 0 {
                     // A worker whose pile fills goes on to the next one between two looks: the
                     // room is that of the store it was at and of the one it is at now.
+                    let (was, was2) = (b.piles.get(&at).copied(), b.piles.get(&s.store).copied());
                     let fits = |n: i64| {
-                        let mut r = room(l, at, good, n);
+                        let mut r = room(l, at, good, n, was);
                         if s.store != 0 && s.store != at {
-                            r = (r + room(l, s.store, good, n)).min(n);
+                            r = (r + room(l, s.store, good, n, was2)).min(n);
                         }
                         r
                     };
-                    got = if kind == OX { d * ox_load } else { fits(d * each) };
+                    got = if kind == OX {
+                        let (stone, frac) = ox_stone(b.ox_frac.get(&id).copied().unwrap_or(0), fear, d);
+                        b.ox_frac.insert(id, frac);
+                        stone
+                    } else {
+                        fits(d * each)
+                    };
                     if kind != OX && (s.store == 0 || s.store == at) {
                         let lost = lost(l, at, good, d * each, b.piles.get(&at).copied());
                         if lost > 0 {
@@ -495,3 +515,24 @@ pub fn first(stamp: i32) -> i64 {
     BOOK.lock().ok().and_then(|b| b.as_ref().and_then(|b| b.works.get(&stamp).map(|w| w.first))).unwrap_or(0)
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn eight_ox_loads_store_what_the_game_stored_at_each_fear() {
+        for (fear, total) in [(0, 96), (-1, 102), (-2, 108), (-3, 115), (-4, 121), (-5, 128), (3, 96)] {
+            let (mut sum, mut frac) = (0, 0);
+            for _ in 0..8 {
+                let (stone, f) = ox_stone(frac, fear, 1);
+                sum += stone;
+                frac = f;
+            }
+            assert_eq!(sum, total, "fear {fear}");
+        }
+        let mut frac = 0;
+        let loads: Vec<i64> = (0..8).map(|_| { let (st, f) = ox_stone(frac, -3, 1); frac = f; st }).collect();
+        assert_eq!(loads, [14, 14, 15, 14, 15, 14, 14, 15]);
+    }
+}

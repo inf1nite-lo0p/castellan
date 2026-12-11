@@ -17,10 +17,23 @@ helpers are in `raw_materials_common.py`.
   against 1512 predicted. Steps slowed to 27–48 ticks happen next to buildings and other units.
 
 ## Worker arrival (exact)
-- **Vacant jobs are filled only at ticks where `tick % 200 == 130`** (330, 530, 730, ...). Each check
-  fills every vacant job that has a ready peasant.
-- **A newly arrived peasant is ready about 250–280 ticks after it appears.** Peasants appear at about
-  (200,331), one every 50 ticks early in the game.
+- **Vacant jobs are filled only at ticks where `tick % 200 == 96`** (296, 496, 696, ...): the
+  building's worker count rises on the next tick. The peasant's unit turns into the worker at
+  `tick % 200 == 130`, which is the tick older notes took for the check. The same under eight starts
+  (other seeds, families on, no-rush off, stockpile early or late: `staff_moment.py`).
+- **A peasant is ready from 202 ticks after it appears**, when it leaves the keep door for the
+  campfire (unit task step +0x580: 109, 4, then 5 at the door; 7 walking to the fire, 8 at it). A
+  check takes peasants at step 7 or 8 and no others. Peasants appear at about (200,331), one every
+  50 ticks early in the game.
+- **A building placed 3 or more ticks before a check takes part in it**; 2 ticks or less: the next
+  one (`staff_late.py`).
+- **Of two buildings of one kind, the one placed first gets the peasant**, nearer or farther
+  (`staff_pairs.py same`).
+- **Some open jobs are never filled though peasants stand ready**: seen for workplaces no peasant
+  can walk to. On 20 replayed games (2,156 checks with open jobs, `staff_check.py`) a check filled
+  min(ready peasants, open jobs) exactly in 97.4% and within one in 99.1%, once a job that a check
+  left open with peasants still free is no longer counted as open (84% and 90% when it is). The
+  rest: peasants that hold a job from an earlier check, are still peasants, and are taken again.
 - **After assignment:** the first step comes 47 ticks later, then the worker walks at its kind's speed
   from the campfire (about 198,334) to the door. A woodcutter waits 87 ticks at the door the first time.
   - Example: hut placed at tick 150 → worker assigned at 330 → at the door at 737.
@@ -44,11 +57,11 @@ jobs; 8 games, three placement orders (`assign_order.py`, results in the data fo
   mill (3 jobs), woodcutter, quarry (3), ox tether, iron mine (2), fletcher, blacksmith, poleturner,
   armourer, tanner, water pot (3), well, hops farm, brewery, inn, then the apothecary and the
   chapel (either first, in different games). A kind's every open job is filled before the next
-  kind gets one. Not measured: church, cathedral, cesspit, dancing bear (no worker came to the last
-  two with 10 peasants); whether, of two buildings of one kind, the older or the nearer is first.
+  kind gets one. The apothecary, chapel, church and cathedral come after the inn and are
+  one group: of two of them the one placed first is filled first (`staff_pairs.py kinds`, 21 pairs,
+  each placed in both orders). The cesspit and the dancing bear have no job.
 - The agent's `policy jobs` inputs (`ahead:T`, `unfilled:T`) are this order (`JOB_ORDER`).
-- A check fills as many jobs as there are ready peasants, all at the same tick (`tick % 200` fixed
-  per game: 96 here, 130 in the games above).
+- A check fills as many jobs as there are ready peasants, all at the same tick (`tick % 200 == 96`).
 
 ## Stockpile (exact)
 - **One stockpile (type 52) is 4 piles** (records of kind 10, 3 tiles apart). A new stockpile must be

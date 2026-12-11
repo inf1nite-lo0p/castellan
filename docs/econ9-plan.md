@@ -1,6 +1,6 @@
 # econ9 plan
 
-Status: **steps 0 and 1 built (2026-12-11); steps 2 to 5 not started.** See
+Status: **steps 0, 1 and 2 built (2026-12-11); steps 3 to 5 not started.** See
 [What is built](#what-is-built) at the end for what was done, how it was checked, and what of
 steps 0 and 1 is still open.
 
@@ -339,3 +339,69 @@ the bakery's deliveries), and ground a type cannot stand on (`under_stone:`, `un
 - Situations of step 0 not covered yet: a peasant just arrived or just assigned, a workshop on
   each product, a tax change inside a month, starting goods held back by a full store. They
   belong to the inputs of steps 2 to 4 and are added with them.
+
+### Step 2, labour (2026-12-11)
+
+**Measured** (scripts in `trainer/mech/`, rules in `atlas/mechanics/raw_materials.md`):
+
+| Question | Answer | Script |
+|---|---|---|
+| When is the staffing check? | Tick 96 of every 200, under eight different starts. The unit turns into the worker at 130. | `staff_moment.py` |
+| When is a new peasant ready? | From 202 ticks old, when it leaves the keep door (task step 7 or 8). | `staff_check.py` |
+| Two buildings of one kind | The one placed first, whatever the distance. | `staff_pairs.py same` |
+| Church, cathedral, cesspit, dancing bear | Church and cathedral are in one group with the apothecary and chapel, after the inn, oldest first. Cesspit and dancing bear have no job. | `staff_pairs.py kinds` |
+| A building placed just before a check | Takes part if placed 3 or more ticks before. | `staff_late.py` |
+| Not asked, found | Some open jobs are never filled though peasants are ready (workplaces no peasant can walk to). | `staff_check.py` |
+
+**Inputs** (with `policy econ9 on`): `idle`, and the worker inputs of the cesspit and dancing
+bear, are left out. Added: `peasants_ready`, `peasants_coming`, `peasants_taken`,
+`to_staffing` (share of 200 ticks to the next check), `jobs_stuck` (open jobs a check left open
+with peasants still free), and per type with jobs `jobs_before:T` (open jobs in kinds the game
+fills earlier) and `jobs_same:T`. Stuck jobs are not in the last two. The list is 1,261 inputs
+in the checker's set-up (1,213 before).
+
+**Done when: met within one, not exactly.** 20 replayed econ8 games, 2,156 checks with open
+jobs: the check filled min(ready, open jobs that are not stuck) exactly in 97.4% and within one
+in 99.1%. The misses that remain are peasants holding a job from an earlier check that are taken
+again. The live checker compares the three counts and `to_staffing` with the game at 58
+decisions of a full game on all four ticks of the cycle: all pass.
+
+**Not done in step 2:** `jobs_stuck` has no live check of its own (a unit test and the
+replayed-games rule only); the last group (apothecary, chapel, church, cathedral) is counted as
+"nothing known between two of them" in `jobs_before`, though the rule is now known (oldest
+first); no scratch run or audit on the new list yet.
+
+### An outside review of commit 8f86ff8, checked (2026-12-11)
+
+Each claim was checked against the code and the notes by one reader and then by a second one
+told to refute the first. Fixed now:
+
+- **Ox loads.** The tracker booked a rounded load; the game carries the fraction. `works::ox_stone`
+  now gives 96, 102, 108, 115, 121, 128 for eight loads at fear 0 to -5, as recorded (unit test).
+- **A pile going from 47 to 48** booked nothing delivered and nothing lost: room was judged after
+  the deposit. It is now judged by what the pile held at the last look.
+- **Goods unloaded onto a pile of another good** vanish in the game and were not counted as lost.
+  They are now.
+- **The checker passed a check that saw no reading.** It now fails the run.
+
+Confirmed, not fixed yet (work for before step 5):
+
+- **The recorded probability of a move.** When a drawn build has no tile it is removed and the
+  agent draws again; the recorded probability is that of the last draw on the reduced list, so
+  the same move is recorded with different probabilities by the order of failed draws. The trainer
+  recomputes on the same reduced list, so the ratio starts at 1, but the gradient is biased
+  (`core.rs` draw, `mod.rs` record, `learn.py` improve). Fix: record the list before the draw and
+  each failed draw, and score the whole path. How often it happens in econ8 is not measured.
+- **Delete cannot pick a walled-in, staffed building** that is neither the newest nor the oldest
+  of its type (`hands.rs` `WHICH`). A fourth choice, "unreached", needs a decision: it is a new move.
+- **The workshop-product input is the order the bridge sent**, not read back from the game. It
+  can differ for a workshop built after the order (for up to 10 ticks), a refused command, or a
+  `choose` step. Needs the building record's product byte found.
+- **Step 4b's cut-offs** (2,000-tick cap, 1,600-tick "never delivered") are below healthy cycles
+  (a brewery works about 2,736 ticks; wheat pauses about 9,000). Use the log scale of
+  `since_delivery` instead.
+- **The ale check tests the wiring only**: input and reference use the same formula. A check
+  against the popularity change the game applies is still to write.
+- Ranked inputs 1 and 3 of the review (migration counter, tax in force and accrued) are step 3
+  as planned; 5, 7 and 8 (unfinished batches, field and herd state, food rotation) fit step 4 and
+  need the readers the notes name.

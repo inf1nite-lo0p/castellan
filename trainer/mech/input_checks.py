@@ -45,7 +45,7 @@ def play(w, lines, end, ticks):
     rec = os.path.join(tempfile.mkdtemp(prefix="input-checks-"), "game.rec")
     for c in ("policy off", "quit", "lobby", f"setup raw {w.raw}", f"seed {w.seed}", "plan clear", f"policy watch {PP.winpath(rec)}", "at 1 speed 100000"):
         w.a(c)
-    w.many([f"at {t} {c}" for t, c in lines] + [f"at {t} snapshot detail buildings" for t in ticks] + [f"at {end} speed 20"])
+    w.many([f"at {t} {c}" for t, c in lines] + [f"at {t} snapshot detail buildings campfire" for t in ticks] + [f"at {end} speed 20"])
     w.a("restart nowait")
     t0 = time.time()
     while w.a("state").get("tick", 0) < end:
@@ -79,7 +79,8 @@ class Report:
     def show(self):
         for name, verdict, n, bad in self.rows:
             print(f"{verdict:8s} {name}  ({n} readings)" + ("".join(f"\n           {b}" for b in bad)))
-        return not any(v == "FAIL" for _, v, _, _ in self.rows)
+        # (A check that saw no reading has checked nothing: it fails the run.)
+        return all(v == "pass" for _, v, _, _ in self.rows)
 
 
 def lab(w, names, rep):
@@ -144,17 +145,32 @@ def plan_game(w, names, rep, path):
     plan = json.load(open(path))
     w.raw, w.seed = plan["raw"], plan["seed"]
     lines = [(s["tick"], s["cmd"]) for s in plan["steps"]]
-    ticks = list(range(1000, 24001, 1000))
+    ticks = sorted(set(range(1000, 24001, 1000)) | {t + o for t in range(2000, 24000, 2000) for o in (50, 100, 150)})
     got, _ = play(w, lines, 24000, ticks)
     # (The last decision is before the end tick: the last reading there is.)
     end = got[max(got)][1]["state"] if got else {}
     rep.say("plan game: more than 300 people at its last reading (else the score check above 300 says nothing)", end.get("people", 0) > 300, str(end.get("people")))
     score(rep, "plan game", names, got)
+    labour(rep, names, got)
+
+
+def labour(rep, names, got):
+    """The peasant counts against the game's unit records (`snapshot campfire`), at decisions on
+    all four ticks of the staffing cycle (0, 50, 100, 150 of each 200)."""
+    at = lambda obs, n: float(obs[names.index(n)]) if n in names else None
+    T = sorted(got)
+    fire = lambda t: got[t][1]["campfire"]
+    for name, key in (("peasants_ready", "ready"), ("peasants_coming", "coming"), ("peasants_taken", "taken")):
+        rep.check(f"plan game: {name} is the game's count", [(t, at(got[t][0], name), slog(fire(t)[key], 60)) for t in T], need=20)
+    rep.say("plan game: some reading had peasants ready, some had peasants coming", any(fire(t)["ready"] for t in T) and any(fire(t)["coming"] for t in T))
+    rep.check("plan game: to_staffing is the share of 200 ticks to the next check at tick 96", [(t, at(got[t][0], "to_staffing"), ((96 - t) % 200) / 200) for t in T], need=20)
+    seen = {t % 200 for t in T}
+    rep.say("plan game: readings on all four decision ticks of the cycle", seen == {0, 50, 100, 150}, str(sorted(seen)))
 
 
 def lists(names, rep, econ9):
-    gone = ["score:people", "to_job_fill", "time_left", "norush_left", "ratpop:0", "taxgold:3", "taxpop:0", "at_sites:wood", "starved:74", "rate:92", "rate:56", "walk:56", "canmove:tax", "canmove:gap", "ratmonths:0", "short:52"]
-    here = ["ale_cover", "inns_all", "inns_serving", "inns_dry", "inn_drink_serving", "inn_drink_least", "score:now", "horizon:0", "initial_pending:wood", "walk_gap:51", "walk_none:51",
+    gone = ["score:people", "idle", "staffed:301", "unstaffed:324", "to_job_fill", "time_left", "norush_left", "ratpop:0", "taxgold:3", "taxpop:0", "at_sites:wood", "starved:74", "rate:92", "rate:56", "walk:56", "canmove:tax", "canmove:gap", "ratmonths:0", "short:52"]
+    here = ["ale_cover", "ale_to_step", "peasants_ready", "peasants_coming", "peasants_taken", "to_staffing", "jobs_stuck", "jobs_before:51", "jobs_same:51", "inns_all", "inns_serving", "inns_dry", "inn_drink_serving", "inn_drink_least", "score:now", "horizon:0", "initial_pending:wood", "walk_gap:51", "walk_none:51",
             "reach:keep:stockpile", "rate:85", "rate:51", "rate:78", "wealth:goods", "tick", "canmove:build", "canmove:market buy", "short:51", "ratmonths:1"]
     if econ9:
         rep.say("the list has none of the inputs econ9 leaves out", not [n for n in gone if n in names], str([n for n in gone if n in names]))

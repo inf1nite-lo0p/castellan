@@ -200,6 +200,7 @@ struct Game {
     gone: u64,
     own_prev: Option<std::collections::BTreeSet<(i64, i32, i32)>>,
     empty_piles: i64,
+    stuck: core::Stuck,
     rng: Option<Rng>,
     file: Option<std::io::BufWriter<std::fs::File>>,
     opened: bool,
@@ -757,6 +758,18 @@ fn read_town_now(l: &Layout, player: u32, spec: &Spec, game: &mut Game, r_home: 
     if sp.jobs {
         t.open_jobs = open_jobs(l, player);
     }
+    if sp.v9 {
+        // (Jobs the game leaves open are not in the queue: `core::Stuck`.)
+        let open = open_by_building(l, player);
+        let (ready, _, _) = crate::people::peasants(l, player as i64);
+        game.stuck.note(t.tick, ready, &open.iter().map(|o| (o.0, o.2)).collect::<Vec<_>>());
+        let mut by: std::collections::BTreeMap<i64, i64> = std::collections::BTreeMap::new();
+        for &(b, kind, n) in &open {
+            *by.entry(kind).or_insert(0) += n - game.stuck.of(b);
+        }
+        t.open_jobs = by.into_iter().filter(|o| o.1 > 0).collect();
+        t.more.stuck = game.stuck.jobs.values().sum();
+    }
     // The walk bits, read once for the view, info and layout (each keeps what it searched until
     // the buildings or these change).
     // (`policy view / layout every N`: made at this reading, or held from an earlier one.)
@@ -885,6 +898,24 @@ fn read_info(l: &Layout, player: u32, sp: &Space, game: &mut Game, r_home: i32, 
 
 /// The second part of the info inputs (`info::More`) but the mask's (`info::note_mask`) and the
 /// window's (`detail::read`). Game thread.
+/// (building stamp, kind, open jobs) of the player's awake buildings that are short of workers.
+fn open_by_building(l: &Layout, player: u32) -> Vec<(i64, i64, i64)> {
+    use crate::building::{read as field, Field};
+    let last = Ty::I32.read(l.buildings).unwrap_or(0).clamp(0, 10_000) as u32;
+    let mut v = Vec::new();
+    for id in 1..=last {
+        let r = l.buildings + id * l.building_stride;
+        if w16(r + l.building.owner) != player as i64 {
+            continue;
+        }
+        let (kind, need, have) = (w16(r + l.building.kind), w16(r + l.building.workers_need), w16(r + l.building.workers_have));
+        if need > have && field(l, id, Field::Asleep) == 0 {
+            v.push((Ty::I32.read(r + l.building.stamp).unwrap_or(0) as i64, kind, need - have));
+        }
+    }
+    v
+}
+
 /// (kind, open jobs) of the player's awake buildings that are short of workers, summed by kind.
 fn open_jobs(l: &Layout, player: u32) -> Vec<(i64, i64)> {
     use crate::building::{read as field, Field};
@@ -998,6 +1029,7 @@ fn read_more(l: &Layout, player: u32, sp: &Space, game: &mut Game, r_home: i32, 
     }
     (m.inns_dry, m.drink, m.jobs_asleep) = (inns_dry, drink, asleep_jobs);
     (m.inns_all, m.drink_serving, m.drink_least) = (inns_all, drink_serving, drink_least.unwrap_or(0));
+    (m.ready, m.coming, m.taken) = crate::people::peasants(l, player as i64);
     for k in 0..2 {
         let n = crops[k].2.max(1) as f32;
         m.crops[k] = (crops[k].0 / n, crops[k].1 / n);

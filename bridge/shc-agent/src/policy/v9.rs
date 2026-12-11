@@ -16,7 +16,7 @@
 //! goods not yet in store), `walk:T` to `walk_gap:T` (tiles between footprints, not a walk).
 //! Added (`ADDED`, then per type and per anchor): see `names`.
 
-use super::core::{layout_anchors, slog, walk_slot, Space, Town, ANCHORS, RATION_LEVELS, TAX_LEVELS};
+use super::core::{layout_anchors, queue, slog, walk_slot, Space, Town, AHEAD_CAP, ANCHORS, RATION_LEVELS, STAFF_AT, TAX_LEVELS};
 
 enum Fate {
     Keep,
@@ -31,7 +31,7 @@ pub fn delivers(ty: i32) -> bool {
 }
 
 fn fate(s: &Space, name: &str) -> Fate {
-    if ["ale_cover", "ale_to_step", "inns_dry", "score:now", "score:people", "to_job_fill", "time_left", "norush_left", "ratpop:0", "taxgold:3", "ratmonths:0"].contains(&name) {
+    if ["ale_cover", "ale_to_step", "inns_dry", "score:now", "score:people", "to_job_fill", "time_left", "norush_left", "ratpop:0", "taxgold:3", "ratmonths:0", "idle"].contains(&name) {
         return Fate::Drop;
     }
     // (A move of these kinds is always possible, `core::mask`: any level, side, reach, gap or
@@ -41,7 +41,9 @@ fn fate(s: &Space, name: &str) -> Fate {
     }
     let Some((what, key)) = name.split_once(':') else { return Fate::Keep };
     match what {
-        "starved" | "at_sites" | "taxpop" => Fate::Drop,
+        "starved" | "at_sites" | "taxpop" | "ahead" | "unfilled" => Fate::Drop,
+        // (The cesspit and the dancing bear take no worker: mech/staff_pairs.py.)
+        "asleep" | "staffed" | "lost" | "unstaffed" | "youngest" if NO_JOBS.contains(&key) => Fate::Drop,
         // (A type that costs nothing is never short of anything.)
         "short" if key.parse::<i32>().ok().and_then(|ty| s.types.iter().position(|t| t.0 == ty)).is_some_and(|i| s.costs.get(i).is_some_and(|c| c.iter().all(|&x| x <= 0))) => Fate::Drop,
         "rate" | "since_delivery" | "not_yet" if key.parse::<i32>().is_ok_and(|ty| !delivers(ty)) => Fate::Drop,
@@ -66,6 +68,20 @@ fn fate(s: &Space, name: &str) -> Fate {
 ///   300), people not cut off.
 const ADDED: [&str; 8] = ["ale_cover", "ale_to_step", "inns_all", "inns_serving", "inns_dry", "inn_drink_serving", "inn_drink_least", "score:now"];
 
+/// Labour, in place of `idle`: his peasants at the campfire and free (the ones the next check
+/// takes), those not there yet, those a check gave a job whose unit is still a peasant; and the
+/// time to the next check (`STAFF_AT`), as a share of the 200 ticks between two; and the open
+/// jobs the game leaves open (`Stuck`), which are not in `jobs_before` and `jobs_same`.
+/// Types with no job (the cesspit, the dancing bear).
+const NO_JOBS: [&str; 2] = ["301", "324"];
+
+const LABOUR: [&str; 5] = ["peasants_ready", "peasants_coming", "peasants_taken", "to_staffing", "jobs_stuck"];
+
+/// The types with jobs: `work_types` but those with none.
+fn job_types(s: &Space) -> Vec<usize> {
+    super::info::work_types(s).into_iter().filter(|&i| !NO_JOBS.contains(&s.types[i].0.to_string().as_str())).collect()
+}
+
 /// Types with a `walk_gap`: the legacy list's `walk:T`.
 fn walk_types(legacy: &[String]) -> Vec<String> {
     legacy.iter().filter_map(|n| n.strip_prefix("walk:")).filter(|k| k.parse::<i32>().is_ok_and(super::detail::walked)).map(|k| k.to_string()).collect()
@@ -87,6 +103,10 @@ pub fn names(s: &Space, legacy: Vec<String>) -> Vec<String> {
         .collect();
     v.extend(ADDED.iter().filter(|n| s.wealth || **n != "score:now").map(|n| n.to_string()));
     v.extend(walks.iter().map(|k| format!("walk_none:{k}")));
+    v.extend(LABOUR.iter().map(|n| n.to_string()));
+    let wt = job_types(s);
+    v.extend(wt.iter().map(|&i| format!("jobs_before:{}", s.types[i].0)));
+    v.extend(wt.iter().map(|&i| format!("jobs_same:{}", s.types[i].0)));
     if s.layout {
         for a in layout_anchors(s) {
             v.push(format!("reach:{}:stockpile", ANCHORS[a]));
@@ -122,6 +142,13 @@ pub fn values(s: &Space, t: &Town, legacy_names: &[String], legacy: Vec<f32>) ->
         let i = s.types.iter().position(|x| x.0 == ty);
         v.push(slog(i.and_then(|i| t.walk_none.get(i).copied()).unwrap_or(0), 20.0));
     }
+    v.extend([m.ready, m.coming, m.taken].map(|n| slog(n, 60.0)));
+    v.push((STAFF_AT - t.tick).rem_euclid(200) as f32 / 200.0);
+    v.push(slog(m.stuck, AHEAD_CAP));
+    let kinds: Vec<i64> = job_types(s).iter().map(|&i| s.types[i].1).collect();
+    let q = queue(&kinds, &t.open_jobs);
+    v.extend(q.iter().map(|x| slog(x.0, AHEAD_CAP)));
+    v.extend(q.iter().map(|x| slog(x.1, AHEAD_CAP)));
     if s.layout {
         for a in layout_anchors(s) {
             v.push((t.walk_pile[walk_slot(a)] >= 0) as u8 as f32);
@@ -215,6 +242,28 @@ mod tests {
         assert!((at("score:now") - (400f32 / 300.0).sqrt()).abs() < 1e-6);
         assert_eq!(was("score:now"), 1.0);
         assert_eq!((at("walk_none:51"), at("walk_none:55")), (slog(2, 20.0), 0.0));
+        // Labour: the three counts, the time to the next check (tick 6000: 96 of 200 away), and
+        // the open jobs before a new woodcutter's (kind 3: none), a tanner's (kind 16: the
+        // woodcutter's 2 and the ox tether's 1) and in its own kind.
+        (t.more.ready, t.more.coming, t.more.taken) = (5, 3, 1);
+        t.open_jobs = vec![(3, 2), (4, 1), (16, 4)];
+        let new_v = observe(&on, &t);
+        let at = |n: &str| new_v[new_n.iter().position(|x| x == n).unwrap_or_else(|| panic!("{n}"))];
+        assert_eq!((at("peasants_ready"), at("peasants_coming"), at("peasants_taken")), (slog(5, 60.0), slog(3, 60.0), slog(1, 60.0)));
+        assert_eq!(at("to_staffing"), 96.0 / 200.0);
+        assert_eq!((at("jobs_before:51"), at("jobs_same:51")), (0.0, slog(2, AHEAD_CAP)));
+        assert_eq!((at("jobs_before:85"), at("jobs_same:85")), (slog(3, AHEAD_CAP), slog(4, AHEAD_CAP)));
+        assert!(!new_n.iter().any(|n| n == "idle") && old_n.iter().any(|n| n == "idle"));
+        // A job a check left open with peasants still free is stuck until its building is
+        // staffed; one opened after the last look before the check is not judged yet.
+        let mut st = super::super::core::Stuck::default();
+        st.note(50, 0, &[(7, 1), (8, 3)]);
+        st.note(100, 2, &[(7, 1), (8, 1), (9, 1)]);
+        assert_eq!((st.of(7), st.of(8), st.of(9)), (1, 1, 0));
+        st.note(150, 5, &[(8, 1), (9, 1)]);
+        assert_eq!((st.of(7), st.of(8), st.of(9)), (0, 1, 0));
+        st.note(300, 0, &[(8, 1), (9, 1)]);
+        assert_eq!((st.of(8), st.of(9)), (1, 0));
         // No way to the stockpile from the keep... but 250 steps is a way; none from the pile.
         assert_eq!((at("walk:keep:stockpile"), at("reach:keep:stockpile")), (1.0, 1.0));
         assert_eq!((at("walk:stockpile:stockpile"), at("reach:stockpile:stockpile")), (1.0, 0.0));

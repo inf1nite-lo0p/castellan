@@ -986,6 +986,51 @@ pub const UNDER_CAPS: [f64; 3] = [500.0, 500.0, 2000.0];
 /// cathedral, the cesspit and the dancing bear were not measured).
 pub const JOB_ORDER: [i64; 20] = [32, 7, 33, 30, 17, 34, 3, 20, 4, 5, 12, 13, 14, 15, 16, 70, 27, 31, 18, 22];
 
+/// The tick of each 200 at which the game gives the peasants at the campfire to open jobs
+/// (measured, mech/staff_moment.py: the building's worker count rises on the next tick, the
+/// peasant's unit turns into the worker at 130; the same under every start and seed tried).
+pub const STAFF_AT: i64 = 96;
+
+/// Jobs the game leaves open: a staffing check passed, the job was open before it and is still
+/// open, and peasants are still free. Seen in replayed games as workplaces no peasant can walk
+/// to (mech/staff_check.py: with these left out a check fills min(ready, open jobs) in 97% of
+/// 2,156 checks, without in 84%). Told from what happened, not from a path search. A job
+/// counts until its building gets the worker, sleeps or goes.
+#[derive(Default)]
+pub struct Stuck {
+    prev_tick: i64,
+    prev_open: Vec<(i64, i64)>,
+    pub jobs: std::collections::BTreeMap<i64, i64>,
+}
+
+impl Stuck {
+    /// `open`: (building stamp, open jobs) of the awake buildings now; `ready`: the peasants a
+    /// check would take now.
+    pub fn note(&mut self, tick: i64, ready: i64, open: &[(i64, i64)]) {
+        let now: std::collections::BTreeMap<i64, i64> = open.iter().copied().collect();
+        let check = tick - (tick - STAFF_AT).rem_euclid(200);
+        // (A building must stand 3 ticks before a check to take part in it: mech/staff_late.py.)
+        if self.prev_tick > 0 && self.prev_tick <= check - 3 && ready > 0 {
+            self.jobs = self.prev_open.iter().filter_map(|&(b, n)| now.get(&b).map(|&m| (b, n.min(m)))).collect();
+        } else {
+            self.jobs = self.jobs.iter().filter_map(|(&b, &n)| now.get(&b).map(|&m| (b, n.min(m)))).collect();
+        }
+        (self.prev_tick, self.prev_open) = (tick, open.to_vec());
+    }
+
+    pub fn of(&self, building: i64) -> i64 {
+        self.jobs.get(&building).copied().unwrap_or(0)
+    }
+}
+
+/// Open jobs (of awake buildings) the game fills before a new job of each kind: (in the kinds
+/// before it in `JOB_ORDER`, in its own kind). Kinds not in the order: nothing is known between
+/// two of them.
+pub fn queue(kinds: &[i64], open: &[(i64, i64)]) -> Vec<(i64, i64)> {
+    let rank = |k: i64| JOB_ORDER.iter().position(|&o| o == k).unwrap_or(JOB_ORDER.len());
+    kinds.iter().map(|&k| (open.iter().filter(|o| rank(o.0) < rank(k)).map(|o| o.1).sum(), open.iter().filter(|o| o.0 == k).map(|o| o.1).sum())).collect()
+}
+
 /// How many of the waiting peasants' worth of jobs the game fills before a new job of each kind:
 /// per kind of `kinds`, the open jobs (of awake buildings: `open` = (kind, jobs)) of the kinds
 /// before it in `JOB_ORDER`, and of its own (counted as before a new building's: not measured).
