@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 520" font-family="Segoe UI, Helvetica, Arial, sans-serif" role="img" aria-label="Castellan architecture: the bridge inside the game, the game manager, the trainer and the console">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#666666"/></marker>
+  </defs>
+  <rect width="960" height="520" fill="#ffffff"/>
+  <!-- Windows side -->
+  <rect x="20" y="20" width="560" height="480" rx="10" fill="#f6f8fb" stroke="#d5dbe5"/>
+  <text x="36" y="46" font-size="13" fill="#666666" font-weight="600">WINDOWS</text>
+  <!-- game windows -->
+  <rect x="44" y="64" width="330" height="250" rx="8" fill="#ffffff" stroke="#257de0" stroke-width="2"/>
+  <text x="60" y="90" font-size="15" fill="#191919" font-weight="600">Stronghold Crusader 1.1</text>
+  <text x="60" y="108" font-size="12" fill="#666666">up to nine game windows, one per CPU core</text>
+  <rect x="60" y="124" width="298" height="174" rx="6" fill="#eaf2fd" stroke="#84b9f3"/>
+  <text x="74" y="146" font-size="14" fill="#191919" font-weight="600">bridge agent  (shc_agent.dll, Rust)</text>
+  <text x="74" y="170" font-size="12.5" fill="#191919">reads the town from the game's memory</text>
+  <text x="74" y="190" font-size="12.5" fill="#191919">queues commands as the game's own UI does</text>
+  <text x="74" y="210" font-size="12.5" fill="#191919">plan scheduler: "at tick T do X", exact replay</text>
+  <text x="74" y="230" font-size="12.5" fill="#191919">policy mode: runs the network in the game,</text>
+  <text x="74" y="246" font-size="12.5" fill="#191919">one decision every 50 ticks, records each one</text>
+  <text x="74" y="272" font-size="12" fill="#666666">refuses to act in a multiplayer game</text>
+  <!-- manager -->
+  <rect x="44" y="360" width="330" height="110" rx="8" fill="#ffffff" stroke="#d5dbe5" stroke-width="1.5"/>
+  <text x="60" y="386" font-size="15" fill="#191919" font-weight="600">game manager  (tools/shcman.py)</text>
+  <text x="60" y="408" font-size="12.5" fill="#191919">starts and closes game windows, pins each to a core,</text>
+  <text x="60" y="426" font-size="12.5" fill="#191919">loads the agent, relays commands to it</text>
+  <text x="60" y="450" font-size="12" fill="#666666">requests arrive as files in a queue folder</text>
+  <line x1="209" y1="360" x2="209" y2="318" stroke="#666666" stroke-width="1.5" marker-end="url(#a)" marker-start="url(#a)"/>
+  <text x="219" y="344" font-size="12" fill="#666666">named pipe, JSON lines</text>
+  <!-- console -->
+  <rect x="404" y="64" width="156" height="250" rx="8" fill="#ffffff" stroke="#d5dbe5" stroke-width="1.5"/>
+  <text x="418" y="90" font-size="15" fill="#191919" font-weight="600">console</text>
+  <text x="418" y="108" font-size="12" fill="#666666">Rust, egui</text>
+  <text x="418" y="136" font-size="12.5" fill="#191919">training charts</text>
+  <text x="418" y="156" font-size="12.5" fill="#191919">every game, replayable</text>
+  <text x="418" y="176" font-size="12.5" fill="#191919">a game told in words</text>
+  <text x="418" y="196" font-size="12.5" fill="#191919">live window cameras</text>
+  <text x="418" y="216" font-size="12.5" fill="#191919">plan editor</text>
+  <path d="M482 314 L482 415 L378 415" fill="none" stroke="#666666" stroke-width="1.5" marker-end="url(#a)"/>
+  <text x="392" y="436" font-size="12" fill="#666666">play this game</text>
+  <!-- WSL side -->
+  <rect x="610" y="20" width="330" height="480" rx="10" fill="#f6f8fb" stroke="#d5dbe5"/>
+  <text x="626" y="46" font-size="13" fill="#666666" font-weight="600">LINUX (WSL)</text>
+  <rect x="634" y="64" width="282" height="250" rx="8" fill="#ffffff" stroke="#257de0" stroke-width="2"/>
+  <text x="650" y="90" font-size="15" fill="#191919" font-weight="600">trainer  (Python, PyTorch)</text>
+  <text x="650" y="118" font-size="12.5" fill="#191919">plays a round of games in the windows</text>
+  <text x="650" y="138" font-size="12.5" fill="#191919">reads back what he saw and chose</text>
+  <text x="650" y="158" font-size="12.5" fill="#191919">PPO update, with a limit on each step</text>
+  <text x="650" y="178" font-size="12.5" fill="#191919">exam on fixed seeds every 4th round</text>
+  <text x="650" y="198" font-size="12.5" fill="#191919">safety net: falls back if he collapses</text>
+  <text x="650" y="226" font-size="12" fill="#666666">also: the older plan search (econ2),</text>
+  <text x="650" y="242" font-size="12" fill="#666666">mechanics measurements, benchmarks</text>
+  <rect x="634" y="360" width="282" height="110" rx="8" fill="#ffffff" stroke="#d5dbe5" stroke-width="1.5"/>
+  <text x="650" y="386" font-size="15" fill="#191919" font-weight="600">run data  (not in git)</text>
+  <text x="650" y="408" font-size="12.5" fill="#191919">every game: seed and actions, replayable</text>
+  <text x="650" y="426" font-size="12.5" fill="#191919">per-decision records, network copies,</text>
+  <text x="650" y="444" font-size="12.5" fill="#191919">per-round and per-exam figures</text>
+  <line x1="775" y1="314" x2="775" y2="356" stroke="#666666" stroke-width="1.5" marker-end="url(#a)" marker-start="url(#a)"/>
+  <!-- trainer <-> manager -->
+  <path d="M634 250 L600 250 L600 396 L378 396" fill="none" stroke="#666666" stroke-width="1.5" marker-end="url(#a)" marker-start="url(#a)"/>
+  <text x="430" y="388" font-size="12" fill="#666666">weights in, game records out</text>
+  <!-- console reads data -->
+  <path d="M634 440 L590 440 L590 150 L564 150" fill="none" stroke="#666666" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#a)"/>
+  <text x="596" y="486" font-size="12" fill="#666666" text-anchor="middle">reads</text>
+</svg>

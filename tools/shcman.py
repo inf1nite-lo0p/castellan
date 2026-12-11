@@ -49,7 +49,8 @@ import time
 import traceback
 from pathlib import Path
 
-GAME_DIR = Path(os.environ.get("SHC_GAME_DIR", r"C:\Users\Mohammad\Desktop\Stronghold Crusader V1.1"))
+# (Where the game is installed: SHC_GAME_DIR, set in tools\local.cmd.)
+GAME_DIR = Path(os.environ.get("SHC_GAME_DIR", r"C:\Program Files (x86)\Stronghold Crusader"))
 GAME_EXE = GAME_DIR / "Stronghold Crusader.exe"
 REPO = Path(__file__).resolve().parent.parent
 SHC = REPO / "target" / "i686-pc-windows-msvc" / "release" / "shc.exe"

@@ -12,8 +12,7 @@ Stops after `seconds` (default 900) or Ctrl+C.
 """
 import json, os, subprocess, sys, time
 
-SHC = (r"C:\Users\Mohammad\dev\shc-bridge\target\i686-pc-windows-msvc\release\shc.exe" if os.name == "nt"
-       else "/mnt/c/Users/Mohammad/dev/shc-bridge/target/i686-pc-windows-msvc/release/shc.exe")
+SHC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "target", "i686-pc-windows-msvc", "release", "shc.exe")
 
 def beep(times, freq=880, ms=600):
     script = ";".join([f"[console]::beep({freq},{ms})"] * times)

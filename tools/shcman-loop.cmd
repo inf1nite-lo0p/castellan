@@ -8,8 +8,11 @@ rem The odd threads and the slow cores are left to the desktop and the trainer; 
 set SHCMAN_MAX_GAMES=9
 set SHCMAN_CORES=14,12,10,8,6,4,2,0,16
 set SHCMAN_RESERVE=1
+rem This PC's own settings (not in git; see tools\local.example.cmd): where the game is, which Python.
+if exist "%~dp0local.cmd" call "%~dp0local.cmd"
+if not defined PYTHON set PYTHON=python
 :loop
-"C:\Users\Mohammad\AppData\Local\Programs\Python\Python312\python.exe" tools\shcman.py >> "%TEMP%\shcman-console.log" 2>&1
+"%PYTHON%" tools\shcman.py >> "%TEMP%\shcman-console.log" 2>&1
 if errorlevel 3 if not errorlevel 4 timeout /t 60 /nobreak >nul
 timeout /t 5 /nobreak >nul
 goto loop

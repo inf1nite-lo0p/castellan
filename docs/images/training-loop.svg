@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 300" font-family="Segoe UI, Helvetica, Arial, sans-serif" role="img" aria-label="One training round: write the network, play 128 games, read the records, update, repeat">
+  <defs>
+    <marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#666666"/></marker>
+  </defs>
+  <rect width="960" height="300" fill="#ffffff"/>
+  <g font-size="12.5" fill="#191919">
+    <rect x="20" y="60" width="200" height="130" rx="8" fill="#ffffff" stroke="#257de0" stroke-width="2"/>
+    <text x="34" y="86" font-size="15" font-weight="600">1  Hand over the network</text>
+    <text x="34" y="112">the trainer writes the weights</text>
+    <text x="34" y="130">to a file each game window's</text>
+    <text x="34" y="148">agent loads</text>
+    <rect x="260" y="60" width="200" height="130" rx="8" fill="#ffffff" stroke="#257de0" stroke-width="2"/>
+    <text x="274" y="86" font-size="15" font-weight="600">2  Play a round</text>
+    <text x="274" y="112">128 games + 13 practice games</text>
+    <text x="274" y="130">in eight windows; ten game</text>
+    <text x="274" y="148">minutes take a few seconds;</text>
+    <text x="274" y="166">480 decisions a game</text>
+    <rect x="500" y="60" width="200" height="130" rx="8" fill="#ffffff" stroke="#257de0" stroke-width="2"/>
+    <text x="514" y="86" font-size="15" font-weight="600">3  Read the records</text>
+    <text x="514" y="112">for every decision: the 1,004</text>
+    <text x="514" y="130">inputs, the legal moves, the</text>
+    <text x="514" y="148">move drawn; and each game's</text>
+    <text x="514" y="166">final score</text>
+    <rect x="740" y="60" width="200" height="130" rx="8" fill="#ffffff" stroke="#257de0" stroke-width="2"/>
+    <text x="754" y="86" font-size="15" font-weight="600">4  Learn</text>
+    <text x="754" y="112">PPO: moves that led to more</text>
+    <text x="754" y="130">than expected become likelier;</text>
+    <text x="754" y="148">a limit keeps each step small</text>
+  </g>
+  <g stroke="#666666" stroke-width="1.5" fill="none">
+    <line x1="220" y1="125" x2="256" y2="125" marker-end="url(#b)"/>
+    <line x1="460" y1="125" x2="496" y2="125" marker-end="url(#b)"/>
+    <line x1="700" y1="125" x2="736" y2="125" marker-end="url(#b)"/>
+    <path d="M840 190 L840 236 L120 236 L120 194" marker-end="url(#b)"/>
+  </g>
+  <text x="480" y="228" font-size="12" fill="#666666" text-anchor="middle">next round</text>
+  <text x="20" y="34" font-size="15" fill="#191919" font-weight="600">One training round</text>
+  <text x="20" y="272" font-size="12.5" fill="#666666">Every 4th round: an exam of 64 games on fixed seeds, which is the figure progress is judged by.</text>
+  <text x="20" y="290" font-size="12.5" fill="#666666">A safety net keeps the best network and returns to it if the round average falls far below it.</text>
+</svg>

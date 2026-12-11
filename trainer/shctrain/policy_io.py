@@ -1,6 +1,6 @@
 """The agent's policy mode files: read a game's record file, write the network's weights.
 
-Formats (the agent's crates/shc-agent/src/policy/core.rs has the same notes; all little-endian):
+Formats (the agent's bridge/shc-agent/src/policy/core.rs has the same notes; all little-endian):
 
 Weights (`policy load PATH`):
     "SHCW", u32 version 1, u32 spec hash (0: not checked), u32 n_obs, u32 h1, u32 h2, u32 n_act,

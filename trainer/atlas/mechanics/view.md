@@ -158,7 +158,7 @@ Use it to check a camera position by eye.
 
 ## Proposed agent commands (not applied, not built)
 
-`crates/shc-core/src/addresses.rs`, in `pub struct Layout`:
+`bridge/shc-core/src/addresses.rs`, in `pub struct Layout`:
 
 ```rust
     /// The main map view (`this` for the view functions). `i32` fields: +0x78 x, +0x7C y (screen
@@ -193,7 +193,7 @@ and in `CRUSADER_11`:
     edge_off: [0xEB, 0x38],
 ```
 
-`crates/shc-agent/src/server.rs`, in `handle`'s match (next to `"poke"`):
+`bridge/shc-agent/src/server.rs`, in `handle`'s match (next to `"poke"`):
 
 ```rust
         "view" => {

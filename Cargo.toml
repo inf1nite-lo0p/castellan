@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/shc-core", "crates/shc-agent", "crates/shc"]
+members = ["bridge/shc-core", "bridge/shc-agent", "bridge/shc"]
 exclude = ["console"]
 
 [workspace.package]

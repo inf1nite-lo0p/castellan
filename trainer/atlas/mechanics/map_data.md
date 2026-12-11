@@ -2,7 +2,7 @@
 
 Measured 2026-12-09 in window 21828 (Stronghold Crusader 1.1), mostly on Aw-Lub (benchmark preset,
 seed 1181, player 1), with Marshy Mayhem, The Forest Oasis, Green Haven and Oasis by the Sea for
-what Aw-Lub lacks. Agent code: shc-bridge branch `map-data`, `crates/shc-agent/src/land.rs` (once
+what Aw-Lub lacks. Agent code: shc-bridge branch `map-data`, `bridge/shc-agent/src/land.rs` (once
 per map) and `nature.rs` (through a game). Scripts: `mech/map_dump.py` (raw dumps),
 `map_woodcut.py`, `map_walkcheck.py`, `map_timing.py`, `map_animals.py`, `map_hunt.py`,
 `map_other.py`. Raw dumps and results went to the session scratchpad (`mapdata/`); rerun the

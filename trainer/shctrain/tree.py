@@ -1,5 +1,5 @@
 """The choice down the tree over the action list (kind, then middle group, then move), with the
-count weight beta: the trainer's copy of the agent's `core::joint` (crates/shc-agent/src/policy/core.rs).
+count weight beta: the trainer's copy of the agent's `core::joint` (bridge/shc-agent/src/policy/core.rs).
 
 The tree is `groups(actions)` (the same as `learn.groups`): kinds nothing, build, tax, rations,
 market buy, market sell, sleep, gap (and with `policy hands on` delete, make, side, reach), each numbered in the order it first appears in the list; middle

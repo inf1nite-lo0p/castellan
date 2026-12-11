@@ -28,7 +28,13 @@ import sys
 import time
 import zlib
 
-SHC = "/home/inf1nite-lo0p/inf1nite-lo0p/shc"
+def _data():
+    """The trainer's data folder: SHC_DATA, or the one line of trainer/data.path."""
+    f = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "trainer", "data.path")
+    return os.environ.get("SHC_DATA") or open(f).read().strip()
+
+
+SHC = _data()
 WINDOW = 300
 TICKS = list(range(2400, 24001, 2400))
 POP = ("food", "tax", "ale", "religion", "fear", "crowding")

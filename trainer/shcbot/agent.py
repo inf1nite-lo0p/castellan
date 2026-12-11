@@ -1,13 +1,15 @@
-"""Talk to the in-game agent (shc-bridge): one command, one JSON reply.
+"""Talk to the in-game agent (the bridge): one command, one JSON reply.
 
 Through shcman (the Windows-side game manager) when it runs and manages that game: that needs
 no way to start Windows programs from WSL. Otherwise through `shc.exe --game PID -`."""
 import json
+import os
 import subprocess
 
 from shcbot import man
 
-SHC = "/mnt/c/Users/Mohammad/dev/shc-bridge/target/i686-pc-windows-msvc/release/shc.exe"
+# (The repository's own build of the client: trainer/shcbot/ is two folders below its root.)
+SHC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "target", "i686-pc-windows-msvc", "release", "shc.exe")
 
 
 class AgentError(RuntimeError):

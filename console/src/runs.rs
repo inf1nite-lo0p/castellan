@@ -19,12 +19,6 @@ use crate::names::commas;
 use crate::score::{self, Scale};
 use crate::story::{self, Setup, Story};
 
-/// Where the trainer's runs are, seen from Windows (the trainer runs in WSL).
-const RUNS_DEFAULT: [&str; 2] = [
-    r"\\wsl.localhost\dev\home\inf1nite-lo0p\inf1nite-lo0p\shc\runs\train",
-    r"\\wsl$\dev\home\inf1nite-lo0p\inf1nite-lo0p\shc\runs\train",
-];
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Kind {
     /// A run's latest best (bot-NAME.json).
@@ -208,7 +202,7 @@ fn arg(name: &str) -> Option<String> {
 }
 
 /// The repo's replays folder: --replays, SHC_REPLAYS, or a `replays` folder above the program (or
-/// beside a worktree, in the main checkout `shc-bridge`).
+/// beside a worktree, in the main checkout).
 pub fn replays_dir() -> PathBuf {
     if let Some(p) = arg("--replays").or_else(|| std::env::var("SHC_REPLAYS").ok()) {
         return p.into();
@@ -218,20 +212,31 @@ pub fn replays_dir() -> PathBuf {
         if p.join("replays").is_dir() {
             return p.join("replays");
         }
-        if p.join("shc-bridge").join("replays").is_dir() {
-            return p.join("shc-bridge").join("replays");
+        for main in ["castellan", "shc-bridge"] {
+            if p.join(main).join("replays").is_dir() {
+                return p.join(main).join("replays");
+            }
         }
         at = p.parent().map(|p| p.to_path_buf());
     }
     "replays".into()
 }
 
-/// The trainer's runs/train folder: --runs, SHC_RUNS, or where it is on this PC.
+/// The trainer's runs/train folder: --runs, SHC_RUNS, or the one line of `console/runs.path`
+/// (not in git: each PC has its own; the trainer runs in WSL, so here it is a \\wsl.localhost path).
 pub fn runs_dir() -> Option<PathBuf> {
     if let Some(p) = arg("--runs").or_else(|| std::env::var("SHC_RUNS").ok()) {
         return Some(p.into());
     }
-    RUNS_DEFAULT.iter().map(PathBuf::from).find(|p| p.is_dir())
+    let mut at = std::env::current_exe().ok();
+    while let Some(p) = at {
+        if let Ok(line) = std::fs::read_to_string(p.join("runs.path")) {
+            let dir = PathBuf::from(line.trim());
+            return dir.is_dir().then_some(dir);
+        }
+        at = p.parent().map(|p| p.to_path_buf());
+    }
+    None
 }
 
 /// Where the console keeps its indexes.

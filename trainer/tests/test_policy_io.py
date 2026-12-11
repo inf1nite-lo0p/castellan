@@ -1,6 +1,6 @@
 """The policy mode's files (shctrain/policy_io.py) against the agent's layout: no game window needed.
 
-The golden record is the agent's own unit test's (crates/shc-agent/src/policy/core.rs,
+The golden record is the agent's own unit test's (bridge/shc-agent/src/policy/core.rs,
 `records_encode_and_decode`): the same bytes, so the two sides agree on every offset.
 """
 import math

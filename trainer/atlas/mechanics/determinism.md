@@ -60,7 +60,7 @@ Test (`mech/det_starve.sh`, a 300-person town given as ~870 timed steps, windows
 In the starved `steady off` games the first rebuild came at tick 3005, 4001, 8003, 12005 or never
 (list 86 all game); the two "never" games ended alike (9871/301). Fingerprints part from tick 400.
 
-## The fix (agent, `crates/shc-agent/src/steady.rs`)
+## The fix (agent, `bridge/shc-agent/src/steady.rs`)
 
 While the tick hook is installed, the minimap's call at 0x4AD071 is replaced by 5 NOPs (the
 original `call 0x50B490` bytes are checked first and put back when the hook is removed), and the

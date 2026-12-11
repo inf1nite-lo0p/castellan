@@ -66,7 +66,7 @@ from shctrain.space import Space
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 from .paths import RUNS        # (the data is not in the repository: paths.py)
-REPLAYS = "/mnt/c/Users/Mohammad/dev/shc-bridge/replays"
+REPLAYS = os.path.normpath(os.path.join(HERE, "..", "..", "replays"))        # (the repository's replays folder)
 # The archive key (see the module text): checkpoints read, and even step sizes.
 EARLY, MIDDLE, LATE = 7_200, 12_000, 16_800
 PEOPLE_STEP, PEOPLE_TOP = 10, 300       # people steps of 10, up to 300 (30 is "300 or more")
