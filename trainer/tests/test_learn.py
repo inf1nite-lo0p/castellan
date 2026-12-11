@@ -193,6 +193,30 @@ class RareMoves(unittest.TestCase):
         self.assertLess(chance(), 0.01)
         self.assertGreater(was, 0)
 
+@unittest.skipIf(torch is None, "torch is not installed here")
+class ScoresAt(unittest.TestCase):
+    """The wealth reward's score at each decision is wealth_score of the raw figures."""
+
+    def test_the_score_at_each_decision_is_the_rule_on_the_raw_figures(self):
+        import numpy as np
+        from shctrain import rl
+        names = ["tick", "wealth:goods", "people"]
+        gold, goods, people = [3000, 5784, 0], [75.0, 6187.0, 0.0], [5, 401, 0]
+        obs = np.zeros((3, 3), dtype=np.float32)
+        obs[:, 1] = np.array(goods, dtype=np.float32) / 100000.0
+        obs[:, 2] = 1.0     # (the people input is capped and scaled: never used for the score)
+        g = {"obs": obs, "gold": np.array(gold), "people": np.array(people)}
+        at = rl.scores_at(g, names)
+        self.assertEqual(at, [rl.wealth_score(a + b, c) for a, b, c in zip(gold, goods, people)])
+        self.assertEqual(at[1], 110.87)      # his best game's ending
+        self.assertEqual(at[2], 0.0)
+
+    def test_an_input_list_without_the_goods_value_is_an_error(self):
+        import numpy as np
+        from shctrain import rl
+        g = {"obs": np.zeros((1, 1), dtype=np.float32), "gold": np.array([1]), "people": np.array([1])}
+        with self.assertRaises(ValueError):
+            rl.scores_at(g, ["tick"])
 
 if __name__ == "__main__":
     unittest.main()

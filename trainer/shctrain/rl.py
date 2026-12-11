@@ -67,6 +67,10 @@ DEFAULTS = {"every": 100, "home": 100, "hidden": 256, "games": 128, "lr": 3e-4, 
             # the game fills before a new one of its kind, and how many of those the waiting
             # peasants cannot fill (information only: no move changes).
             "jobs": False,
+            # econ9: the agent's `policy econ9` input list (docs/econ9-plan.md, step 1): the
+            # wrong inputs, copies and constants left out, the corrected ones in. A run made with
+            # it cannot be continued without it (another input list).
+            "econ9": False,
             # view_every / layout_every: the agent's `policy view|layout every N`: those inputs made
             # only at the first decision of each N-tick period and held between (0: every decision).
             "view_every": 0, "layout_every": 0,
@@ -144,6 +148,22 @@ def wealth_score(wealth, people):
     """The wealth goal's score: √(wealth / the human's gold × people / 300) × 100. People count
     without a limit (the user, 2026-12-10: the 300 limit of the gold-and-people rule is not here)."""
     return round(100 * (max(float(wealth), 0.0) / S.HUMAN["no_rush"]["gold"] * max(float(people), 0.0) / S.PEOPLE_ENOUGH) ** 0.5, 2)
+
+
+# The scale of the agent's `wealth:goods` input (policy/core.rs, `observe`: goods / 100000).
+GOODS_SCALE = 100000.0
+
+
+def scores_at(g, names):
+    """The wealth score at each decision of a recorded game: the record's own gold and people (the
+    game's figures, not inputs) and his goods' value, which the record carries only as the input
+    `wealth:goods` (never levelled or changed on the way: the record holds what the agent made).
+    The reward is the change in this, so it must be wealth_score of the raw figures exactly: an
+    input list without `wealth:goods` is an error here, never a silent zero."""
+    if "wealth:goods" not in names:
+        raise ValueError("the wealth goal needs the input wealth:goods in the run's input list (the agent's `policy wealth on`)")
+    goods = g["obs"][:, names.index("wealth:goods")].astype(np.float64) * GOODS_SCALE
+    return [wealth_score(float(a) + float(b), int(c)) for a, b, c in zip(g["gold"], goods, g["people"])]
 
 
 def score_block(st):
@@ -346,7 +366,7 @@ class Run:
                                  layout=bool(self.st.get("layout")), info=bool(self.st.get("info")), hands=bool(self.st.get("hands")),
                                  view=view_setting(self.st.get("view")),
                                  view_every=int(self.st.get("view_every") or 0), layout_every=int(self.st.get("layout_every") or 0),
-                                 ground=bool(self.st.get("ground")), jobs=bool(self.st.get("jobs")),
+                                 ground=bool(self.st.get("ground")), jobs=bool(self.st.get("jobs")), econ9=bool(self.st.get("econ9")),
                                  **({"wealth": True} if self.st.get("goal") == "wealth" else {}))
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
         sj = os.path.join(self.dir, "spec.json")
@@ -980,8 +1000,7 @@ class Run:
                 continue
             _, g = game(rec)
             if kind == "cut":
-                goods = g["obs"][:, self.spec["obs"].index("wealth:goods")] * 100000.0
-                at = [wealth_score(float(a) + float(b), int(c)) for a, b, c in zip(g["gold"], goods, g["people"])]
+                at = scores_at(g, self.spec["obs"])
                 mood = self.mood_of(seed)
                 cg, facts = self.cut_game(g, at, mood)
                 games.append(cg)
@@ -1003,8 +1022,7 @@ class Run:
                 g = {**g, "scores": np.append(g["people"].astype(np.float32), float(res.people))}
             if self.st.get("goal") == "wealth":
                 # His score at each decision, by the same rule, from what he was shown there.
-                goods = g["obs"][:, self.spec["obs"].index("wealth:goods")] * 100000.0
-                at = [wealth_score(float(a) + float(b), int(c)) for a, b, c in zip(g["gold"], goods, g["people"])]
+                at = scores_at(g, self.spec["obs"])
                 g = {**g, "scores": np.append(np.array(at, dtype=np.float32), score)}
                 # (What the forecaster says of this full game at its tick, beside the real ending:
                 # a measurement only.)

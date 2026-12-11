@@ -38,6 +38,8 @@ fn fate(name: &str) -> Fate {
         "rate" | "since_delivery" | "not_yet" if key.parse::<i32>().is_ok_and(|ty| !delivers(ty)) => Fate::Drop,
         "phase" => Fate::Rename(format!("horizon:{key}")),
         "pending" => Fate::Rename(format!("initial_pending:{key}")),
+        // (A type with nothing to walk to in `detail::walks` read 0 at every decision.)
+        "walk" if key.parse::<i32>().is_ok_and(|ty| !super::detail::walked(ty)) => Fate::Drop,
         "walk" if key.parse::<i32>().is_ok() => Fate::Rename(format!("walk_gap:{key}")),
         _ => Fate::Keep,
     }
@@ -57,7 +59,7 @@ const ADDED: [&str; 8] = ["ale_cover", "ale_to_step", "inns_all", "inns_serving"
 
 /// Types with a `walk_gap`: the legacy list's `walk:T`.
 fn walk_types(legacy: &[String]) -> Vec<String> {
-    legacy.iter().filter_map(|n| n.strip_prefix("walk:")).filter(|k| k.parse::<i32>().is_ok()).map(|k| k.to_string()).collect()
+    legacy.iter().filter_map(|n| n.strip_prefix("walk:")).filter(|k| k.parse::<i32>().is_ok_and(super::detail::walked)).map(|k| k.to_string()).collect()
 }
 
 /// The list: `legacy` (every other switch's) with `fate` applied, then `ADDED` (`score:now`
@@ -159,6 +161,8 @@ mod tests {
                 assert!(old.iter().any(|n| *n == format!("{what}:{ty}")));
             }
         }
+        // A type with nothing to walk to (the quarry, 56) has no walk inputs at all.
+        assert!(old.iter().any(|n| n == "walk:56") && !new.iter().any(|n| n == "walk_gap:56" || n == "walk_none:56" || n == "walk:56"));
         // No name twice.
         let mut seen = std::collections::HashSet::new();
         assert!(new.iter().all(|n| seen.insert(n.clone())));

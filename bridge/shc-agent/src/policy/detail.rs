@@ -65,6 +65,11 @@ const ARMORY_: Part = Part::Store(2);
 
 /// trainer/shctrain/space.py `WALKS`, by building type.
 /// Whether the type's workers bring goods to a store (`v9::delivers`).
+/// Whether `Town::walk` is made for the type (the others read 0 always).
+pub fn walked(ty: i32) -> bool {
+    !walks(ty).is_empty()
+}
+
 /// (The inn, 92, walks to the stockpile to fetch ale: it brings nothing.)
 pub fn delivers(ty: i32) -> bool {
     ty != 92 && !walks(ty).is_empty()
