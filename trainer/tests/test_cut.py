@@ -70,14 +70,27 @@ class CutGames(unittest.TestCase):
         self.assertAlmostEqual(float(cut["scores"][-1]), float(at[i]) + 7.5, places=4)
         self.assertEqual(facts["forecast"], round(float(at[i]) + 7.5, 2))
         self.assertTrue(np.array_equal(cut["edge"], g["obs"][i]))
-        with self.assertRaises(ValueError):                             # a record that does not end at the cut
+        with self.assertRaises(ValueError):                             # a record with no decision at the cut's tick
             rl.Run.cut_game(run, {**rec, "tick": rec["tick"] + every}, at, None)
-        fulls = [full_game(T=20, d=d, seed=s) for s in (3, 4)]
-        rl.Run.tails(run, fulls + [cut])
+        longer = full_game(T=i + 9, d=d, seed=2)                         # a record that ran on past the cut: the same game to learn from
+        rec2 = {**longer, "gold": np.zeros(i + 9), "people": np.zeros(i + 9), "tick": np.arange(1, i + 10) * every, "n": i + 9}
+        cut2, _ = rl.Run.cut_game(run, rec2, longer["scores"][:i + 9], None)
+        self.assertEqual(len(cut2["obs"]), i)
+        self.assertEqual(len(cut2["scores"]), i + 1)
+        self.assertAlmostEqual(cut["at"], float(at[i]), places=4)
         b = lambda o: self.cur.bonus(torch.as_tensor(o)).numpy()
+        fulls = [full_game(T=20, d=d, seed=s) for s in (3, 4)]             # few full games: their average
+        rl.Run.tails(run, fulls + [cut])
         want = self.w * (float(b(g["obs"][i][None])[0]) + np.mean([b(f["obs"][i + 1:]).sum() for f in fulls]))
         self.assertAlmostEqual(cut["tail"], want, places=4)
         self.assertNotIn("tail", fulls[0])
+        many = [full_game(T=20, d=d, seed=s) for s in range(10, 40)]       # enough: a line on score and bonus at the cut
+        rl.Run.tails(run, many + [cut])
+        X = np.array([[1.0, float(f["scores"][i]), float(b(f["obs"][i][None])[0])] for f in many])
+        y = np.array([b(f["obs"][i + 1:]).sum() for f in many])
+        line = np.linalg.lstsq(X, y, rcond=None)[0]
+        e = float(b(g["obs"][i][None])[0])
+        self.assertAlmostEqual(cut["tail"], self.w * (e + max(float(line @ [1.0, float(at[i]), e]), 0.0)), places=3)
 
     def test_which_games_are_cut_is_settled_from_the_seeds_alone_and_never_a_mood_game(self):
         moody = lambda seed: (np.ones(3) if seed % 4 == 0 else None)

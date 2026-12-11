@@ -860,34 +860,44 @@ class Run:
     EXAM, EXAM_EVERY, EXAM_SEED = 64, 4, 77_000_000
 
     def cut_game(self, g, at, mood):
-        """A game cut short on purpose, as a game to learn from. g: its record, whose last decision
-        is the one at the cut's tick (the town there is what the forecaster reads; the move he made
-        there is not learned from, nothing having come of it). at: his score at each decision.
+        """A game cut short on purpose, as a game to learn from. g: its record, which has the
+        decision at the cut's tick (the town there is what the forecaster reads; the move he made
+        there is not learned from, nothing having come of it) and may run a little past it (the
+        game goes on until its end is read: those decisions are dropped). at: his score at each decision.
         Returns (game, facts): its decisions before the cut, with scores ending in score at the
         cut + the forecast of what was still to come; "edge" is the town at the cut."""
-        i = int(g["n"]) - 1
-        if int(g["tick"][i]) != self.st["cut"]["tick"] or self.st["cut"]["tick"] % self.st["every"]:
-            raise ValueError(f"a cut game's last decision is at tick {int(g['tick'][i])}, not {self.st['cut']['tick']}")
+        i = self.st["cut"]["tick"] // self.st["every"] - 1
+        if int(g["n"]) <= i or int(g["tick"][i]) != self.st["cut"]["tick"]:
+            raise ValueError(f"a cut game's record has no decision at tick {self.st['cut']['tick']}")
         gain = self.forecast.gain(g["obs"][i], mood)
         out = {k: g[k][:i] for k in ("obs", "mask", "action", "logp", "gold", "people")}
-        out.update(scores=np.append(np.asarray(at[:i], dtype=np.float32), np.float32(at[i] + gain)), mood=mood, cut=True, edge=g["obs"][i])
+        out.update(scores=np.append(np.asarray(at[:i], dtype=np.float32), np.float32(at[i] + gain)), mood=mood, cut=True, edge=g["obs"][i], at=float(at[i]))
         return out, {"at": round(float(at[i]), 2), "forecast": round(float(at[i] + gain), 2)}
 
     def tails(self, games):
         """For this round's cut games: the curiosity reward each would still have met (weight
-        included). The town at the cut gives its own bonus; for the rest of the game, the average
-        of what this round's full games without a mood met after that tick."""
+        included). The town at the cut gives its own bonus. For the rest of the game: what this
+        round's full games without a mood met after that tick, as a line on two things known at the
+        cut, the score there and the bonus of the town there (least squares over those games; with
+        fewer than 12 of them, their average). A plain average would give every town the same,
+        and a weak or unusual town really meets more: measured, runs/research/critic-audit."""
         cuts = [g for g in games if g.get("cut")]
         w = self.st["curiosity"]
         if not cuts or not w:
             return
         i = self.st["cut"]["tick"] // self.st["every"] - 1       # (the decision at the cut's tick)
         f = lambda a: torch.as_tensor(np.asarray(a), dtype=torch.float32).to(self.device)
-        rest = [float(self.curious.bonus(f(g["obs"][i + 1:])).sum()) for g in games
-                if not g.get("cut") and g.get("learn_from") is None and g.get("mood") is None and len(g["obs"]) > i + 1]
-        mean = float(np.mean(rest)) if rest else 0.0
+        full = [g for g in games if not g.get("cut") and g.get("learn_from") is None and g.get("mood") is None and len(g["obs"]) > i + 1 and "scores" in g]
+        rest = np.array([float(self.curious.bonus(f(g["obs"][i + 1:])).sum()) for g in full])
+        edge = lambda obs: float(self.curious.bonus(f(obs[None]))[0])
+        line = None
+        if len(full) >= 12:
+            X = np.array([[1.0, float(g["scores"][i]), edge(g["obs"][i])] for g in full])
+            line = np.linalg.lstsq(X, rest, rcond=None)[0]
         for g in cuts:
-            g["tail"] = w * (float(self.curious.bonus(f(g["edge"][None]))[0]) + mean)
+            e = edge(g["edge"])
+            more = float(np.dot(line, [1.0, g["at"], e])) if line is not None else (float(rest.mean()) if len(rest) else 0.0)
+            g["tail"] = w * (e + max(more, 0.0))
 
     def score(self, res):
         if self.st.get("goal") == "people":
