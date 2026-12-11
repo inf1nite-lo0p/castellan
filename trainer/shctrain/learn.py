@@ -310,6 +310,10 @@ def batch(games, critic, device="cpu", curiosity=None, weight=0.0, lam=0.95):
     has "mood" [n, G] (zeros for a game without).
     curiosity, weight: each decision's reward also gets weight x the bonus of the town it led to
     (the next decision's; the last decision gets none).
+    A game cut short on purpose (rl.py, "cut") ends its scores with score at the cut + the forecast
+    of what was still to come, and says tail: the curiosity reward still to come (weight included),
+    added to its last decision's reward when curiosity is counted. Its returns are then those of
+    the full game, with the forecast and the tail standing in for the part not played.
     A game may say learn_from (a branch game, rl.py: one decision was forced): its decisions
     before that one are not learned from. The set then has "use" [n] (1 learned from, 0 not), which
     improve() and explained() read; without any such game it has no "use" and nothing changes."""
@@ -333,6 +337,10 @@ def batch(games, critic, device="cpu", curiosity=None, weight=0.0, lam=0.95):
         rew = rewards_of(g["scores"]) if "scores" in g else rewards(g["gold"], g["people"], *g["end"])
         if curiosity is not None and weight and len(obs) > 1:
             rew[:-1] += weight * curiosity.bonus(obs[1:].to(device)).cpu()
+            # (A game cut short on purpose: the curiosity it would still have met, already times
+            # the weight, goes on its last decision. Its score to come is in its last score.)
+            if g.get("tail") is not None:
+                rew[-1] += float(g["tail"])
         # (The advantages are those of the whole game, the forced decision and the ones before it
         # included: each looks only forward, so those after it are their ordinary values.)
         adv, ret = advantages(rew, val, lam=lam)

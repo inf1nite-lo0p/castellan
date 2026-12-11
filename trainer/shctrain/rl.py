@@ -361,6 +361,16 @@ class Run:
         self.opt = torch.optim.Adam(self.policy.parameters(), self.st["lr"])
         self.vopt = torch.optim.Adam(self.critic.parameters(), self.st.get("vlr") or self.st["lr"])
         self.round, self.games, self.best = 0, 0, None
+        # "forecast": the frozen score forecaster's file (forecast.py). With it every full game's
+        # forecast is logged beside its ending; "cut": {"tick", "n"} also needs it.
+        self.forecast = None
+        if self.st.get("forecast"):
+            from . import forecast as F
+            self.forecast = F.Forecast.load(self.st["forecast"])
+            if self.forecast.hash not in (None, self.spec["hash"]):
+                sys.exit(f"the forecaster {self.st['forecast']} was fitted for another list of inputs")
+        if self.st.get("cut") and (self.forecast is None or self.forecast.tick != self.st["cut"]["tick"] or self.st.get("goal") != "wealth"):
+            sys.exit('"cut" needs the wealth goal and a "forecast" fitted for the cut\'s tick')
         self.net = os.path.join(self.dir, "net.pt")
         if os.path.exists(self.net):
             self.load()
@@ -606,7 +616,7 @@ class Run:
             self.elite_pool, self.elite_seen = [], []
         since = self.round - int(self.st.get("elite_rounds", 12)) + 1
         for g in games:
-            if g.get("mood") is None and g.get("learn_from") is None and "scores" in g:
+            if g.get("mood") is None and g.get("learn_from") is None and "scores" in g and not g.get("cut"):
                 self.elite_seen.append(self.round)
                 self.elite_pool.append((float(g["scores"][-1]), self.round, {k: np.asarray(g[k]) for k in ("obs", "mask", "action", "scores")}))
         self.elite_seen = [r for r in self.elite_seen if r >= since]
@@ -719,11 +729,35 @@ class Run:
         self.write_weights()
         self.base = open(self.weights, "rb").read()
         jobs = [("greedy", self.round, os.path.join(self.dir, "rec", f"r{self.round:05d}-greedy.rec"))][:greedy]
-        jobs += [("play", self.st["seed"] * 1_000_000 + self.games + i, os.path.join(self.dir, "rec", f"g{self.games + i:07d}.rec")) for i in range(n)]
+        c = self.st.get("cut")
+        if not c:
+            jobs += [("play", self.st["seed"] * 1_000_000 + self.games + i, os.path.join(self.dir, "rec", f"g{self.games + i:07d}.rec")) for i in range(n)]
+        else:
+            jobs += self.cut_jobs(n, c["n"])
         played = self.play_jobs(jobs)
         if self.st.get("branches"):
             played += self.branch_jobs(played, self.st["branches"])
         return played
+
+    def cut_jobs(self, n, cuts):
+        """A round's n games when some are cut short on purpose ("cut": {"tick", "n"}): which ones
+        is settled here, before any of them has made a move, so it cannot depend on how they go.
+        Only games without a mood are cut (the forecaster is not good enough on mood games: they
+        all play in full, as many as in any round). The seeds are the round's own (seed x 1e6 +
+        round x 1000 + i): the full games keep consecutive numbers, as their records' names need."""
+        base = self.st["seed"] * 1_000_000 + self.round * 1000
+        seeds = [base + i for i in range(n)]
+        plain = [i for i, s in enumerate(seeds) if self.mood_of(s) is None]
+        rng = np.random.default_rng([self.st["seed"], self.round, 13])
+        pick = set(rng.choice(plain, size=min(cuts, len(plain)), replace=False).tolist()) if plain else set()
+        jobs, k = [], 0
+        for i, s in enumerate(seeds):
+            if i in pick:
+                jobs.append(("cut", s, os.path.join(self.dir, "rec", f"c{self.round:05d}-{i:03d}.rec")))
+            else:
+                jobs.append(("play", s, os.path.join(self.dir, "rec", f"g{self.games + k:07d}.rec")))
+                k += 1
+        return jobs
 
     def branch_jobs(self, played, n):
         """n branch games of this round's games (played): each one of them, drawn uniformly, played
@@ -791,9 +825,10 @@ class Run:
                 force = job[3] if len(job) > 3 else None       # (a branch game: (K, A, reseed))
                 for attempt in range(3):
                     try:
-                        mood = self.mood_of(seed) if kind in ("play", "branch") else None
+                        mood = self.mood_of(seed) if kind in ("play", "branch", "cut") else None
+                        ends = {"end": self.st["cut"]["tick"] + self.st["every"]} if kind == "cut" else ({"end": E.END + self.st["rest"]} if self.st.get("rest") else {})
                         file = self.weights if mood is None else self.mood_weights(mood, os.path.join(self.dir, f"weights-{w.pid}.bin"))
-                        res, _ = PP.play_policy(w, file, rec, seed=seed, greedy=kind == "greedy", **({"end": E.END + self.st["rest"]} if self.st.get("rest") else {}),
+                        res, _ = PP.play_policy(w, file, rec, seed=seed, greedy=kind == "greedy", **ends,
                                                 **({"force": force} if force else {}))
                         got.append((kind, seed, rec, res))
                         self.now(game=True)
@@ -823,6 +858,36 @@ class Run:
 
     # --- the exam: the same EXAM games (the same dice) for every version of him, never learned from ---
     EXAM, EXAM_EVERY, EXAM_SEED = 64, 4, 77_000_000
+
+    def cut_game(self, g, at, mood):
+        """A game cut short on purpose, as a game to learn from. g: its record, whose last decision
+        is the one at the cut's tick (the town there is what the forecaster reads; the move he made
+        there is not learned from, nothing having come of it). at: his score at each decision.
+        Returns (game, facts): its decisions before the cut, with scores ending in score at the
+        cut + the forecast of what was still to come; "edge" is the town at the cut."""
+        i = int(g["n"]) - 1
+        if int(g["tick"][i]) != self.st["cut"]["tick"] or self.st["cut"]["tick"] % self.st["every"]:
+            raise ValueError(f"a cut game's last decision is at tick {int(g['tick'][i])}, not {self.st['cut']['tick']}")
+        gain = self.forecast.gain(g["obs"][i], mood)
+        out = {k: g[k][:i] for k in ("obs", "mask", "action", "logp", "gold", "people")}
+        out.update(scores=np.append(np.asarray(at[:i], dtype=np.float32), np.float32(at[i] + gain)), mood=mood, cut=True, edge=g["obs"][i])
+        return out, {"at": round(float(at[i]), 2), "forecast": round(float(at[i] + gain), 2)}
+
+    def tails(self, games):
+        """For this round's cut games: the curiosity reward each would still have met (weight
+        included). The town at the cut gives its own bonus; for the rest of the game, the average
+        of what this round's full games without a mood met after that tick."""
+        cuts = [g for g in games if g.get("cut")]
+        w = self.st["curiosity"]
+        if not cuts or not w:
+            return
+        i = self.st["cut"]["tick"] // self.st["every"] - 1       # (the decision at the cut's tick)
+        f = lambda a: torch.as_tensor(np.asarray(a), dtype=torch.float32).to(self.device)
+        rest = [float(self.curious.bonus(f(g["obs"][i + 1:])).sum()) for g in games
+                if not g.get("cut") and g.get("learn_from") is None and g.get("mood") is None and len(g["obs"]) > i + 1]
+        mean = float(np.mean(rest)) if rest else 0.0
+        for g in cuts:
+            g["tail"] = w * (float(self.curious.bonus(f(g["edge"][None]))[0]) + mean)
 
     def score(self, res):
         if self.st.get("goal") == "people":
@@ -895,10 +960,19 @@ class Run:
             t = time.time()
             took[name] = round(took.get(name, 0.0) + t - t0[0], 1)
             t0[0] = t
+        cutlog = []
         for kind, seed, rec, res in played:
             if res is None:
                 continue
             _, g = game(rec)
+            if kind == "cut":
+                goods = g["obs"][:, self.spec["obs"].index("wealth:goods")] * 100000.0
+                at = [wealth_score(float(a) + float(b), int(c)) for a, b, c in zip(g["gold"], goods, g["people"])]
+                mood = self.mood_of(seed)
+                cg, facts = self.cut_game(g, at, mood)
+                games.append(cg)
+                cutlog.append({"round": self.round, "seed": seed, "mood": mood is not None, **facts})
+                continue
             score = self.score(res)
             army = {}
             if self.st.get("army"):
@@ -918,6 +992,12 @@ class Run:
                 goods = g["obs"][:, self.spec["obs"].index("wealth:goods")] * 100000.0
                 at = [wealth_score(float(a) + float(b), int(c)) for a, b, c in zip(g["gold"], goods, g["people"])]
                 g = {**g, "scores": np.append(np.array(at, dtype=np.float32), score)}
+                # (What the forecaster says of this full game at its tick, beside the real ending:
+                # a measurement only.)
+                fi = self.forecast.tick // self.st["every"] - 1 if getattr(self, "forecast", None) and kind == "play" else None
+                if fi is not None and g["n"] > fi:
+                    cutlog.append({"round": self.round, "id": self.games, "full": True, "mood": self.mood_of(seed) is not None,
+                                   "at": round(float(at[fi]), 2), "forecast": round(float(at[fi] + self.forecast.gain(g["obs"][fi], self.mood_of(seed))), 2), "final": score})
             mood = self.mood_of(seed) if kind in ("play", "branch") else None
             tag = {}
             if kind == "branch":
@@ -961,6 +1041,11 @@ class Run:
             self.policy.fit(seen)
             self.critic.fit(seen)
         lap("level")
+        self.tails(games)
+        if cutlog:
+            with open(os.path.join(self.dir, "forecasts.jsonl"), "a") as f:
+                for c in cutlog:
+                    f.write(json.dumps(c) + "\n")
         b = L.batch(games, self.critic, self.device, curiosity=self.curious, weight=self.st["curiosity"], lam=self.st.get("lam", 0.95))
         plain = L.batch(games, self.critic, self.device, lam=self.st.get("lam", 0.95))
         fit = L.explained(plain, self.critic)
