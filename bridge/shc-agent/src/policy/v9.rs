@@ -8,7 +8,9 @@
 //! (a share of the serving inns: 0 with every inn dry), `score:now`, `score:people` (people cut
 //! off at 300), `starved:T` (set while the worker only fetches), `at_sites:GOOD` (mixed units),
 //! `to_job_fill` (the wrong moment of the 200-tick cycle), `taxpop:N`, `ratpop:0`, `taxgold:3` (the
-//! same at every decision), `time_left`, `norush_left` (= 1 - `tick`), and `rate:T`,
+//! same at every decision; so are `ratmonths:0`, `short:T` of a type that costs nothing, and
+//! `canmove:K` of a kind of move that is always possible), `time_left`, `norush_left` (= 1 -
+//! `tick`), `walk:T` of a type with nothing to walk to, and `rate:T`,
 //! `since_delivery:T`, `not_yet:T` of a type that brings nothing to a store (`delivers`).
 //! Renamed: `phase:K` to `horizon:K`, `pending:GOOD` to `initial_pending:GOOD` (the start's
 //! goods not yet in store), `walk:T` to `walk_gap:T` (tiles between footprints, not a walk).
@@ -28,13 +30,20 @@ pub fn delivers(ty: i32) -> bool {
     super::detail::delivers(ty)
 }
 
-fn fate(name: &str) -> Fate {
-    if ["ale_cover", "ale_to_step", "inns_dry", "score:now", "score:people", "to_job_fill", "time_left", "norush_left", "ratpop:0", "taxgold:3"].contains(&name) {
+fn fate(s: &Space, name: &str) -> Fate {
+    if ["ale_cover", "ale_to_step", "inns_dry", "score:now", "score:people", "to_job_fill", "time_left", "norush_left", "ratpop:0", "taxgold:3", "ratmonths:0"].contains(&name) {
+        return Fate::Drop;
+    }
+    // (A move of these kinds is always possible, `core::mask`: any level, side, reach, gap or
+    // product but the one in force.)
+    if ["canmove:tax", "canmove:rations", "canmove:gap", "canmove:make", "canmove:side", "canmove:reach"].contains(&name) {
         return Fate::Drop;
     }
     let Some((what, key)) = name.split_once(':') else { return Fate::Keep };
     match what {
         "starved" | "at_sites" | "taxpop" => Fate::Drop,
+        // (A type that costs nothing is never short of anything.)
+        "short" if key.parse::<i32>().ok().and_then(|ty| s.types.iter().position(|t| t.0 == ty)).is_some_and(|i| s.costs.get(i).is_some_and(|c| c.iter().all(|&x| x <= 0))) => Fate::Drop,
         "rate" | "since_delivery" | "not_yet" if key.parse::<i32>().is_ok_and(|ty| !delivers(ty)) => Fate::Drop,
         "phase" => Fate::Rename(format!("horizon:{key}")),
         "pending" => Fate::Rename(format!("initial_pending:{key}")),
@@ -70,7 +79,7 @@ pub fn names(s: &Space, legacy: Vec<String>) -> Vec<String> {
     let walks = walk_types(&legacy);
     let mut v: Vec<String> = legacy
         .into_iter()
-        .filter_map(|n| match fate(&n) {
+        .filter_map(|n| match fate(s, &n) {
             Fate::Keep => Some(n),
             Fate::Rename(to) => Some(to),
             Fate::Drop => None,
@@ -95,7 +104,7 @@ pub fn score(gold: i64, goods: f64, people: i64) -> f32 {
 
 /// The values, in `names`' order (`legacy_names` and `legacy`: every other switch's).
 pub fn values(s: &Space, t: &Town, legacy_names: &[String], legacy: Vec<f32>) -> Vec<f32> {
-    let mut v: Vec<f32> = legacy_names.iter().zip(legacy).filter(|(n, _)| !matches!(fate(n), Fate::Drop)).map(|(_, x)| x).collect();
+    let mut v: Vec<f32> = legacy_names.iter().zip(legacy).filter(|(n, _)| !matches!(fate(s, n), Fate::Drop)).map(|(_, x)| x).collect();
     let m = &t.more;
     let to_step = [25, 50, 75, 100].iter().find(|&&x| m.ale_game < x).map_or(0, |&x| x - m.ale_game);
     v.push(m.ale_game.clamp(0, 100) as f32 / 100.0);
@@ -133,7 +142,7 @@ mod tests {
             goods: vec![("wood".into(), 2), ("stone".into(), 4)],
             workers: vec![true, true, true, true, true, false],
             sizes: vec![3, 6, 2, 5, 4, 4],
-            costs: vec![[0; 5]; 6],
+            costs: vec![[5, 0, 0, 0, 0], [20, 0, 0, 0, 0], [5, 0, 0, 0, 0], [20, 0, 0, 0, 100], [10, 0, 0, 0, 100], [0; 5]],
             layout: true,
             wealth: true,
             info: true,
@@ -161,6 +170,12 @@ mod tests {
                 assert!(old.iter().any(|n| *n == format!("{what}:{ty}")));
             }
         }
+        // The same number at every decision by construction: a free type is never short, and
+        // a tax move is always possible.
+        for gone in ["short:54", "canmove:tax", "canmove:rations", "ratmonths:0"] {
+            assert!(old.iter().any(|n| n == gone) && !new.iter().any(|n| n == gone), "{gone}");
+        }
+        assert!(new.iter().any(|n| n == "short:51") && new.iter().any(|n| n == "canmove:build") && new.iter().any(|n| n == "ratmonths:1"));
         // A type with nothing to walk to (the quarry, 56) has no walk inputs at all.
         assert!(old.iter().any(|n| n == "walk:56") && !new.iter().any(|n| n == "walk_gap:56" || n == "walk_none:56" || n == "walk:56"));
         // No name twice.

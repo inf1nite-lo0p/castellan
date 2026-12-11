@@ -1,7 +1,8 @@
 # econ9 plan
 
-Status: **planned, not started** (written 2026-12-11). Nothing in this page is built yet
-unless it says so.
+Status: **steps 0 and 1 built (2026-12-11); steps 2 to 5 not started.** See
+[What is built](#what-is-built) at the end for what was done, how it was checked, and what of
+steps 0 and 1 is still open.
 
 econ9 is a fresh training run, from nothing, with the same goal as econ8 and a corrected set
 of inputs. This page is the work list. Each step says what to change, where, how to check it,
@@ -272,3 +273,69 @@ idea is closed for econ9.
 
 Steps 2, 3 and 4 do not depend on each other and can be done in any order after step 1.
 Step 4b needs the completed delivery tracker and the reachable bit from step 1.
+
+## What is built
+
+### Steps 0 and 1 (2026-12-11)
+
+**The switch.** `policy econ9 on` (agent, `bridge/shc-agent/src/policy/v9.rs`) and the
+trainer's `--econ9 true`. Off, the lists are as before: econ8's weights and records still fit.
+On, the list is made from every other switch's list: inputs are left out, renamed or added.
+
+**Left out** (compared with econ8's list):
+
+- `ale_cover`, `ale_to_step`, `inns_dry`, `score:now`, `score:people` as they were (replaced).
+- `starved:T`, `at_sites:GOOD`, `to_job_fill`, `time_left`, `norush_left`.
+- `taxpop:N`, `ratpop:0`, `taxgold:3`, `ratmonths:0`.
+- `canmove:tax`, `canmove:rations`, `canmove:gap`, `canmove:make`, `canmove:side`,
+  `canmove:reach` (a move of these kinds is always possible), and `short:T` of a type that
+  costs nothing. The scratch run found these; they were not in the audit.
+- `walk:T` of a type with nothing to walk to (always 0).
+- `rate:T`, `since_delivery:T`, `not_yet:T` of a type that brings nothing to a store (the
+  quarry, the inn, the church and the like).
+
+**Renamed:** `phase:K` to `horizon:K`, `pending:GOOD` to `initial_pending:GOOD`, `walk:T` to
+`walk_gap:T`.
+
+**Added:** `ale_cover`, `ale_to_step` (the game's own coverage), `inns_all`, `inns_serving`,
+`inns_dry` (counts), `inn_drink_serving`, `inn_drink_least`, `score:now` (people not cut
+off), `walk_none:T`, `reach:ANCHOR:stockpile` and `reach:ANCHOR:granary`.
+
+**The delivery tracker** now books the tanner (worker kind 21, measured in a lab game: four
+leather armour made and none booked before) and the hunter (kind 6). An ox load follows fear
+(12 stone, and a fifteenth more per level below 0).
+
+**The reward.** The score at each decision is one function, `rl.scores_at`, with a test that it
+equals `wealth_score` of the raw figures and that an input list without `wealth:goods` is an
+error. The record format was not changed: gold and people are the game's own figures in the
+record, and the goods' value is still read from the input `wealth:goods`, which the record
+holds exactly as the agent made it.
+
+**How it was checked.**
+
+| Check | Result |
+|---|---|
+| Agent unit tests (75), trainer tests (117) | pass |
+| `python -m mech.input_checks PID --plan GAME` on econ9's list: ale coverage, inn counts and drink, the tanner's deliveries, `score:now` in a lab town and in a 401-people game, the horizon | all pass |
+| The same with `--legacy` (econ8's list) | fails where expected: `ale_cover` reads 0 with full coverage, `ale_to_step` 1, `inns_dry` 0 with every inn dry, `score:now` low above 300 people |
+| A scratch run from nothing, 208 games on eight windows, econ8's settings with `--econ9 true` | no failed game; the learning step runs; 948 inputs (econ8: 1,004) |
+| `python -m tools.audit_inputs RUN` on the scratch run (99,632 decisions) | 109 inputs constant, none by construction: see below |
+
+**Still constant in the scratch run, kept on purpose.** They are constant for this map and
+start or for a beginner, not by construction: the fixed landmarks (`anchor:`, `dist:`, `fit:`
+of the keep, stone and iron), `stone_home`, `iron_home`, goods the start does not hold back
+(`initial_pending:`), things a beginner has not done (`dropped:`, `made:meat`, the hunter's and
+the bakery's deliveries), and ground a type cannot stand on (`under_stone:`, `under_iron:`).
+
+**Open from steps 0 and 1:**
+
+- The hunter's deliveries were not seen (no game near player 1 on Aw-Lub): booked like the
+  others, unverified.
+- The pile going from 47 to 48 while a hand drops by one: not tested.
+- `animals`: the unit kinds it counts are not logged yet.
+- `idle` and `to_job_fill` wait for step 2 (`idle` is unchanged; `to_job_fill` is left out).
+- The tracker's two fixes also reach a game played with econ9 off: econ8's `rate:85`,
+  `since_delivery:85`, `not_yet:85` would now move where they read 0 before.
+- Situations of step 0 not covered yet: a peasant just arrived or just assigned, a workshop on
+  each product, a tax change inside a month, starting goods held back by a full store. They
+  belong to the inputs of steps 2 to 4 and are added with them.

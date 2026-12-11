@@ -153,9 +153,9 @@ def plan_game(w, names, rep, path):
 
 
 def lists(names, rep, econ9):
-    gone = ["score:people", "to_job_fill", "time_left", "norush_left", "ratpop:0", "taxgold:3", "taxpop:0", "at_sites:wood", "starved:74", "rate:92", "rate:56", "walk:56"]
+    gone = ["score:people", "to_job_fill", "time_left", "norush_left", "ratpop:0", "taxgold:3", "taxpop:0", "at_sites:wood", "starved:74", "rate:92", "rate:56", "walk:56", "canmove:tax", "canmove:gap", "ratmonths:0", "short:52"]
     here = ["ale_cover", "inns_all", "inns_serving", "inns_dry", "inn_drink_serving", "inn_drink_least", "score:now", "horizon:0", "initial_pending:wood", "walk_gap:51", "walk_none:51",
-            "reach:keep:stockpile", "rate:85", "rate:51", "rate:78", "wealth:goods", "tick"]
+            "reach:keep:stockpile", "rate:85", "rate:51", "rate:78", "wealth:goods", "tick", "canmove:build", "canmove:market buy", "short:51", "ratmonths:1"]
     if econ9:
         rep.say("the list has none of the inputs econ9 leaves out", not [n for n in gone if n in names], str([n for n in gone if n in names]))
         rep.say("the list has econ9's inputs, each once", all(names.count(n) == 1 for n in here), str([n for n in here if names.count(n) != 1]))
