@@ -116,6 +116,19 @@ pub const RATIONS: [&str; 5] = ["none", "half", "normal", "extra", "double"];
 /// Ticks in a game month (the trainer's checkpoints, every 2,400 ticks, are three months).
 pub const MONTH: i64 = 800;
 
+/// Every building type the game has a name for: (type, name), by name. (For a list to choose from.)
+pub fn building_types() -> Vec<(i64, &'static str)> {
+    let mut v: Vec<(i64, &'static str)> = TYPES.iter().map(|t| (t.0, t.1)).collect();
+    v.sort_by_key(|t| t.1);
+    v.dedup_by_key(|t| t.1);
+    v
+}
+
+/// The goods' names as plans write them ("wood", "stone", ...).
+pub fn good_names() -> Vec<&'static str> {
+    GOODS.iter().map(|g| g.1).collect()
+}
+
 pub fn building(ty: i64) -> String {
     TYPES.iter().find(|t| t.0 == ty).map(|t| t.1.to_string()).unwrap_or_else(|| format!("building type {ty}"))
 }
