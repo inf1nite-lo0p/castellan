@@ -323,6 +323,7 @@ pub(super) fn read(l: &Layout, player: u32, sp: &Space, game: &mut Game, r_home:
     t.window = Vec::with_capacity(sp.types.len());
     t.walk = Vec::with_capacity(sp.types.len());
     t.walk_none = Vec::with_capacity(sp.types.len());
+    t.walk_max = Vec::with_capacity(sp.types.len());
     for &(ty, kind) in &sp.types {
         let mine = || b.iter().filter(|r| r[0] == kind);
         t.need.push(mine().map(|r| r[3]).sum());
@@ -331,6 +332,7 @@ pub(super) fn read(l: &Layout, player: u32, sp: &Space, game: &mut Game, r_home:
         t.window.push(Window { looks: a[0] - z[0], walking: a[1] - z[1], waiting: a[2] - z[2], delivered: a[3] - z[3], loaded: a[4] - z[4], tiles: a[5] - z[5], trips: a[6] - z[6], brought: a[7] - z[7] });
         let parts = walks(ty);
         let mut none = 0i64;
+        let mut most = None::<i64>;
         let walk = if parts.is_empty() {
             None
         } else {
@@ -352,6 +354,7 @@ pub(super) fn read(l: &Layout, player: u32, sp: &Space, game: &mut Game, r_home:
                     };
                 }
                 if let Some(d) = one {
+                    most = Some(most.map_or(d, |m| m.max(d)));
                     sum += d;
                     n += 1;
                 } else {
@@ -362,6 +365,7 @@ pub(super) fn read(l: &Layout, player: u32, sp: &Space, game: &mut Game, r_home:
         };
         t.walk.push(walk);
         t.walk_none.push(none);
+        t.walk_max.push(most);
     }
     game.stone = Some(stone);
     lap(stats, 0);

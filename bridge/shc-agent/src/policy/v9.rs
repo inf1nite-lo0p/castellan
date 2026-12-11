@@ -106,6 +106,10 @@ pub fn names(s: &Space, legacy: Vec<String>) -> Vec<String> {
     v.extend(LABOUR.iter().map(|n| n.to_string()));
     let wt = job_types(s);
     v.extend(wt.iter().map(|&i| format!("cut_off:{}", s.types[i].0)));
+    // (Step 4b: the worst building of a type beside the type's totals and averages.)
+    v.extend(walks.iter().map(|k| format!("walk_gap_max:{k}")));
+    v.extend(wt.iter().filter(|&&i| delivers(s.types[i].0)).map(|&i| format!("oldest_delivery:{}", s.types[i].0)));
+    v.extend(wt.iter().map(|&i| format!("unstaffed_oldest:{}", s.types[i].0)));
     v.extend(wt.iter().map(|&i| format!("jobs_before:{}", s.types[i].0)));
     v.extend(wt.iter().map(|&i| format!("jobs_same:{}", s.types[i].0)));
     if s.layout {
@@ -147,6 +151,14 @@ pub fn values(s: &Space, t: &Town, legacy_names: &[String], legacy: Vec<f32>) ->
     v.push((STAFF_AT - t.tick).rem_euclid(200) as f32 / 200.0);
     v.push(slog(m.stuck, AHEAD_CAP));
     v.extend(job_types(s).iter().map(|&i| slog(m.cut_off.get(i).copied().unwrap_or(0), 20.0)));
+    for k in walk_types(legacy_names) {
+        let i = k.parse::<i32>().ok().and_then(|ty| s.types.iter().position(|x| x.0 == ty));
+        v.push(i.and_then(|i| t.walk_max.get(i).copied().flatten()).map_or(0.0, |w| (w as f32 / 100.0).min(1.0)));
+    }
+    let all = super::info::work_types(s);
+    let works = |i: usize| all.iter().position(|&x| x == i).and_then(|j| m.works.get(j));
+    v.extend(job_types(s).iter().filter(|&&i| delivers(s.types[i].0)).map(|&i| slog(works(i).map_or(0, |w| w.oldest), 24000.0).min(1.0)));
+    v.extend(job_types(s).iter().map(|&i| slog(works(i).map_or(0, |w| w.short_longest), 24000.0).min(1.0)));
     let kinds: Vec<i64> = job_types(s).iter().map(|&i| s.types[i].1).collect();
     let q = queue(&kinds, &t.open_jobs);
     v.extend(q.iter().map(|x| slog(x.0, AHEAD_CAP)));

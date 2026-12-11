@@ -251,6 +251,11 @@ struct Game {
     /// `policy until`, and the tick each of his buildings (by stamp) was first seen.
     until: i64,
     seen_at: BTreeMap<i32, i64>,
+    /// Per building (stamp): the tick it was last seen go from no worker to one, and the tick it
+    /// was first seen short of staff since it last had all of it (`info::Works::oldest`,
+    /// `short_longest`).
+    staffed_at: BTreeMap<i32, i64>,
+    short_at: BTreeMap<i32, i64>,
     /// `info::squares` of the home box, and what it was made from (building records, standing
     /// trees, home).
     squares: Option<(u64, info::Squares)>,
@@ -1025,6 +1030,22 @@ fn read_more(l: &Layout, player: u32, sp: &Space, game: &mut Game, r_home: i32, 
         w.age += now - seen;
         w.never += (delivered == 0) as i64;
         w.youngest = if w.n == 1 { now - seen } else { w.youngest.min(now - seen) };
+        if have > 0 {
+            let since = *game.staffed_at.entry(stamp).or_insert(now);
+            if !sleeping {
+                w.oldest = w.oldest.max(now - since.max(crate::works::last(stamp)));
+            }
+        } else {
+            game.staffed_at.remove(&stamp);
+        }
+        if have < need {
+            let since = *game.short_at.entry(stamp).or_insert(now);
+            if !sleeping {
+                w.short_longest = w.short_longest.max(now - since);
+            }
+        } else {
+            game.short_at.remove(&stamp);
+        }
         lasts[j] = lasts[j].max(crate::works::last(stamp));
     }
     for (j, w) in m.works.iter_mut().enumerate() {

@@ -44,6 +44,11 @@ pub struct Works {
     pub since: Option<i64>,
     pub never: i64,
     pub youngest: i64,
+    /// Among its staffed, awake buildings: the longest time since a delivery (a building that
+    /// has not delivered: since it was last given a worker). Among its awake buildings short of
+    /// staff: the longest any has been short. 0: no such building.
+    pub oldest: i64,
+    pub short_longest: i64,
 }
 
 /// What `read` puts in `Town::more`.
@@ -470,7 +475,7 @@ mod tests {
             inns: 2,
             inns_dry: 1,
             have: [2, 0, 0, 0, 50],
-            works: vec![Works { n: 2, working: 1, starved: 1, delivered: 36, age: 20000, since: None, never: 1, youngest: 0 }],
+            works: vec![Works { n: 2, working: 1, starved: 1, delivered: 36, age: 20000, since: None, never: 1, youngest: 0, ..Default::default() }],
             room: [5, 0, 0, 0, 0, 0, 3],
             ..More::default()
         };

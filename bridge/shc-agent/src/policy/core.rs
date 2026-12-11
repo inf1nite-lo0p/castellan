@@ -456,6 +456,8 @@ pub struct Town {
     /// Per `Space::types`: his buildings of the type that have nothing to walk to (no tree,
     /// stone or store stands), of the types `walk` is for.
     pub walk_none: Vec<i64>,
+    /// Per type: the largest such gap among its buildings (None: none has a way).
+    pub walk_max: Vec<Option<i64>>,
     /// Per anchor but `same` (`PLACE_ANCHORS`): tiles from home (Chebyshev), 3x3 spots free near
     /// it within 10 and 40 tiles (inside home), own buildings within 10 tiles.
     pub anchor_dist: [i64; PLACE_ANCHORS],
