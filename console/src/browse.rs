@@ -52,6 +52,8 @@ enum Games {
     Own,
     /// Only the practice games: his games played again with one decision forced.
     Practice,
+    /// Only the practice games that ended above the game they were played from.
+    Better,
     Both,
 }
 
@@ -60,13 +62,14 @@ impl Games {
         match self {
             Games::Own => "his own games",
             Games::Practice => "practice games only",
+            Games::Better => "practice that beat its original",
             Games::Both => "his own and practice",
         }
     }
     fn takes(self, practice: bool) -> bool {
         match self {
             Games::Own => !practice,
-            Games::Practice => practice,
+            Games::Practice | Games::Better => practice,
             Games::Both => true,
         }
     }
@@ -112,6 +115,8 @@ struct Item {
     opening: Box<str>,
     /// A practice game (not his own play).
     practice: bool,
+    /// A practice game: its score less its original's (None: the original is not in the list's index).
+    vs: Option<f32>,
     round: Option<i64>,
     gold: i64,
     people: i64,
@@ -288,6 +293,7 @@ impl Browser {
                     extra: Box::new([]),
                     opening: "".into(),
                     practice: false,
+                    vs: None,
                     round: None,
                     gold: f.gold,
                     people: f.people,
@@ -309,7 +315,13 @@ impl Browser {
             }
             let scale = cat.scale(&r.name);
             // Practice games only when asked for (they are not his own play).
+            // (The originals' scores, by game: only looked up when practice games are listed.)
+            let by_id: std::collections::HashMap<i64, f32> = if self.games == Games::Own { Default::default() } else { r.games.iter().filter(|g| g.id >= 0 && !g.practice).map(|g| (g.id, g.score)).collect() };
             for g in r.games.iter().filter(|g| g.id >= 0 && self.games.takes(g.practice)) {
+                let vs = if g.practice { by_id.get(&(g.parent as i64)).map(|o| g.score - o) } else { None };
+                if self.games == Games::Better && !vs.is_some_and(|d| d > 0.0) {
+                    continue;
+                }
                 let m = r.milestones.get(&g.id);
                 let best = r.best == Some(g.id);
                 let title = match (m, best) {
@@ -331,6 +343,7 @@ impl Browser {
                     extra: g.extra.clone(),
                     opening: g.opening.clone(),
                     practice: g.practice,
+                    vs,
                     round: round_of(&g.ops),
                     gold: g.gold as i64,
                     people: g.people as i64,
@@ -544,8 +557,8 @@ impl Browser {
         // The filters and the order, in words (a second row: it wraps on a narrow panel, never wider than it).
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Show").color(DIM));
-            egui::ComboBox::from_id_salt("browse-games").selected_text(self.games.label()).width(150.0).show_ui(ui, |ui| {
-                for g in [Games::Own, Games::Practice, Games::Both] {
+            egui::ComboBox::from_id_salt("browse-games").selected_text(self.games.label()).width(200.0).show_ui(ui, |ui| {
+                for g in [Games::Own, Games::Practice, Games::Better, Games::Both] {
                     ui.selectable_value(&mut self.games, g, g.label());
                 }
             }).response.on_hover_text("Practice games are his games played again with one decision forced: not his own play (marked [practice])");
@@ -696,7 +709,11 @@ impl Browser {
                 // A row on another scale than the list's first says which.
                 let mut tag = if first.as_ref().is_some_and(|f| !f.same(&it.scale)) { format!("[{}] ", it.scale.short) } else { String::new() };
                 if it.practice {
-                    tag.insert_str(0, "[practice] ");
+                    // (With how it ended against the game it was played from.)
+                    tag.insert_str(0, &match it.vs {
+                        Some(d) => format!("[practice {}{:.1}] ", if d >= 0.0 { "+" } else { "" }, d),
+                        None => "[practice] ".to_string(),
+                    });
                 }
                 let star = if it.saved { "★ " } else { "" };
                 let when = it.when.map(|t| format!("{}  ", win::local_time(t))).unwrap_or_default();
@@ -1417,6 +1434,13 @@ mod tests {
         b.built = None;
         b.rebuild(&cat, &listed);
         assert!(!b.list.is_empty() && b.list.iter().all(|it| it.practice));
+        // (The fixture's practice game ends above its original: listed under "beat its original", with the difference.)
+        let d = b.list[0].vs;
+        b.games = Games::Better;
+        b.built = None;
+        b.rebuild(&cat, &listed);
+        assert_eq!(b.list.len(), if d.is_some_and(|d| d > 0.0) { 1 } else { 0 });
+        assert!(d.is_some());
         b.games = Games::Own;
         assert_eq!(round_of("round 295 · 442 moves: 163 Woodcutter's Hut"), Some(295));
         assert_eq!(round_of("round 7"), Some(7));
