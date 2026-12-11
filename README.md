@@ -1,32 +1,63 @@
 # Castellan
 
-A reinforcement-learning agent that learns to run a castle economy in **Stronghold Crusader 1.1**,
-and the tools that make that possible: a programmatic bridge into the game, a trainer, and a
-desktop console for watching what it learns.
+[![CI](https://github.com/inf1nite-lo0p/castellan/actions/workflows/ci.yml/badge.svg)](https://github.com/inf1nite-lo0p/castellan/actions/workflows/ci.yml)
 
-The agent is given the game's mechanics and nothing else. No build order, no "granary first", no
-hints. From a random start it found woodcutters by the trees, apple farms, iron to sell, extra
-rations paid for by taxes, and after about 47,000 ten-minute games its best game beat the human
-game it is measured against.
+**A neural network that taught itself to run a medieval town, inside a real copy of a 2002
+strategy game that has no API.**
 
-![Score per training round](docs/images/econ8-learning-curve.svg)
+![The same view of its town at minutes 2, 5 and 10 of its best game](docs/images/game/growth.jpg)
+
+Castellan is a reinforcement-learning agent for the economy of **Stronghold Crusader 1.1**,
+with everything it took to make that possible: a bridge that reads and commands the game from
+inside its process, a trainer, and a desktop console for watching what it learns.
+
+The agent is given the game's mechanics and nothing else. No build order, no hints, no human
+games to copy. It starts by pressing buttons at random. About 47,000 ten-minute games later,
+its best town is richer and bigger than the human game it is measured against.
 
 > A castellan is the officer who keeps a castle for its lord. This one is learning the job.
 
+## What it worked out by itself
+
+| | |
+|---|---|
+| ![The finished town](docs/images/game/town.jpg) | ![Hovels on the plateau](docs/images/game/plateau.jpg) |
+| **Jobs hold people.** Dozens of mills with no wheat to grind: each is a cheap workplace, and the game sends peasants only while there is work. | **Housing goes where nothing else can.** A plateau no worker can reach, filled with hovels, leaving the flat land for buildings that need a road. |
+
+- It builds woodcutters by the trees, mines iron and sells it, and plants apple orchards.
+- It keeps popularity at 97 to 99 with extra rations paid for by taxes, because happy towns
+  grow. Then, in the last seconds, it taxes everyone to the limit: look at the top number in the
+  scribe's book in the three frames above (97, 99, 0).
+- One habit looked like a plain mistake to the people watching. Tested with paired replays, it
+  turned out to be right.
+
+All of it, with pictures and the tests behind each claim: **[docs/findings.md](docs/findings.md)**.
+
+## The learning curve
+
+![Score per training round](docs/images/econ8-learning-curve.svg)
+
 ## Results
 
-One task: ten game minutes (the no-rush period) on one skirmish map, economy only. The score is
-`sqrt(wealth / 13,017 x people / 300) x 100`, where wealth is gold plus the goods in store at the
-game's own selling prices. A good human game scores **106.2**.
+One task: ten game minutes (the no-rush period) on one skirmish map, economy only. With $W$ the
+wealth (gold plus goods in store at the game's own selling prices) and $P$ the people at the end:
+
+```math
+\text{score} \;=\; 100\,\sqrt{\frac{W}{13{,}017}\cdot\frac{P}{300}}
+```
+
+A geometric mean, so neither a rich empty town nor a crowded poor one scores well. A good human
+game scores **106.2**.
 
 | Run | Method | Games | Result |
 |---|---|---|---|
-| econ2 | Evolutionary search over fixed plans | 59,587 | best plan 52 (on the older gold-and-people score, human = 100) |
+| econ2 | Evolutionary search over fixed plans[^mapelites] | 59,587 | best plan 52 (on the older gold-and-people score, human = 100) |
 | econ5 | PPO, one small network | 53,147 | average 53, best 60 (same older score) |
-| **econ8** | PPO, richer inputs and moves, fresh start | 47,457 | **average about 100, best game 109.2** (human = 106.2) |
+| **econ8** | PPO[^ppo], richer inputs and moves, fresh start | 47,457 | **average about 100, best game 109.2** (human = 106.2) |
 
 The runs before econ8 used a different score, so their numbers are not comparable with econ8's.
-[docs/history.md](docs/history.md) tells what each run changed and why.
+This is one run on one map; [docs/history.md](docs/history.md) tells what each run changed and
+why, including the ones that failed.
 
 ## How it works
 
@@ -52,11 +83,42 @@ editor for stepping through a game and changing it by hand.
 - **Inputs (1,004 numbers):** gold, people, popularity and its causes, stocks, what each kind of
   building is doing (staffed, asleep, delivering, walking), free ground near a set of landmarks,
   what lies under a building site, market prices, time left.
-- **Moves (768, illegal ones hidden):** build a type of building near a landmark, delete, put a
-  kind of building to sleep, set tax or rations, buy or sell a good, choose what a workshop
-  makes, change how tightly buildings are packed, or do nothing.
-- **Network:** one hidden layer of 256 units, and a second network of the same size that
+- **Moves (768):** build a type of building near a landmark, delete, put a kind of building to
+  sleep, set tax or rations, buy or sell a good, choose what a workshop makes, change how
+  tightly buildings are packed, or do nothing. Moves the game would refuse are hidden before
+  each choice[^mask].
+- **Networks:** two hidden layers of 256 units, and a second network of the same size that
   predicts the final score.
+
+### The method in one screen
+
+The reward at each decision is the change in score since the last one, so the rewards of a game
+add up to its final score[^shaping]. Credit is assigned with generalised advantage
+estimates[^gae], and the policy is improved with PPO's clipped objective[^ppo]:
+
+```math
+L(\theta) = \mathbb{E}\left[\min\big(\rho\,\hat A,\ \mathrm{clip}(\rho,\,0.8,\,1.2)\,\hat A\big)\right] + 0.007\,\mathbb{E}\big[\mathcal{H}(\pi_\theta)\big],
+\qquad \rho = \frac{\pi_\theta(a \mid o)}{\pi_{\text{old}}(a \mid o)}
+```
+
+Early runs collapsed (an average of 28 fell to 6 in four rounds). What fixed it was a hard
+trust region[^trpo] checked after every single gradient step, in both directions:
+
+```math
+\max\Big\{\mathrm{KL}\big(\pi_{\text{old}} \,\|\, \pi_\theta\big),\ \mathrm{KL}\big(\pi_\theta \,\|\, \pi_{\text{old}}\big)\Big\} \;\le\; 0.01
+```
+
+Three things keep it exploring without telling it what to try:
+
+| | |
+|---|---|
+| **Moods**[^noise] | In a quarter of its games, a random lean toward some kinds of move and away from others, held for the whole game. One random move never adds up to a different way of playing; a lean held for ten minutes does. |
+| **Practice games**[^goexplore] | Thirteen games a round replay one of its own games exactly up to a random decision, force a different legal move there, and let it play on. It learns only from what it does afterwards. |
+| **Curiosity**[^rnd] | A small bonus for towns it has rarely seen. |
+
+Progress is judged by an **exam**: 64 games on fixed seeds every fourth round[^crn]. The full
+derivation, every setting, and what was tried and dropped: [docs/training.md](docs/training.md).
+Every paper, with what was changed from it: [docs/references.md](docs/references.md).
 
 ### The rule: mechanics, no strategy
 
@@ -113,7 +175,9 @@ Run data (every game, the networks) is not in the repository. It lives in a data
 - [The bridge: commands and how it works](docs/bridge.md)
 - [Training: the method, the inputs, the safeguards](docs/training.md)
 - [The console and the plan editor](docs/console.md)
+- [What it found on its own](docs/findings.md)
 - [History: econ1 to econ8](docs/history.md)
+- [References](docs/references.md)
 - [Game mechanics, measured](trainer/atlas/mechanics/)
 - [For coding agents: AGENTS.md](AGENTS.md)
 
@@ -130,3 +194,14 @@ Run data (every game, the networks) is not in the repository. It lives in a data
 
 This project is not affiliated with or endorsed by Firefly Studios. Stronghold Crusader is their
 game; you need your own copy.
+
+[^ppo]: J. Schulman, F. Wolski, P. Dhariwal, A. Radford, O. Klimov. *Proximal Policy Optimization Algorithms.* 2017. [arXiv:1707.06347](https://arxiv.org/abs/1707.06347) ([pdf](https://arxiv.org/pdf/1707.06347))
+[^trpo]: J. Schulman, S. Levine, P. Moritz, M. Jordan, P. Abbeel. *Trust Region Policy Optimization.* ICML 2015. [arXiv:1502.05477](https://arxiv.org/abs/1502.05477) ([pdf](https://arxiv.org/pdf/1502.05477)). Enforced here by undoing a step that crosses the limit and retrying at half the learning rate.
+[^gae]: J. Schulman, P. Moritz, S. Levine, M. Jordan, P. Abbeel. *High-Dimensional Continuous Control Using Generalized Advantage Estimation.* ICLR 2016. [arXiv:1506.02438](https://arxiv.org/abs/1506.02438) ([pdf](https://arxiv.org/pdf/1506.02438))
+[^shaping]: A. Y. Ng, D. Harada, S. Russell. *Policy Invariance Under Reward Transformations.* ICML 1999. ([pdf](https://people.eecs.berkeley.edu/~russell/papers/icml99-shaping.pdf))
+[^mask]: S. Huang, S. Ontañón. *A Closer Look at Invalid Action Masking in Policy Gradient Algorithms.* FLAIRS 2022. [arXiv:2006.14171](https://arxiv.org/abs/2006.14171) ([pdf](https://arxiv.org/pdf/2006.14171))
+[^noise]: After the argument for exploration held over a whole episode in M. Plappert et al. *Parameter Space Noise for Exploration.* ICLR 2018. [arXiv:1706.01905](https://arxiv.org/abs/1706.01905) ([pdf](https://arxiv.org/pdf/1706.01905)). Here the noise is on the logits of groups of moves.
+[^goexplore]: After A. Ecoffet, J. Huizinga, J. Lehman, K. O. Stanley, J. Clune. *First return, then explore.* Nature 590, 2021. [arXiv:2004.12919](https://arxiv.org/abs/2004.12919) ([pdf](https://arxiv.org/pdf/2004.12919))
+[^rnd]: Y. Burda, H. Edwards, A. Storkey, O. Klimov. *Exploration by Random Network Distillation.* ICLR 2019. [arXiv:1810.12894](https://arxiv.org/abs/1810.12894) ([pdf](https://arxiv.org/pdf/1810.12894))
+[^crn]: Fixed seeds as common random numbers, after A. Y. Ng, M. Jordan. *PEGASUS.* UAI 2000. [arXiv:1301.3878](https://arxiv.org/abs/1301.3878) ([pdf](https://arxiv.org/pdf/1301.3878))
+[^mapelites]: J.-B. Mouret, J. Clune. *Illuminating search spaces by mapping elites.* 2015. [arXiv:1504.04909](https://arxiv.org/abs/1504.04909) ([pdf](https://arxiv.org/pdf/1504.04909))

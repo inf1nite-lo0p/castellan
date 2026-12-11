@@ -65,6 +65,8 @@ average about 100 and its best game scores 109.2 against the human game's 106.2.
 
 ![Score per training round](images/econ8-learning-curve.svg)
 
+What it found, with screenshots: [findings.md](findings.md).
+
 ## What is next
 
 Its average is still nine points under its own best, and tests of its habits say the looseness

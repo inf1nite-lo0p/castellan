@@ -72,22 +72,104 @@ before the choice, so it never wastes a decision on a move the game would refuse
 The list is made from the game itself (`trainer/shctrain/build_space.py`): every building type
 the game will place, every good it trades.
 
-## The learner
+## The learner, in formulas
 
-PPO with two small networks, each one hidden layer of 256 units: one chooses, one predicts the
-final score from the current town.
+References in square brackets are listed in [references.md](references.md).
 
-| Setting | Value | |
-|---|---|---|
-| Games a round | 128, plus 13 practice games | |
-| Learning rate | 1e-5 (chooser), 3e-4 (predictor) | |
-| Limit on each update | KL 0.01 | the step is halved until the new network is this close to the old |
-| Entropy bonus | 0.007 | keeps choices from hardening too early |
-| Discount of credit over time | lambda 0.99 | |
-| Reward | the growth of the score through the game | so credit arrives near the move that earned it |
+### Score and reward
 
-The choice is made in steps down a tree (kind of move, then a group, then the move), so what is
-learned about "selling" is shared by every sell move.
+With $W$ the wealth (gold plus goods at selling prices) and $P$ the people at tick $t$:
+
+```math
+S_t \;=\; 100\,\sqrt{\frac{W_t}{13{,}017}\cdot\frac{P_t}{300}}
+```
+
+A game is scored by $S_T$ at $T = 24{,}000$. The geometric mean makes the two parts
+complements: doubling either alone multiplies the score by $\sqrt2$, and a town with none of
+one scores zero.
+
+The reward for decision $k$ is the change in score until the next decision,
+
+```math
+r_k \;=\; S_{t_{k+1}} - S_{t_k}, \qquad \sum_k r_k \;=\; S_T - S_{t_0},
+```
+
+which is potential-based shaping with potential $S$ [6]: the best policy is the same as with a
+single reward at the end, but credit arrives near the move that earned it.
+
+### Choosing a move
+
+The town is a vector $o \in \mathbb{R}^{1004}$, normalised by running mean and variance. A
+network with two hidden layers of 256 tanh units gives a feature vector $h(o)$. Each move $a$
+belongs to a kind $\kappa(a)$ (build, market, ...) and a group $g(a)$ within it (a building
+type, a good). Its logit is a sum of three linear readouts of $h$,
+
+```math
+z_a \;=\; \ell_a(h) + u_{\kappa(a)}(h) + v_{g(a)}(h),
+```
+
+so anything learned about a kind or group moves every move under it [8]. With $M(o)$ the set of
+moves the game would accept now, computed inside the game [7]:
+
+```math
+\pi(a \mid o) \;=\; \frac{\mathbb{1}[a \in M(o)]\; e^{z_a}}{\sum_{b \in M(o)} e^{z_b}}
+```
+
+### Credit
+
+A second network of the same shape predicts the rest of the game, $V(o_k) \approx \sum_{j \ge k} r_j$.
+Advantages are generalised advantage estimates [3] with $\gamma = 1$ (every game ends) and
+$\lambda = 0.99$:
+
+```math
+\delta_k = r_k + V(o_{k+1}) - V(o_k), \qquad \hat A_k = \sum_{j \ge 0} \lambda^{\,j}\, \delta_{k+j}
+```
+
+### The update
+
+PPO's clipped objective [1] with an entropy bonus [5], maximised over ten passes of a round's
+decisions in batches of 512:
+
+```math
+L(\theta) = \mathbb{E}_k\!\left[\min\!\big(\rho_k \hat A_k,\ \mathrm{clip}(\rho_k,\,1\!-\!\epsilon,\,1\!+\!\epsilon)\,\hat A_k\big)\right] + \beta\,\mathbb{E}_k\big[\mathcal{H}\big(\pi_\theta(\cdot \mid o_k)\big)\big],
+\qquad \rho_k = \frac{\pi_\theta(a_k \mid o_k)}{\pi_{\text{old}}(a_k \mid o_k)}
+```
+
+with $\epsilon = 0.2$ and $\beta = 0.007$. The clip alone did not stop collapses, so a hard
+trust region [2] is checked after **every** gradient step, over all legal moves and in both
+directions:
+
+```math
+D(\theta) = \max\Big\{\, \mathbb{E}_o\,\mathrm{KL}\big(\pi_{\text{old}} \,\|\, \pi_\theta\big),\ \ \mathbb{E}_o\,\mathrm{KL}\big(\pi_\theta \,\|\, \pi_{\text{old}}\big) \Big\} \;\le\; 0.01
+```
+
+A step that breaks the limit is undone and retried at half the learning rate. The second
+direction is what catches a move going from one chance in 100,000 to one in 250: almost
+nothing by the first measure, a different player by the second.
+
+### Exploration
+
+- **Moods** [10]. In a quarter of the games a vector $m \sim \mathcal{N}(0,0.5^2 I)$, one
+  entry per kind and group, is drawn from the game's seed and added to the readouts for the
+  whole game: $u_\kappa \leftarrow u_\kappa + m_\kappa$, $v_g \leftarrow v_g + m_g$. The value
+  network is given $m$ as extra input, so a lean is not mistaken for luck.
+- **Practice games** [11]. Thirteen games a round replay one of the agent's own games exactly to
+  a uniformly random decision $k^\ast$, force a legal move $a' \ne a_{k^\ast}$, and continue with
+  fresh randomness. Only decisions $k > k^\ast$ enter the loss.
+- **Curiosity** [9]. A random-network-distillation bonus of weight 0.003 is added to the reward
+  for learning only.
+
+### Settings of the current run
+
+| | |
+|---|---|
+| Games a round | 128, plus 13 practice games; 480 decisions a game |
+| Networks | policy and value, each 1,004 → 256 → 256 → out, tanh [4] |
+| Learning rate | $10^{-5}$ policy, $3\times10^{-4}$ value (Adam) |
+| Trust region | $D \le 0.01$ |
+| Entropy weight | 0.007 |
+| GAE | $\gamma = 1$, $\lambda = 0.99$ |
+| Exam | 64 fixed seeds every 4th round, no moods [12] |
 
 ## What keeps a long run healthy
 
