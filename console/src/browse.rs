@@ -41,8 +41,53 @@ enum Col {
     Failed,
     Run,
     Game,
+    Round,
     When,
 }
+
+/// Which of a run's games are listed.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Games {
+    /// His own play (not the practice games).
+    Own,
+    /// Only the practice games: his games played again with one decision forced.
+    Practice,
+    Both,
+}
+
+impl Games {
+    fn label(self) -> &'static str {
+        match self {
+            Games::Own => "his own games",
+            Games::Practice => "practice games only",
+            Games::Both => "his own and practice",
+        }
+    }
+    fn takes(self, practice: bool) -> bool {
+        match self {
+            Games::Own => !practice,
+            Games::Practice => practice,
+            Games::Both => true,
+        }
+    }
+}
+
+/// The round a network's game was played in, from its description ("round 295 · ..."; None: a plan
+/// search's game, or a saved file).
+fn round_of(ops: &str) -> Option<i64> {
+    ops.strip_prefix("round ")?.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
+}
+
+/// The sort menu's choices: (label, column, descending).
+const SORTS: [(&str, Col, bool); 7] = [
+    ("best score first", Col::Score, true),
+    ("newest first", Col::Game, true),
+    ("oldest first", Col::Game, false),
+    ("latest round first", Col::Round, true),
+    ("most people", Col::People, true),
+    ("most gold", Col::Gold, true),
+    ("lowest score first", Col::Score, false),
+];
 
 #[derive(Clone, Copy, PartialEq)]
 enum Pane {
@@ -67,6 +112,7 @@ struct Item {
     opening: Box<str>,
     /// A practice game (not his own play).
     practice: bool,
+    round: Option<i64>,
     gold: i64,
     people: i64,
     peak: Option<i64>,
@@ -81,13 +127,16 @@ pub struct Browser {
     source: Source,
     query: String,
     min_score: f64,
-    /// Practice games listed too (off: only his own games).
-    practice: bool,
+    /// Which games are listed: his own, the practice games, or both.
+    games: Games,
+    /// Only games of these rounds (first, last; 0: no limit). A game with no round is left out
+    /// when either is set.
+    rounds: (i64, i64),
     sort: (Col, bool),
     list: Vec<Item>,
     /// The scales in the list, the most rows first (more than one: scores sort within each).
     scales: Vec<(Arc<Scale>, usize)>,
-    built: Option<(u64, Source, String, u64, (Col, bool), u64)>,
+    built: Option<(u64, Source, String, (u64, Games, (i64, i64)), (Col, bool), u64)>,
     /// When the list was last made (new games of a running search: at most every few seconds).
     built_at: Option<std::time::Instant>,
     /// Where the chosen game is in the list, and for which list and choice that was worked out.
@@ -152,7 +201,8 @@ impl Browser {
             source: Source::All,
             query: String::new(),
             min_score: 0.0,
-            practice: false,
+            games: Games::Own,
+            rounds: (0, 0),
             sort: (Col::Score, true),
             list: Vec::new(),
             scales: Vec::new(),
@@ -194,7 +244,7 @@ impl Browser {
                 self.source = Source::All;
             }
         }
-        let key = (cat.gen, self.source.clone(), self.query.clone(), self.min_score.to_bits() ^ self.practice as u64, self.sort, listed.gen);
+        let key = (cat.gen, self.source.clone(), self.query.clone(), (self.min_score.to_bits(), self.games, self.rounds), self.sort, listed.gen);
         if self.built.as_ref() == Some(&key) {
             return false;
         }
@@ -234,6 +284,7 @@ impl Browser {
                     extra: Box::new([]),
                     opening: "".into(),
                     practice: false,
+                    round: None,
                     gold: f.gold,
                     people: f.people,
                     peak: f.peak,
@@ -254,7 +305,7 @@ impl Browser {
             }
             let scale = cat.scale(&r.name);
             // Practice games only when asked for (they are not his own play).
-            for g in r.games.iter().filter(|g| g.id >= 0 && (self.practice || !g.practice)) {
+            for g in r.games.iter().filter(|g| g.id >= 0 && self.games.takes(g.practice)) {
                 let m = r.milestones.get(&g.id);
                 let best = r.best == Some(g.id);
                 let title = match (m, best) {
@@ -276,6 +327,7 @@ impl Browser {
                     extra: g.extra.clone(),
                     opening: g.opening.clone(),
                     practice: g.practice,
+                    round: round_of(&g.ops),
                     gold: g.gold as i64,
                     people: g.people as i64,
                     peak: Some(g.peak as i64),
@@ -298,6 +350,10 @@ impl Browser {
         }
         if self.min_score > 0.0 {
             list.retain(|it| it.score.is_some_and(|v| v as f64 >= self.min_score));
+        }
+        let (from, to) = self.rounds;
+        if from > 0 || to > 0 {
+            list.retain(|it| it.round.is_some_and(|r| r >= from && (to <= 0 || r <= to)));
         }
         // The scales in the list: scores of different scales are never sorted as one (by score,
         // the rows of each scale stay together, the scale with the most rows first).
@@ -324,6 +380,7 @@ impl Browser {
                 Col::Failed => a.failed.cmp(&b.failed),
                 Col::Run => a.run.cmp(&b.run).then(a.game.cmp(&b.game)),
                 Col::Game => a.game.cmp(&b.game).then(a.run.cmp(&b.run)),
+                Col::Round => a.round.cmp(&b.round).then(a.game.cmp(&b.game)),
                 Col::When => a.when.cmp(&b.when).then(a.run.cmp(&b.run)).then(a.game.cmp(&b.game)),
             };
             let o = o.then(rank(&b.scale).cmp(&rank(&a.scale))).then(sc(a).total_cmp(&sc(b)));
@@ -478,11 +535,38 @@ impl Browser {
         // From the right: the small controls take what they need and the search box the rest. (A row
         // wider than the panel makes the panel wider than its limit, and its edge can then not be
         // dragged.)
-        ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 22.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Search: game number, 'most gold', 'bread', 'aim_food', an opening...").desired_width(ui.available_width()));
+        ui.add_space(2.0);
+        // The filters and the order, in words (a second row: it wraps on a narrow panel, never wider than it).
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Show").color(DIM));
+            egui::ComboBox::from_id_salt("browse-games").selected_text(self.games.label()).width(150.0).show_ui(ui, |ui| {
+                for g in [Games::Own, Games::Practice, Games::Both] {
+                    ui.selectable_value(&mut self.games, g, g.label());
+                }
+            }).response.on_hover_text("Practice games are his games played again with one decision forced: not his own play (marked [practice])");
+            ui.add_space(8.0);
+            ui.label(RichText::new("Sort").color(DIM));
+            let now = SORTS.iter().find(|x| (x.1, x.2) == self.sort).map(|x| x.0).unwrap_or("by the column clicked");
+            egui::ComboBox::from_id_salt("browse-sort").selected_text(now).width(140.0).show_ui(ui, |ui| {
+                for (label, col, desc) in SORTS {
+                    if ui.selectable_label(self.sort == (col, desc), label).clicked() {
+                        self.sort = (col, desc);
+                    }
+                }
+            });
+            ui.add_space(8.0);
+            ui.label(RichText::new("Rounds").color(DIM)).on_hover_text("Only games played in these rounds (0: no limit)");
+            ui.add(egui::DragValue::new(&mut self.rounds.0).range(0..=1_000_000).speed(1.0));
+            ui.label(RichText::new("to").color(DIM));
+            ui.add(egui::DragValue::new(&mut self.rounds.1).range(0..=1_000_000).speed(1.0));
+            ui.add_space(8.0);
+            ui.label(RichText::new("Score ≥").color(DIM)).on_hover_text("On each run's own scale");
             ui.add(egui::DragValue::new(&mut self.min_score).range(0.0..=100_000.0).speed(0.5).max_decimals(1));
-            ui.label(RichText::new("score ≥").color(DIM)).on_hover_text("On each run's own scale");
-            ui.checkbox(&mut self.practice, RichText::new("practice").color(DIM)).on_hover_text("Also list practice games: his games played again with one decision forced (not his own play; marked [practice])");
-            ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Search: game number, 'most gold', 'bread', 'aim_food', an opening...").desired_width(ui.available_width()));
+            if (self.games != Games::Own || self.rounds != (0, 0) || self.min_score > 0.0 || !self.query.is_empty()) && ui.small_button("clear").on_hover_text("All filters off").clicked() {
+                (self.games, self.rounds, self.min_score) = (Games::Own, (0, 0), 0.0);
+                self.query.clear();
+            }
         });
         ui.add_space(4.0);
 
@@ -515,7 +599,7 @@ impl Browser {
             }
             None => cols.extend([(Col::Gold, "Gold".into(), 70.0), (Col::People, "People".into(), 58.0)]),
         }
-        cols.extend([(Col::Peak, "Peak".into(), 50.0), (Col::Failed, "Refused".into(), 46.0), (Col::Run, "Run".into(), 62.0), (Col::Game, "Game".into(), 64.0)]);
+        cols.extend([(Col::Peak, "Peak".into(), 50.0), (Col::Failed, "Refused".into(), 46.0), (Col::Run, "Run".into(), 62.0), (Col::Game, "Game".into(), 64.0), (Col::Round, "Round".into(), 52.0)]);
         if !cols.iter().any(|c| c.0 == self.sort.0) {
             self.sort = (Col::Score, true);
         }
@@ -601,6 +685,7 @@ impl Browser {
                         Col::Failed => cell(it.failed.map(|f| f.to_string()).unwrap_or_default(), *w, if it.failed.unwrap_or(0) > 0 { DIM } else { Color32::from_white_alpha(60) }, false),
                         Col::Run => cell(it.run.clone(), *w, DIM, false),
                         Col::Game => cell(it.game.map(commas).unwrap_or_default(), *w, DIM, false),
+                        Col::Round => cell(it.round.map(|r| r.to_string()).unwrap_or_default(), *w, DIM, false),
                         Col::When => {}
                     }
                 }
@@ -1236,13 +1321,23 @@ mod tests {
         assert_eq!(crate::openings::from_rows(&ppl.games)[0].n(), 2);
         let ch = crate::train::charts_for("ppl", None, &ppl.games);
         assert_eq!((ch.games, ch.best.0), (2, 50.0));
-        b.practice = true;
+        b.games = Games::Both;
         b.source = Source::Run("ppl".into());
         b.built = None;
         b.rebuild(&cat, &listed);
         assert_eq!(rows(&b, "ppl").iter().map(|r| (r.0, r.1)).collect::<Vec<_>>(), vec![(2, Some(80.0)), (1, Some(50.0)), (0, Some(32.24))]);
         assert!(b.list.iter().find(|it| it.game == Some(2)).unwrap().title.starts_with("practice, from game 1"));
-        b.practice = false;
+        b.games = Games::Own;
+        // Practice games alone, and by round.
+        b.games = Games::Practice;
+        b.built = None;
+        b.rebuild(&cat, &listed);
+        assert!(!b.list.is_empty() && b.list.iter().all(|it| it.practice));
+        b.games = Games::Own;
+        assert_eq!(round_of("round 295 · 442 moves: 163 Woodcutter's Hut"), Some(295));
+        assert_eq!(round_of("round 7"), Some(7));
+        assert_eq!(round_of("policy"), None);
+        assert!(Games::Both.takes(true) && Games::Both.takes(false) && !Games::Own.takes(true) && !Games::Practice.takes(false));
         // All of them: never ranked as one. Each scale's rows together (the scale with the most
         // rows first), best first within it.
         b.source = Source::All;
