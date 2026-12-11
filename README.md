@@ -52,7 +52,14 @@ All of it, with pictures and the tests behind each claim: **[docs/findings.md](d
 
 ## The learning curve
 
-![Score per training round](docs/images/econ8-learning-curve.svg)
+![Score of every game of three runs, from the console](docs/images/console/score.png)
+
+Three attempts, 160,000 games. Pink is a search over fixed plans with no network at all; it
+flattens near 52. Yellow is the first network; it collapses several times (the deep dips), is
+steadied, and flattens near 60. Teal is the current run, started from nothing with a harder
+score, and it is the only one to cross the human game. The older two runs count gold and people
+only, so their numbers are not on the same scale as the teal run's; each is drawn against the
+same human game on its own scale (the two horizontal lines).
 
 ## Results
 
