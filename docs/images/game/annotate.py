@@ -3,8 +3,8 @@ The shots are plain PrintWindow captures of his best game (replays of game 45,10
 import sys
 from PIL import Image, ImageDraw, ImageFont
 S, O = sys.argv[1], sys.argv[2]
-F = lambda n: ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf', n)
-R = lambda n: ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf', n)
+F = lambda n: ImageFont.truetype('/mnt/c/Windows/Fonts/seguisb.ttf', n)
+R = lambda n: ImageFont.truetype('/mnt/c/Windows/Fonts/segoeui.ttf', n)
 
 def label(im, target, at, text, sub=None):
     """A ring on the target, a line to a dark pill with the text at `at` (top-left)."""
