@@ -35,30 +35,30 @@
   <text x="418" y="176" font-size="12.5" fill="#191919">a game told in words</text>
   <text x="418" y="196" font-size="12.5" fill="#191919">live window cameras</text>
   <text x="418" y="216" font-size="12.5" fill="#191919">plan editor</text>
-  <path d="M482 314 L482 415 L378 415" fill="none" stroke="#666666" stroke-width="1.5" marker-end="url(#a)"/>
-  <text x="392" y="436" font-size="12" fill="#666666">play this game</text>
+  <path d="M482 314 L482 388 L378 388" fill="none" stroke="#666666" stroke-width="1.5" marker-end="url(#a)"/>
+  <text x="430" y="380" font-size="12" fill="#666666" text-anchor="middle">play this game</text>
   <!-- WSL side -->
   <rect x="610" y="20" width="330" height="480" rx="10" fill="#f6f8fb" stroke="#d5dbe5"/>
   <text x="626" y="46" font-size="13" fill="#666666" font-weight="600">LINUX (WSL)</text>
-  <rect x="634" y="64" width="282" height="250" rx="8" fill="#ffffff" stroke="#257de0" stroke-width="2"/>
-  <text x="650" y="90" font-size="15" fill="#191919" font-weight="600">trainer  (Python, PyTorch)</text>
-  <text x="650" y="118" font-size="12.5" fill="#191919">plays a round of games in the windows</text>
-  <text x="650" y="138" font-size="12.5" fill="#191919">reads back what he saw and chose</text>
-  <text x="650" y="158" font-size="12.5" fill="#191919">PPO update, with a limit on each step</text>
-  <text x="650" y="178" font-size="12.5" fill="#191919">exam on fixed seeds every 4th round</text>
-  <text x="650" y="198" font-size="12.5" fill="#191919">safety net: falls back if he collapses</text>
-  <text x="650" y="226" font-size="12" fill="#666666">also: the older plan search (econ2),</text>
-  <text x="650" y="242" font-size="12" fill="#666666">mechanics measurements, benchmarks</text>
-  <rect x="634" y="360" width="282" height="110" rx="8" fill="#ffffff" stroke="#d5dbe5" stroke-width="1.5"/>
-  <text x="650" y="386" font-size="15" fill="#191919" font-weight="600">run data  (not in git)</text>
-  <text x="650" y="408" font-size="12.5" fill="#191919">every game: seed and actions, replayable</text>
-  <text x="650" y="426" font-size="12.5" fill="#191919">per-decision records, network copies,</text>
-  <text x="650" y="444" font-size="12.5" fill="#191919">per-round and per-exam figures</text>
-  <line x1="775" y1="314" x2="775" y2="356" stroke="#666666" stroke-width="1.5" marker-end="url(#a)" marker-start="url(#a)"/>
+  <rect x="634" y="64" width="282" height="110" rx="8" fill="#ffffff" stroke="#d5dbe5" stroke-width="1.5"/>
+  <text x="650" y="90" font-size="15" fill="#191919" font-weight="600">run data  (not in git)</text>
+  <text x="650" y="112" font-size="12.5" fill="#191919">every game: seed and actions, replayable</text>
+  <text x="650" y="130" font-size="12.5" fill="#191919">per-decision records, network copies,</text>
+  <text x="650" y="148" font-size="12.5" fill="#191919">per-round and per-exam figures</text>
+  <rect x="634" y="220" width="282" height="250" rx="8" fill="#ffffff" stroke="#257de0" stroke-width="2"/>
+  <text x="650" y="246" font-size="15" fill="#191919" font-weight="600">trainer  (Python, PyTorch)</text>
+  <text x="650" y="274" font-size="12.5" fill="#191919">plays a round of games in the windows</text>
+  <text x="650" y="294" font-size="12.5" fill="#191919">reads back what he saw and chose</text>
+  <text x="650" y="314" font-size="12.5" fill="#191919">PPO update, with a limit on each step</text>
+  <text x="650" y="334" font-size="12.5" fill="#191919">exam on fixed seeds every 4th round</text>
+  <text x="650" y="354" font-size="12.5" fill="#191919">safety net: falls back if he collapses</text>
+  <text x="650" y="384" font-size="12" fill="#666666">also: the older plan search (econ2),</text>
+  <text x="650" y="400" font-size="12" fill="#666666">mechanics measurements, benchmarks</text>
+  <line x1="775" y1="178" x2="775" y2="216" stroke="#666666" stroke-width="1.5" marker-end="url(#a)" marker-start="url(#a)"/>
   <!-- trainer <-> manager -->
-  <path d="M634 250 L600 250 L600 396 L378 396" fill="none" stroke="#666666" stroke-width="1.5" marker-end="url(#a)" marker-start="url(#a)"/>
-  <text x="430" y="388" font-size="12" fill="#666666">weights in, game records out</text>
+  <line x1="630" y1="432" x2="378" y2="432" stroke="#666666" stroke-width="1.5" marker-end="url(#a)" marker-start="url(#a)"/>
+  <text x="504" y="450" font-size="12" fill="#666666" text-anchor="middle">weights in, game records out</text>
   <!-- console reads data -->
-  <path d="M634 440 L590 440 L590 150 L564 150" fill="none" stroke="#666666" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#a)"/>
-  <text x="596" y="486" font-size="12" fill="#666666" text-anchor="middle">reads</text>
+  <line x1="630" y1="120" x2="564" y2="120" stroke="#666666" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#a)"/>
+  <text x="597" y="110" font-size="12" fill="#666666" text-anchor="middle">reads</text>
 </svg>
