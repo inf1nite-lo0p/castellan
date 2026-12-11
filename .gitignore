@@ -4,3 +4,5 @@ console/target/
 wall/
 __pycache__/
 policy-runs/
+# Replay files are run data, not code: kept on this PC (the console reads them here), shared separately.
+replays/
