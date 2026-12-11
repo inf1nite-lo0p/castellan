@@ -13,10 +13,18 @@ with everything it took to make that possible: a bridge that reads and commands 
 inside its process, a trainer, and a desktop console for watching what it learns.
 
 The agent is given the game's mechanics and nothing else. No build order, no hints, no human
-games to copy. It starts by pressing buttons at random. About 47,000 ten-minute games later,
+games to copy. It starts by pressing buttons at random. About 48,000 ten-minute games later,
 its best town is richer and bigger than the human game it is measured against.
 
 > A castellan is the officer who keeps a castle for its lord. This one is learning the job.
+
+**[What it found](#what-it-worked-out-by-itself)** ·
+**[Learning curve](#the-learning-curve)** ·
+**[Results](#results)** ·
+**[How it works](#how-it-works)** ·
+**[The method](#the-method-in-one-screen)** ·
+**[Run it yourself](#getting-started)** ·
+**[Papers](docs/references.md)**
 
 ## What it worked out by itself
 
@@ -43,7 +51,14 @@ food, housing. Round 346: the town above.
 
 ![Woodcutters in round 1 and round 346](docs/images/game/woodcutters.jpg)
 
+*Nobody told it that woodcutters belong next to trees. Round 1: two huts on bare sand, 41 tiles
+from the nearest tree. Round 346: a row of huts against the palm grove in the first minute.*
+
 ![Four habits through the run](docs/images/econ8-habits.svg)
+
+*Four habits, measured over every game of the run: it stops deleting its own buildings, starts
+buying wood at once, moves its huts toward the trees (still improving), and, late, finds the
+tax trick.*
 
 - It mines iron and sells it, plants apple orchards, and buys 500 wood ten seconds into the game.
 - One habit looked like a plain mistake to the people watching. Tested with paired replays, it
@@ -78,10 +93,11 @@ game scores **106.2**.
 |---|---|---|---|
 | econ2 | Evolutionary search over fixed plans[^mapelites] | 59,587 | best plan 52 (on the older gold-and-people score, human = 100) |
 | econ5 | PPO, one small network | 53,147 | average 53, best 60 (same older score) |
-| **econ8** | PPO[^ppo], richer inputs and moves, fresh start | 47,457 | **average about 100, best game 109.2** (human = 106.2) |
+| **econ8** | PPO[^ppo], richer inputs and moves, fresh start | 48,303 | **exam average 99.5, best game 109.2** (human = 106.2) |
 
 The runs before econ8 used a different score, so their numbers are not comparable with econ8's.
-This is one run on one map; [docs/history.md](docs/history.md) tells what each run changed and
+The exam average is the mean of 64 games on fixed seeds; the best game is the best of all games
+played. This is one run on one map; [docs/history.md](docs/history.md) tells what each run changed and
 why, including the ones that failed.
 
 ## How it works
@@ -228,6 +244,11 @@ Run data (every game, the networks) is not in the repository. It lives in a data
   build's fingerprint before use.
 - **It needs the real game.** There is no simulator: every training game is a real game
   process. Training speed is limited by CPU cores, one game window a core.
+
+## Citing
+
+If you use this in your own work, [CITATION.cff](CITATION.cff) has the details; GitHub's "Cite
+this repository" button reads it.
 
 ## License
 
