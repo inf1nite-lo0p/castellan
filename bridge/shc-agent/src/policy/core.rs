@@ -241,6 +241,9 @@ pub struct Space {
     /// `policy jobs on`: the inputs `jobs_names` (appended last, after the ground's): per type
     /// that takes workers, the open jobs the game fills before a new one of its kind (`ahead`).
     pub jobs: bool,
+    /// `policy econ9 on`: econ9's list (`v9`): made from all the above, wrong inputs and copies
+    /// left out, some renamed, the corrected ones appended last.
+    pub v9: bool,
 }
 
 impl Space {
@@ -449,6 +452,9 @@ pub struct Town {
     pub have: Vec<i64>,
     pub window: Vec<Window>,
     pub walk: Vec<Option<f64>>,
+    /// Per `Space::types`: his buildings of the type that have nothing to walk to (no tree,
+    /// stone or store stands), of the types `walk` is for.
+    pub walk_none: Vec<i64>,
     /// Per anchor but `same` (`PLACE_ANCHORS`): tiles from home (Chebyshev), 3x3 spots free near
     /// it within 10 and 40 tiles (inside home), own buildings within 10 tiles.
     pub anchor_dist: [i64; PLACE_ANCHORS],
@@ -890,6 +896,9 @@ pub fn obs_names(s: &Space) -> Vec<String> {
     if s.jobs {
         v.extend(jobs_names(s));
     }
+    if s.v9 {
+        v = super::v9::names(s, v);
+    }
     v
 }
 
@@ -1242,7 +1251,7 @@ pub fn observe(s: &Space, t: &Town) -> Vec<f32> {
         v.push((t.wealth_goods / 100000.0) as f32);
     }
     if s.info {
-        let keep: Vec<bool> = obs_names(&Space { info: false, hands: false, view: false, ground: false, ..s.clone() }).iter().map(|n| super::info::keep_legacy(s, n)).collect();
+        let keep: Vec<bool> = obs_names(&Space { info: false, hands: false, view: false, ground: false, v9: false, ..s.clone() }).iter().map(|n| super::info::keep_legacy(s, n)).collect();
         let mut k = keep.iter();
         v.retain(|_| *k.next().unwrap_or(&true));
         v.extend(info_values(s, t));
@@ -1259,6 +1268,10 @@ pub fn observe(s: &Space, t: &Town) -> Vec<f32> {
     }
     if s.jobs {
         v.extend(jobs_values(s, t));
+    }
+    if s.v9 {
+        let legacy = obs_names(&Space { v9: false, ..s.clone() });
+        v = super::v9::values(s, t, &legacy, v);
     }
     v
 }
@@ -2053,6 +2066,7 @@ mod tests {
             costs: vec![],
             ground: false,
             jobs: false,
+            v9: false,
         }
     }
 
@@ -2498,6 +2512,7 @@ mod tests {
             costs: vec![],
             ground: false,
             jobs: false,
+            v9: false,
         }
     }
 

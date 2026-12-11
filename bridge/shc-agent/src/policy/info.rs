@@ -71,6 +71,14 @@ pub struct More {
     pub inns: i64,
     pub inns_dry: i64,
     pub drink: i64,
+    /// The game's ale coverage, 0..=100 (`ale` above was never filled in: econ8's `ale_cover`
+    /// stays as it was).
+    pub ale_game: i64,
+    /// His inns in all; the drink in those awake and staffed, and the least in one of them (0
+    /// with none).
+    pub inns_all: i64,
+    pub drink_serving: i64,
+    pub drink_least: i64,
     pub good_things: i64,
     pub bad_things: i64,
     pub animals: i64,

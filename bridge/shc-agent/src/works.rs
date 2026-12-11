@@ -21,6 +21,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use shc_core::addresses::Layout;
+use crate::mem::Ty;
 
 /// Ticks between looks (a worker stays at a store 27 ticks or more).
 pub const EVERY: i64 = 8;
@@ -61,8 +62,19 @@ fn job(kind: i64) -> Option<(&'static str, i64, Option<&'static str>)> {
         18 => ("spears", 1, Some("wood")),
         19 => ("swords", 1, Some("iron")),
         20 => ("metal_armor", 1, Some("iron")),
+        // (Measured 2026-12-11, a lab game on Aw-Lub: the tanner's worker is kind 21 and carries
+        // each leather armour to the armoury in its hand; four made, none booked before this.
+        // The hunter's is kind 6: no game stands near player 1 there, so its deliveries were
+        // not seen; booked the same way, a hand emptied at the granary.)
+        21 => ("leather_armor", 1, None),
+        6 => ("meat", 1, None),
         _ => return None,
     })
+}
+
+/// Stone in one ox load at a fear level (-5..=5).
+pub fn ox_load(fear: i64) -> i64 {
+    (12 * (15 + (-fear).clamp(0, 5)) * 2 + 15) / 30
 }
 
 #[derive(Clone, Copy)]
@@ -198,6 +210,10 @@ pub fn tick(l: &Layout, tick: i64) {
     let Ok(player) = crate::server::local_player(l) else { return };
     let b = book.as_mut().unwrap();
     b.tick = tick;
+    // An ox load: 12 stone, and a fifteenth more per level of fear below 0 (fear.md: 12.75, 13.5,
+    // 15.1 and 16 measured at -1, -2, -4 and -5), to the nearest whole stone.
+    let fear = l.addr(player, l.popularity.fear).and_then(|a| Ty::I32.read(a)).unwrap_or(0);
+    let ox_load = ox_load(fear);
     let last = w32(l.buildings).clamp(0, 10_000) as i64;
     let mut now: HashMap<u32, Seen> = HashMap::with_capacity(b.seen.len() + 16);
     for id in 1..l.unit_count {
@@ -266,7 +282,7 @@ pub fn tick(l: &Layout, tick: i64) {
                         }
                         r
                     };
-                    got = if kind == OX { d * each } else { fits(d * each) };
+                    got = if kind == OX { d * ox_load } else { fits(d * each) };
                     if kind != OX && (s.store == 0 || s.store == at) {
                         let lost = lost(l, at, good, d * each, b.piles.get(&at).copied());
                         if lost > 0 {

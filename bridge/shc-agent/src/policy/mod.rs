@@ -49,6 +49,7 @@ mod detail;
 mod layout;
 pub mod info;
 pub mod view;
+pub mod v9;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io::Write;
@@ -176,6 +177,8 @@ struct State {
     ground: bool,
     /// `policy jobs on|off` (`Space::jobs`).
     jobs: bool,
+    /// `policy econ9 on|off` (`Space::v9`).
+    v9: bool,
     /// `policy gap N` (0..=2): a policy build keeps N free tiles from every building (`gap_ok`).
     gap: i32,
     /// `policy high off | on [TYPE...]`: None off; Some(types) on, for those build types (empty:
@@ -373,6 +376,7 @@ impl State {
             pictures: Vec::new(),
             ground: false,
             jobs: false,
+            v9: false,
             gap: 0,
             high: None,
             force: None,
@@ -910,6 +914,8 @@ fn read_more(l: &Layout, player: u32, sp: &Space, game: &mut Game, r_home: i32, 
     let pf = l.popularity;
     let read = |off: u32| l.addr(player, off).and_then(|a| Ty::I32.read(a)).unwrap_or(0);
     (m.religion, m.inns, m.good_things, m.bad_things) = (read(pf.religion), read(pf.inns), read(pf.good_things), read(pf.bad_things));
+    // (The game's own ale coverage, as its report shows it: `popularity`'s.)
+    m.ale_game = crate::server::report(l, player, "ale_coverage").unwrap_or(0);
     (m.housing, m.jobs, m.until) = (t.housing, t.jobs, game.until);
     m.animals = crate::nature::animal_count(l);
     m.norush_left = Ty::I32.read(l.norush_left).unwrap_or(0);
@@ -925,6 +931,7 @@ fn read_more(l: &Layout, player: u32, sp: &Space, game: &mut Game, r_home: i32, 
     m.works = vec![info::Works::default(); wt.len()];
     m.at_sites = vec![0; goods.len()];
     let (mut inns_dry, mut drink, mut asleep_jobs) = (0, 0, 0);
+    let (mut inns_all, mut drink_serving, mut drink_least) = (0i64, 0i64, None::<i64>);
     let mut crops = [(0f32, 0f32, 0i64); 2];
     let mut lasts: Vec<i64> = vec![0; wt.len()];
     let stone = name_id("stone");
@@ -956,6 +963,11 @@ fn read_more(l: &Layout, player: u32, sp: &Space, game: &mut Game, r_home: i32, 
             let d = field(l, id, Field::Drink);
             drink += d.max(0);
             inns_dry += (d <= 1) as i64;
+            inns_all += 1;
+            if !sleeping && have > 0 {
+                drink_serving += d.max(0);
+                drink_least = Some(drink_least.map_or(d.max(0), |x: i64| x.min(d.max(0))));
+            }
         }
         if let Some(k) = info::CROPS.iter().position(|c| c.0 == kind) {
             crops[k].0 += field(l, id, Field::Crop) as f32 / info::CROPS[k].1;
@@ -985,6 +997,7 @@ fn read_more(l: &Layout, player: u32, sp: &Space, game: &mut Game, r_home: i32, 
         w.since = (lasts[j] > 0).then(|| now - lasts[j]);
     }
     (m.inns_dry, m.drink, m.jobs_asleep) = (inns_dry, drink, asleep_jobs);
+    (m.inns_all, m.drink_serving, m.drink_least) = (inns_all, drink_serving, drink_least.unwrap_or(0));
     for k in 0..2 {
         let n = crops[k].2.max(1) as f32;
         m.crops[k] = (crops[k].0 / n, crops[k].1 / n);
@@ -2331,6 +2344,7 @@ pub fn command(args: &[&str]) -> Result<String, String> {
                 space.pictures = with(|s| s.pictures.clone());
                 space.ground = with(|s| s.ground);
                 space.jobs = with(|s| s.jobs);
+                space.v9 = with(|s| s.v9);
                 let kinds: Vec<(i32, i64)> = space.types.clone();
                 let got = crate::gamethread::run(move || kinds.iter().map(|t| (t.0, t.1, crate::why::kind_of(l, t.0))).collect::<Vec<_>>())?;
                 if let Some(bad) = got.iter().find(|g| g.1 != g.2) {
@@ -2577,6 +2591,17 @@ pub fn command(args: &[&str]) -> Result<String, String> {
             }
             Ok(status())
         }
+        Some("econ9") => {
+            let on = onoff(1)?;
+            let space = with(|s| {
+                s.v9 = on;
+                s.spec.as_ref().filter(|sp| sp.space.v9 != on).map(|sp| Space { v9: on, ..sp.space.clone() })
+            });
+            if let Some(space) = space {
+                set_space(space);
+            }
+            Ok(status())
+        }
         Some("hands") => {
             let on = onoff(1)?;
             let space = with(|s| {
@@ -2792,7 +2817,7 @@ fn status() -> String {
             Some(types) if types.is_empty() => o.str("high", "all"),
             Some(types) => o.raw("high", &array(types.iter().map(|t| t.to_string()))),
         };
-        let o = o.bool("army", army_on()).bool("layout", s.layout).bool("wealth", wealth_on()).bool("info", s.info).bool("hands", s.hands).bool("view", s.view).bool("ground", s.ground).bool("jobs", s.jobs).raw("pictures", &array(s.pictures.iter().map(|&i| string(ANCHORS[i]))));
+        let o = o.bool("army", army_on()).bool("layout", s.layout).bool("wealth", wealth_on()).bool("info", s.info).bool("hands", s.hands).bool("view", s.view).bool("ground", s.ground).bool("jobs", s.jobs).bool("econ9", s.v9).raw("pictures", &array(s.pictures.iter().map(|&i| string(ANCHORS[i]))));
         let o = o.int("view_every", VIEW_EVERY.load(Ordering::Acquire)).int("layout_every", LAYOUT_EVERY.load(Ordering::Acquire));
         let o = match s.force {
             Some(f) => o.raw(
