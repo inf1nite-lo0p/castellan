@@ -235,6 +235,9 @@ pub struct Space {
     pub pictures: Vec<usize>,
     pub sizes: Vec<i32>,
     pub costs: Vec<[i64; 5]>,
+    /// `policy ground on`: the inputs `ground_names` (appended last, after the view's): per type,
+    /// the stone, iron and farm tiles under his buildings of its kind (`under`).
+    pub ground: bool,
 }
 
 impl Space {
@@ -557,6 +560,11 @@ pub struct Town {
     pub since: [Option<i64>; 5],
     /// The second part (`info::More`).
     pub more: super::info::More,
+
+    // ---- appended last, with `Space::ground` only ----
+    /// Per `Space::types` (its kind): tiles of stone, iron and farm ground under his buildings
+    /// (`under`).
+    pub under: Vec<[i64; 3]>,
 }
 
 /// The window of the info flows, in ticks.
@@ -860,7 +868,7 @@ pub fn obs_names(s: &Space) -> Vec<String> {
         v.push("wealth:goods".to_string());
     }
     if s.info {
-        let s0 = Space { info: false, hands: false, view: false, ..s.clone() };
+        let s0 = Space { info: false, hands: false, view: false, ground: false, ..s.clone() };
         v.retain(|n| super::info::keep_legacy(&s0, n));
         v.extend(info_names(s));
         v.extend(super::info::names(s));
@@ -870,6 +878,9 @@ pub fn obs_names(s: &Space) -> Vec<String> {
     }
     if s.view {
         v.extend(super::view::names(s));
+    }
+    if s.ground {
+        v.extend(ground_names(s));
     }
     v
 }
@@ -941,6 +952,87 @@ pub fn hands_values(s: &Space, t: &Town) -> Vec<f32> {
     v
 }
 
+/// `under`'s grounds, in its order, as the inputs name them, and their log caps (`slog`): a full
+/// quarry holds 36 stone tiles, a full iron mine 16 iron tiles, a farm 81 or 100 farm tiles.
+pub const UNDER: [&str; 3] = ["under_stone", "under_iron", "under_farm"];
+pub const UNDER_CAPS: [f64; 3] = [500.0, 500.0, 2000.0];
+
+/// The inputs of `policy ground on`: per ground of `UNDER`, per type (in `Space::types`' order):
+/// `under_stone:T`, then `under_iron:T`, then `under_farm:T`.
+pub fn ground_names(s: &Space) -> Vec<String> {
+    UNDER.iter().flat_map(|what| s.types.iter().map(move |t| format!("{what}:{}", t.0))).collect()
+}
+
+pub fn ground_values(s: &Space, t: &Town) -> Vec<f32> {
+    (0..UNDER.len()).flat_map(|k| (0..s.types.len()).map(move |i| slog(t.under.get(i).map_or(0, |u| u[k]), UNDER_CAPS[k]))).collect()
+}
+
+/// The farm types' footprints (wheat, hops, apples, dairy): the side of the square the farm takes
+/// from its record's tile, the footprint's top-left (minimum) corner. Its field tiles carry no
+/// building record on the map, only its hut's 3x3 at that corner does (atlas/mechanics/map.md:
+/// wheat and hops 9x9, dairy 10x10, the orchard 10x10 though the game checks 11x11 for it).
+pub fn farm_side(ty: i32) -> Option<i32> {
+    match ty {
+        70 | 71 => Some(9),
+        72 | 73 => Some(10),
+        _ => None,
+    }
+}
+
+/// Per type of `s` (its kind, as `Town::built`): the tiles of stone, iron and farm ground (as
+/// `UNDER`) under the player's buildings of that kind. `recs`: his building records (id, kind, x,
+/// y); `at(x, y)`: off the map None, else the record on the tile (0 none) and whether the tile is
+/// stone, iron, farm ground. A building's tiles are those the map gives its record, looked for
+/// within its side less one of its tile on both axes (the side: `Space::sizes`, the largest of
+/// the types of its kind): so a stockpile's four piles (records of their own) leave out the lane
+/// between them, a quarry its stone pile (another kind), and a garden counts its own tiles
+/// whichever of its kind's sizes it is. A farm's (`farm_side`) are its square from its tile, when
+/// its hut is on the map there.
+pub fn under(s: &Space, recs: &[(i64, i64, i32, i32)], at: impl Fn(i32, i32) -> Option<(i64, [bool; 3])>) -> Vec<[i64; 3]> {
+    let mut by_kind: std::collections::BTreeMap<i64, [i64; 3]> = Default::default();
+    for &(id, kind, x, y) in recs {
+        let (mut farm, mut side) = (None, 0);
+        for (i, ty) in s.types.iter().enumerate().filter(|(_, ty)| ty.1 == kind) {
+            farm = farm.or(farm_side(ty.0));
+            side = side.max(s.sizes.get(i).copied().unwrap_or(1).max(1));
+        }
+        if side == 0 {
+            continue;
+        }
+        let n = by_kind.entry(kind).or_default();
+        let mut add = |g: [bool; 3]| {
+            for k in 0..3 {
+                n[k] += g[k] as i64;
+            }
+        };
+        match farm {
+            Some(f) => {
+                if at(x, y).is_some_and(|a| a.0 == id) {
+                    for v in y..y + f {
+                        for u in x..x + f {
+                            if let Some((_, g)) = at(u, v) {
+                                add(g);
+                            }
+                        }
+                    }
+                }
+            }
+            None => {
+                for v in y - side + 1..y + side {
+                    for u in x - side + 1..x + side {
+                        if let Some((b, g)) = at(u, v) {
+                            if b == id {
+                                add(g);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    s.types.iter().map(|t| by_kind.get(&t.1).copied().unwrap_or_default()).collect()
+}
+
 /// The anchors the layout's walking inputs are for: those with a point of their own
 /// (`PLACE_ANCHORS`: not `same`), then `high` when it is on.
 pub fn layout_anchors(s: &Space) -> Vec<usize> {
@@ -999,7 +1091,9 @@ pub fn slog(x: i64, cap: f64) -> f32 {
 /// (`walk_input`: / 200, at most 1; 1 when there is none or no way). Last, with `Space::wealth`:
 /// his goods at the game's selling prices / 100000, linear and not capped (x 100000 gives the gold
 /// value back, to f32's precision). Last, with `Space::info`: `info_names` / `info_values` (the
-/// scales are in the help of `policy info`).
+/// scales are in the help of `policy info`). After the hands' and the view's, with
+/// `Space::ground`: per type the stone and iron tiles under his buildings log-scaled to 500, the
+/// farm tiles to 2000 (`under`, `UNDER_CAPS`).
 pub fn observe(s: &Space, t: &Town) -> Vec<f32> {
     let mut v = Vec::with_capacity(19 + 4 * s.goods.len() + 2 * s.types.len() + 2);
     let per = |x: i64, d: f64| (x as f64 / d) as f32;
@@ -1101,7 +1195,7 @@ pub fn observe(s: &Space, t: &Town) -> Vec<f32> {
         v.push((t.wealth_goods / 100000.0) as f32);
     }
     if s.info {
-        let keep: Vec<bool> = obs_names(&Space { info: false, hands: false, view: false, ..s.clone() }).iter().map(|n| super::info::keep_legacy(s, n)).collect();
+        let keep: Vec<bool> = obs_names(&Space { info: false, hands: false, view: false, ground: false, ..s.clone() }).iter().map(|n| super::info::keep_legacy(s, n)).collect();
         let mut k = keep.iter();
         v.retain(|_| *k.next().unwrap_or(&true));
         v.extend(info_values(s, t));
@@ -1112,6 +1206,9 @@ pub fn observe(s: &Space, t: &Town) -> Vec<f32> {
     }
     if s.view {
         v.extend(super::view::values(s, t));
+    }
+    if s.ground {
+        v.extend(ground_values(s, t));
     }
     v
 }
@@ -1904,6 +2001,7 @@ mod tests {
             pictures: Vec::new(),
             sizes: vec![],
             costs: vec![],
+            ground: false,
         }
     }
 
@@ -2347,6 +2445,7 @@ mod tests {
             pictures: Vec::new(),
             sizes: vec![],
             costs: vec![],
+            ground: false,
         }
     }
 
@@ -3256,5 +3355,97 @@ mod hands_tests {
         // Ores: patches by 8-connection; the second nearest's tile nearest home.
         let ore = [(10, 10), (11, 11), (40, 40), (41, 40), (90, 95)];
         assert_eq!(second_patch(&ore, (100, 100)), Some((40, 40)));
+    }
+}
+
+#[cfg(test)]
+mod ground_tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    /// Hovel (kind 1, 4x4), stockpile (kind 10, 5), wheat farm (kind 30, 9), two gardens of one
+    /// kind (66; 2x2 and 4x4), iron mine (kind 5, 4).
+    fn small(ground: bool) -> Space {
+        Space {
+            types: vec![(54, 1), (52, 10), (70, 30), (160, 66), (169, 66), (90, 5)],
+            goods: vec![("wood".into(), 2)],
+            sleep: vec![1],
+            sizes: vec![4, 5, 9, 2, 4, 4],
+            ground,
+            ..Space::default()
+        }
+    }
+
+    #[test]
+    fn with_ground_off_nothing_changes_and_on_its_inputs_come_last() {
+        for base in [small(false), Space { layout: true, info: true, wealth: true, hands: true, army: true, high: vec![0], ..small(false) }] {
+            let on = Space { ground: true, ..base.clone() };
+            let (n0, n1) = (obs_names(&base), obs_names(&on));
+            assert_eq!(&n1[..n0.len()], &n0[..]);
+            let new: Vec<&str> = n1[n0.len()..].iter().map(|s| s.as_str()).collect();
+            assert_eq!(new.len(), 18);
+            assert_eq!(&new[..6], ["under_stone:54", "under_stone:52", "under_stone:70", "under_stone:160", "under_stone:169", "under_stone:90"]);
+            assert_eq!(new[6], "under_iron:54");
+            assert_eq!(new[17], "under_farm:90");
+            assert_eq!(actions(&on), actions(&base));
+            assert_ne!(spec_hash(&n0, &Vec::<String>::new()), spec_hash(&n1, &Vec::<String>::new()));
+            // Off, what is under his buildings is no input; on, it is read back at the end.
+            let t = Town { anchors: [false; N_ANCHORS], ..Town::default() };
+            let full = Town { under: vec![[36, 0, 0], [0, 0, 0], [0, 0, 81], [0; 3], [0; 3], [0, 16, 0]], ..t.clone() };
+            assert_eq!(observe(&base, &full), observe(&base, &t));
+            let (o0, o1) = (observe(&base, &t), observe(&on, &full));
+            assert_eq!(o1.len(), n1.len());
+            assert_eq!(&o1[..o0.len()], &o0[..]);
+            let at = |n: &str| o1[n1.iter().position(|x| x == n).unwrap()];
+            assert_eq!(at("under_stone:54"), slog(36, 500.0));
+            assert_eq!(at("under_farm:70"), slog(81, 2000.0));
+            assert_eq!(at("under_iron:90"), slog(16, 500.0));
+            assert_eq!(at("under_stone:52"), 0.0);
+        }
+    }
+
+    #[test]
+    fn the_tiles_under_his_buildings_are_their_own_tiles_and_a_farm_s_square() {
+        // A made-up map 40 x 20 (tiles outside it: off the map). Records: (id, kind, x, y).
+        let mut bld: HashMap<(i32, i32), i64> = HashMap::new();
+        let mut put = |id: i64, x: i32, y: i32, side: i32| {
+            for v in y..y + side {
+                for u in x..x + side {
+                    bld.insert((u, v), id);
+                }
+            }
+        };
+        put(1, 2, 2, 4); // hovel
+        put(8, 6, 2, 4); // a second hovel against it
+        // A stockpile at (10, 10): four 2x2 piles, a lane of no record at x 12 and y 12.
+        put(2, 10, 10, 2);
+        put(3, 13, 10, 2);
+        put(4, 10, 13, 2);
+        put(5, 13, 13, 2);
+        put(6, 20, 0, 3); // a wheat farm's hut at its corner; its field holds no record
+        put(9, 30, 5, 4); // a garden of the larger size
+        put(10, -2, 16, 4); // an iron mine at the map's edge, half off it
+        let recs = [(1, 1, 2, 2), (8, 1, 6, 2), (2, 10, 10, 10), (3, 10, 13, 10), (4, 10, 10, 13), (5, 10, 13, 13), (6, 30, 20, 0), (7, 30, 20, 10), (9, 66, 30, 5), (10, 5, -2, 16)];
+        let stone = |x: i32, y: i32| (x == 3 && (2..6).contains(&y)) || x == 12 || y == 12 || (x, y) == (6, 2);
+        let iron = |x: i32, y: i32| x <= 1 && y >= 16;
+        let farm = |x: i32, y: i32| (18..=30).contains(&x) && y < 9;
+        let at = |x: i32, y: i32| {
+            ((0..40).contains(&x) && (0..20).contains(&y)).then(|| (bld.get(&(x, y)).copied().unwrap_or(0), [stone(x, y), iron(x, y), farm(x, y)]))
+        };
+        let u = under(&small(true), &recs, at);
+        // Hovels: 4 stone tiles in the first, 1 in the second (each tile once).
+        assert_eq!(u[0], [5, 0, 0]);
+        // The stockpile's lane is stone, and no pile stands on it.
+        assert_eq!(u[1], [0, 0, 0]);
+        // The farm: its 9x9 from its corner (y 0..8 farm ground, x 20..28): 81; the second
+        // record's hut is not on the map there: nothing.
+        assert_eq!(u[2], [0, 0, 81]);
+        // Both garden types count the garden's 16 tiles (farm ground at x 30 only: 4).
+        assert_eq!(u[3], [0, 0, 4]);
+        assert_eq!(u[4], u[3]);
+        // The mine: its 2 columns on the map, 4 rows of iron.
+        assert_eq!(u[5], [0, 8, 0]);
+        // His records only: none, nothing.
+        assert_eq!(under(&small(true), &[], at), vec![[0; 3]; 6]);
     }
 }

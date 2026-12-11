@@ -172,6 +172,8 @@ struct State {
     view: bool,
     /// `policy view on ANCHOR...`: the anchors pictured (empty: all).
     pictures: Vec<usize>,
+    /// `policy ground on|off` (`Space::ground`).
+    ground: bool,
     /// `policy gap N` (0..=2): a policy build keeps N free tiles from every building (`gap_ok`).
     gap: i32,
     /// `policy high off | on [TYPE...]`: None off; Some(types) on, for those build types (empty:
@@ -367,6 +369,7 @@ impl State {
             hands: false,
             view: false,
             pictures: Vec::new(),
+            ground: false,
             gap: 0,
             high: None,
             force: None,
@@ -462,6 +465,67 @@ fn own(l: &Layout, player: u32) -> Vec<(i64, i32, i32)> {
         .filter(|&r| w16(r + l.building.owner) == player as i64)
         .map(|r| (w16(r + l.building.kind), w16(r + l.building.x) as i32, w16(r + l.building.y) as i32))
         .collect()
+}
+
+/// The player's buildings: (record id, kind, x, y), in record order.
+fn own_ids(l: &Layout, player: u32) -> Vec<(i64, i64, i32, i32)> {
+    let last = Ty::I32.read(l.buildings).unwrap_or(0).clamp(0, 10_000) as u32;
+    (1..=last)
+        .map(|id| (id, l.buildings + id * l.building_stride))
+        .filter(|&(_, r)| w16(r + l.building.owner) == player as i64)
+        .map(|(id, r)| (id as i64, w16(r + l.building.kind), w16(r + l.building.x) as i32, w16(r + l.building.y) as i32))
+        .collect()
+}
+
+/// A tile as `core::under` reads it: off the map None, else the building record on it and whether
+/// it is stone (`land::F_STONE`), iron (`F_IRON`), farm ground (ground 16 oasis or 128 grass, as
+/// `Grounds`). Game thread.
+fn ground_at(x: i32, y: i32) -> Option<(i64, [bool; 3])> {
+    use crate::land;
+    land::on_map(x, y).then(|| {
+        let (f, g) = (land::flags(x, y) as u32, land::ground(x, y));
+        (land::building_at(x, y), [f & land::F_STONE != 0, f & land::F_IRON != 0, g == 16 || g == 128])
+    })
+}
+
+/// `policy ground show`: what `core::under` reads now, for checking against the game. Per type
+/// of the spec: its buildings and the tiles counted under them (all, stone, iron, farm) and the
+/// three inputs; per building of those kinds: id, kind, x, y, the tiles counted, the map's tiles
+/// of its record in the square of its side from (x, y) (the footprint's top-left corner) and in
+/// the whole window looked in, stone, iron, farm. Game thread.
+fn ground_show(l: &Layout, player: u32, sp: &Space) -> String {
+    let recs = own_ids(l, player);
+    let any = |x: i32, y: i32| ground_at(x, y).map(|(b, _)| (b, [true; 3]));
+    let u = core::under(sp, &recs, ground_at);
+    let tiles = core::under(sp, &recs, any);
+    let t = Town { under: u.clone(), ..Town::default() };
+    let values = core::ground_values(sp, &t);
+    let names = core::ground_names(sp);
+    let types = sp.types.iter().enumerate().map(|(i, ty)| {
+        let n = recs.iter().filter(|r| r.1 == ty.1).count() as i64;
+        Obj::new().int("type", ty.0 as i64).int("kind", ty.1).int("size", sp.sizes.get(i).copied().unwrap_or(0) as i64).int("buildings", n).int("tiles", tiles[i][0])
+            .int("stone", u[i][0]).int("iron", u[i][1]).int("farm", u[i][2]).finish()
+    });
+    let mut rows = Vec::new();
+    for &r in &recs {
+        let Some(i) = sp.types.iter().position(|ty| ty.1 == r.1) else { continue };
+        let side = sp.types.iter().enumerate().filter(|(_, ty)| ty.1 == r.1).map(|(j, _)| sp.sizes.get(j).copied().unwrap_or(1).max(1)).max().unwrap_or(1);
+        let one = core::under(sp, &[r], ground_at)[i];
+        let all = core::under(sp, &[r], any)[i][0];
+        let mine = |u: i32, v: i32| ground_at(u, v).is_some_and(|a| a.0 == r.0) as i64;
+        let square: i64 = (r.3..r.3 + side).map(|v| (r.2..r.2 + side).map(|u| mine(u, v)).sum::<i64>()).sum();
+        let window: i64 = (r.3 - side + 1..r.3 + side).map(|v| (r.2 - side + 1..r.2 + side).map(|u| mine(u, v)).sum::<i64>()).sum();
+        rows.push(format!("[{},{},{},{},{all},{square},{window},{},{},{}]", r.0, r.1, r.2, r.3, one[0], one[1], one[2]));
+    }
+    Obj::new()
+        .bool("ok", true)
+        .bool("on", sp.ground)
+        .raw("caps", &array(core::UNDER_CAPS.iter().map(|c| c.to_string())))
+        .raw("types", &array(types))
+        .raw("inputs", &names.iter().zip(&values).fold(Obj::new(), |o, (n, v)| o.raw(n, &v.to_string())).finish())
+        .raw("buildings_cols", &array(["id", "kind", "x", "y", "tiles", "in_square", "in_window", "stone", "iron", "farm"].iter().map(|c| string(c))))
+        .raw("buildings", &array(rows))
+        .finish()
 }
 
 /// Room in the stockpile for each good (by the game's good id; 32 ids): the room left on the
@@ -679,6 +743,9 @@ fn read_town_now(l: &Layout, player: u32, spec: &Spec, game: &mut Game, r_home: 
     }
     if sp.wealth {
         t.wealth_goods = crate::wealth::read(l, player).goods;
+    }
+    if sp.ground {
+        t.under = core::under(sp, &own_ids(l, player), ground_at);
     }
     // The walk bits, read once for the view, info and layout (each keeps what it searched until
     // the buildings or these change).
@@ -2238,6 +2305,7 @@ pub fn command(args: &[&str]) -> Result<String, String> {
                 space.hands = with(|s| s.hands);
                 space.view = with(|s| s.view);
                 space.pictures = with(|s| s.pictures.clone());
+                space.ground = with(|s| s.ground);
                 let kinds: Vec<(i32, i64)> = space.types.clone();
                 let got = crate::gamethread::run(move || kinds.iter().map(|t| (t.0, t.1, crate::why::kind_of(l, t.0))).collect::<Vec<_>>())?;
                 if let Some(bad) = got.iter().find(|g| g.1 != g.2) {
@@ -2455,6 +2523,24 @@ pub fn command(args: &[&str]) -> Result<String, String> {
             }
             Ok(status())
         }
+        Some("ground") if args.get(1).copied() == Some("show") => {
+            let sp = with(|s| s.spec.as_ref().map(|sp| sp.space.clone())).ok_or("no action list yet: policy space ...")?;
+            crate::gamethread::run(move || -> Result<String, String> {
+                let player = crate::server::local_player(l)?;
+                Ok(ground_show(l, player, &sp))
+            })?
+        }
+        Some("ground") => {
+            let on = onoff(1)?;
+            let space = with(|s| {
+                s.ground = on;
+                s.spec.as_ref().filter(|sp| sp.space.ground != on).map(|sp| Space { ground: on, ..sp.space.clone() })
+            });
+            if let Some(space) = space {
+                set_space(space);
+            }
+            Ok(status())
+        }
         Some("hands") => {
             let on = onoff(1)?;
             let space = with(|s| {
@@ -2539,7 +2625,7 @@ pub fn command(args: &[&str]) -> Result<String, String> {
                 Ok(detail::spotcheck(l, player, home, r_home, ty, step))
             })?
         }
-        Some(o) => Err(format!("policy takes space, spec, load, every, until, seed, greedy, home, record, watch, on, off, prefilter, gap, layout, wealth, info, high, army, force, stats or spotcheck, not {o:?}")),
+        Some(o) => Err(format!("policy takes space, spec, load, every, until, seed, greedy, home, record, watch, on, off, prefilter, gap, layout, wealth, info, hands, view, ground, high, army, force, stats or spotcheck, not {o:?}")),
     }
 }
 
@@ -2670,7 +2756,7 @@ fn status() -> String {
             Some(types) if types.is_empty() => o.str("high", "all"),
             Some(types) => o.raw("high", &array(types.iter().map(|t| t.to_string()))),
         };
-        let o = o.bool("army", army_on()).bool("layout", s.layout).bool("wealth", wealth_on()).bool("info", s.info).bool("hands", s.hands).bool("view", s.view).raw("pictures", &array(s.pictures.iter().map(|&i| string(ANCHORS[i]))));
+        let o = o.bool("army", army_on()).bool("layout", s.layout).bool("wealth", wealth_on()).bool("info", s.info).bool("hands", s.hands).bool("view", s.view).bool("ground", s.ground).raw("pictures", &array(s.pictures.iter().map(|&i| string(ANCHORS[i]))));
         let o = o.int("view_every", VIEW_EVERY.load(Ordering::Acquire)).int("layout_every", LAYOUT_EVERY.load(Ordering::Acquire));
         let o = match s.force {
             Some(f) => o.raw(
