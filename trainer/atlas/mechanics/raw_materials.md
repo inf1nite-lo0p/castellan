@@ -28,6 +28,22 @@ helpers are in `raw_materials_common.py`.
   free. With housing 10, 12 huts got 10 workers (1, 4, 4 and 1 at the successive checks) and 2 huts
   stayed empty (`raw_materials_assign.py`).
 
+## Which empty job gets the next peasant (measured, tiers only)
+One workplace of each of 20 kinds, all asleep, woken together with fewer waiting peasants than
+jobs; 8 games, three placement orders (`assign_order.py`, results in the data folder's
+`runs/research/assign-order/`).
+- **The order a building was placed in does not matter**, nor (as far as these games show) where it
+  stands: the same jobs were filled in all three orders.
+- **With 10 peasants for 25 jobs**, filled: apple orchard, wheat farm, dairy farm, hunter, bakery,
+  the mill (all 3 of its jobs), woodcutter, and 1 of the quarry's 3.
+- **With 18**, also: the quarry's other 2, the iron mine (2), ox tether, fletcher, poleturner,
+  blacksmith. Still empty: armourer, tanner, brewery, hops farm, inn, apothecary, chapel.
+- **With 24** (one short): everything but the chapel or the apothecary (one each, in different games).
+- So: food and wood first, then stone, iron and the first weapon workshops, then armourer, tanner
+  and the ale chain, religion and the apothecary last. The exact order inside a tier is not measured.
+- A check fills as many jobs as there are ready peasants, all at the same tick (`tick % 200` fixed
+  per game: 96 here, 130 in the games above).
+
 ## Stockpile (exact)
 - **One stockpile (type 52) is 4 piles** (records of kind 10, 3 tiles apart). A new stockpile must be
   placed next to an existing one.
