@@ -24,10 +24,27 @@ its best town is richer and bigger than the human game it is measured against.
 | ![The finished town](docs/images/game/town.jpg) | ![Hovels on the plateau](docs/images/game/plateau.jpg) |
 | **Jobs hold people.** Dozens of mills with no wheat to grind: each is a cheap workplace, and the game sends peasants only while there is work. | **Housing goes where nothing else can.** A plateau no worker can reach, filled with hovels, leaving the flat land for buildings that need a road. |
 
-- It builds woodcutters by the trees, mines iron and sells it, and plants apple orchards.
-- It keeps popularity at 97 to 99 with extra rations paid for by taxes, because happy towns
-  grow. Then, in the last seconds, it taxes everyone to the limit: look at the top number in the
-  scribe's book in the three frames above (97, 99, 0).
+**The tax trick.** Look at the top number in the scribe's book in the three frames at the top
+of this page: popularity 97, then 99, then **0**. That 0 is not a town in ruins. In this game
+nobody leaves until popularity falls below 50, so a town at 100 is sitting on a reserve. It
+keeps taxes low for eight minutes so the town fills as fast as the game allows, then switches
+to the top tax and spends the reserve: two thirds of its gold arrives in the last two minutes,
+and it still ends with more people than before. Many human players never find this. It did not
+either for 230 rounds; then, within thirty rounds, it was in nearly every game.
+
+### From pressing buttons to a town
+
+![Four games from four stages of training](docs/images/game/stages.jpg)
+
+The same spot at the end of four games. Round 1: shrines, gardens and a dancing bear, four
+people. Round 15: it has found the delete button and removes its own stockpile. Round 106: wood,
+food, housing. Round 346: the town above.
+
+![Woodcutters in round 1 and round 346](docs/images/game/woodcutters.jpg)
+
+![Four habits through the run](docs/images/econ8-habits.svg)
+
+- It mines iron and sells it, plants apple orchards, and buys 500 wood ten seconds into the game.
 - One habit looked like a plain mistake to the people watching. Tested with paired replays, it
   turned out to be right.
 
@@ -75,6 +92,16 @@ windows at once, at many times normal speed, then learns from them with PPO.
 **The console** (`console/`, Rust and egui) shows the training charts, lists every game ever
 played and replays any of them in a real game window, tells a game in words, and has a plan
 editor for stepping through a game and changing it by hand.
+
+![Eight games training at once, seen from the console](docs/images/console/cameras.png)
+
+*Eight real copies of the game training at once, each many times faster than normal play, as
+the console's Cameras tab shows them.*
+
+| | |
+|---|---|
+| ![Training charts](docs/images/console/training.png) | ![Every game, replayable](docs/images/console/replays.png) |
+| Training: score, people and gold of every game, against the human game and an earlier run | Replays: every game ever played, told move by move and playable in the real game |
 
 ![One training round](docs/images/training-loop.svg)
 

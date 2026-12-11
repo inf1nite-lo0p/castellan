@@ -61,3 +61,35 @@ label(im, (430, 420), (80, 520), 'Apple orchards on the oasis', 'the game lets f
 label(im, (560, 45), (640, 110), 'Granary, full of apples')
 label(im, (930, 430), (700, 300), 'A dairy farm')
 save(im, 'orchards')
+
+# 5. four games from four stages of training, the same view at the end of each
+frames = [('g406-keep', 'Round 1', 'score 5.6 · 4 people', 'shrines, gardens, a dancing bear'),
+          ('g2506-keep', 'Round 15', 'score 0.5 · 4 people', '130 deletions: even the stockpile is gone'),
+          ('g14202-keep', 'Round 106', 'score 60 · 218 people', 'wood, food and housing'),
+          ('keep-end', 'Round 346', 'score 109 · 390 people', 'his best game')]
+W, H, G = 450, 338, 8
+strip = Image.new('RGB', (4 * W + 3 * G, H + 82), (18, 22, 30))
+d = ImageDraw.Draw(strip)
+for i, (n, a, b, c) in enumerate(frames):
+    x = i * (W + G)
+    strip.paste(Image.open(f'{S}/{n}.png').resize((W, H), Image.LANCZOS), (x, 0))
+    d.text((x + 12, H + 8), a, font=F(21), fill=(255, 255, 255))
+    d.text((x + 12 + d.textlength(a + '  ', font=F(21)), H + 12), b, font=R(16), fill=(214, 220, 230))
+    d.text((x + 12, H + 44), c, font=R(16), fill=(160, 170, 186))
+save(strip, 'stages')
+
+# 6. woodcutters: then and now
+a = Image.open(f'{S}/g406-hut.png').convert('RGBA')
+label(a, (520, 350), (560, 230), "Woodcutters' huts", '41 tiles from the nearest tree')
+label(a, (480, 492), (120, 600), 'No workers', "the game's own sign")
+b = Image.open(f'{S}/best-forest.png').convert('RGBA')
+label(b, (470, 390), (560, 470), "Woodcutters' huts", 'one tile from the palms')
+W, H, G = 760, 570, 8
+pair = Image.new('RGB', (2 * W + G, H + 50), (18, 22, 30))
+d = ImageDraw.Draw(pair)
+for i, (im, t, u) in enumerate([(a, 'Round 1', 'huts dropped on open sand'), (b, 'Round 346', 'huts lined up along the grove, under two minutes in')]):
+    x = i * (W + G)
+    pair.paste(im.convert('RGB').resize((W, H), Image.LANCZOS), (x, 0))
+    d.text((x + 14, H + 10), t, font=F(21), fill=(255, 255, 255))
+    d.text((x + 14 + d.textlength(t + '   ', font=F(21)), H + 14), u, font=R(17), fill=(214, 220, 230))
+save(pair, 'woodcutters')

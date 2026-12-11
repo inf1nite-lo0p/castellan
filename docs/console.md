@@ -5,6 +5,12 @@ the run data (`SHC_RUNS` in `local.env`) and talks to the game manager.
 
 ## Tabs
 
+![Cameras](images/console/cameras.png)
+
+![Training](images/console/training.png)
+
+![Replays](images/console/replays.png)
+
 - **Training.** Charts for one run or several side by side: score per round and per exam against
   the human game, what the agent builds, how often it does nothing, its openings (the families
   its games fall into by what is built first), and what the learning step did each round.
