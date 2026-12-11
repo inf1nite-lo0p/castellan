@@ -155,6 +155,9 @@ pub struct Browser {
     works_sort: (usize, bool),
     pub speed: i64,
     scroll_to: bool,
+    /// A game to start playing as soon as it is opened and read ("Play the original" from a
+    /// practice game, or the other way round).
+    play_when_read: Option<Key>,
     /// "Why" asked for the opened log game: (run, game), taken by the console.
     pub open_why: Option<(String, i64)>,
     /// "Runs ⏷" is open.
@@ -229,6 +232,7 @@ impl Browser {
             speed: 300,
             scroll_to: false,
             open_why: None,
+            play_when_read: None,
             menu_runs: crate::shown::opened("runs"),
         }
     }
@@ -736,8 +740,82 @@ impl Browser {
         });
         if st.practice {
             if let Some(n) = st.notes.first() {
-                ui.label(RichText::new(n).color(RESEARCH));
+                ui.label(RichText::new(n).color(RESEARCH)).on_hover_text("Practice games are never in the run's averages, best or charts");
             }
+        }
+        // The original and its practice games, side by side: which is open, how each ended, and a
+        // way to open or play the other.
+        let mut go: Option<(Key, bool)> = None;
+        if let (Some(run), Some(id)) = (&st.run, st.game) {
+            let games = cat.run(run).map(|r| &r.games[..]).unwrap_or(&[]);
+            let find = |g: i64| games.iter().find(|x| x.id == g);
+            let orig_id = if st.practice { st.parent } else { Some(id) };
+            let kids: Vec<&runs::GameRow> = orig_id.map(|o| games.iter().filter(|x| x.practice && x.parent as i64 == o && x.id >= 0).collect()).unwrap_or_default();
+            if st.practice || !kids.is_empty() {
+                let sc = &st.scale;
+                let can = !s.busy && s.manager_up && !offline;
+                egui::Frame::none().stroke(egui::Stroke::new(1.0_f32, DIM.gamma_multiply(0.5))).inner_margin(8.0).rounding(4.0).show(ui, |ui| {
+                    ui.label(RichText::new("Original and practice games").color(DIM).small());
+                    let orig = orig_id.and_then(find);
+                    let base = orig.map(|o| o.score);
+                    let mut line = |ui: &mut egui::Ui, here: bool, label: String, row: Option<&runs::GameRow>, gid: i64, what: String| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(if here { "▸" } else { "  " }).color(ACCENT).strong());
+                            let name = RichText::new(format!("{label} {}", commas(gid)));
+                            ui.label(if here { name.strong().color(FG) } else { name.color(FG) });
+                            match row {
+                                Some(r) => {
+                                    ui.label(RichText::new(sc.fmt(r.score as f64)).color(TRAIN).strong());
+                                    if let Some(b) = base.filter(|_| r.practice) {
+                                        let d = r.score - b;
+                                        ui.label(RichText::new(format!("({}{:.1} against the original)", if d >= 0.0 { "+" } else { "" }, d)).color(if d >= 0.0 { TRAIN } else { BAD }));
+                                    }
+                                    ui.label(RichText::new(format!("{} people, {} gold", r.people, commas(r.gold as i64))).color(DIM));
+                                }
+                                None => {
+                                    ui.label(RichText::new("(not in the list yet)").color(DIM));
+                                }
+                            }
+                            if !what.is_empty() {
+                                ui.label(RichText::new(what).color(RESEARCH));
+                            }
+                            if here {
+                                ui.label(RichText::new("open now").color(DIM).small());
+                            } else {
+                                if ui.small_button("Open").clicked() {
+                                    go = Some((Key::Game(run.clone(), gid), false));
+                                }
+                                if ui.add_enabled(can, egui::Button::new("▶ Play").small()).on_hover_text("Opens it and plays it in a game window").clicked() {
+                                    go = Some((Key::Game(run.clone(), gid), true));
+                                }
+                            }
+                        });
+                    };
+                    if let Some(o) = orig_id {
+                        line(ui, !st.practice, "Original: game".into(), orig, o, String::new());
+                    }
+                    for k in kids.iter().take(12) {
+                        let here = st.practice && k.id == id;
+                        let what = match (&st.forced, here) {
+                            (Some((f, d, t)), true) => format!("forced: {f}{} (he had drawn: {d})", t.map(|t| format!(" at tick {}", commas(t))).unwrap_or_default()),
+                            _ => String::new(),
+                        };
+                        line(ui, here, "Practice: game".into(), Some(k), k.id, what);
+                    }
+                    if st.practice && !kids.iter().any(|k| k.id == id) {
+                        let what = st.forced.as_ref().map(|(f, d, t)| format!("forced: {f}{} (he had drawn: {d})", t.map(|t| format!(" at tick {}", commas(t))).unwrap_or_default())).unwrap_or_default();
+                        line(ui, true, "Practice: game".into(), find(id), id, what);
+                    }
+                    if kids.len() > 12 {
+                        ui.label(RichText::new(format!("and {} more practice games", kids.len() - 12)).color(DIM).small());
+                    }
+                });
+            }
+        }
+        if let Some((k, play)) = go {
+            self.play_when_read = play.then(|| k.clone());
+            self.open(k, cat.clone(), wake(ctx));
+            self.scroll_to = true;
         }
         ui.add_space(6.0);
         ui.horizontal(|ui| {
@@ -775,8 +853,14 @@ impl Browser {
             } else {
                 "Opens a game window of its own and plays this game there"
             };
-            let b = egui::Button::new(RichText::new(if s.busy { "  Starting...  " } else { "  ▶  Play in a game window  " }).strong().color(Color32::WHITE)).fill(ACCENT);
-            if ui.add_enabled(can, b).on_hover_text(why).on_disabled_hover_text(why).clicked() {
+            let label = if s.busy { "  Starting...  " } else if st.practice { "  ▶  Play this practice game  " } else { "  ▶  Play in a game window  " };
+            let b = egui::Button::new(RichText::new(label).strong().color(Color32::WHITE)).fill(ACCENT);
+            // ("▶ Play" on the other game of an original and its practice games: opened, then played here.)
+            let asked = self.play_when_read.is_some() && self.play_when_read == self.chosen;
+            if asked {
+                self.play_when_read = None;
+            }
+            if ui.add_enabled(can, b).on_hover_text(why).on_disabled_hover_text(why).clicked() || (asked && can) {
                 if let Some(p) = st.play.clone() {
                     data::play(shared.clone(), p, self.speed, wake(ctx), |pid| {
                         if let Some((_, h)) = win::game_windows().into_iter().find(|&(p, _)| p == pid) {

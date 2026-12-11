@@ -154,6 +154,8 @@ pub struct Story {
     pub parts: Vec<(String, String)>,
     /// A practice game (a branch of one of his games): `parent` is the game it was played from.
     pub practice: bool,
+    /// A practice game's forced move, the move he had drawn there, and the tick (all in words).
+    pub forced: Option<(String, String, Option<i64>)>,
 }
 
 fn i(v: &Value) -> Option<i64> {
@@ -549,8 +551,9 @@ pub fn from_log_on(e: &Value, run: &str, setup: Option<&Setup>, scale: std::sync
         st.title = format!("{run} practice game {}", id.map(commas).unwrap_or_else(|| "?".into()));
         let k = i(&b["k"]).map(|k| format!("decision {}", k + 1)).unwrap_or_else(|| "a decision".into());
         let tick = i(&b["tick"]).map(|t| format!(" (tick {})", commas(t))).unwrap_or_default();
-        let forced = s(&b["action"]);
-        let drawn = s(&b["drawn"]);
+        let forced = names::policy_move(&s(&b["action"]));
+        let drawn = names::policy_move(&s(&b["drawn"]));
+        st.forced = Some((forced.clone(), drawn.clone(), i(&b["tick"])));
         let how = if b["not_possible"].as_bool() == Some(true) {
             "the forced move was not possible (no tile): not learned from"
         } else if b["forced"].as_bool() == Some(true) {
@@ -1082,7 +1085,10 @@ mod tests {
             "branch": {"of": 4, "k": 17, "tick": 1700, "a": 3, "action": "build 54 #1", "drawn": "nothing", "reseed": 5, "forced": true, "not_possible": false}});
         let st = from_log_on(&e, "r", None, std::sync::Arc::new(crate::score::Scale::yours()));
         assert!(st.practice && st.title == "r practice game 9" && st.parent == Some(4));
-        assert!(st.notes[0].contains("game 4 played again up to its decision 18 (tick 1,700)") && st.notes[0].contains("\"build 54 #1\"") && st.notes[0].contains("learned from"), "{}", st.notes[0]);
+        assert_eq!(st.forced.as_ref().map(|f| (f.0.as_str(), f.1.as_str(), f.2)), Some((names::policy_move("build 54 #1").as_str(), "do nothing", Some(1700))));
+        assert_eq!(names::policy_move("build 55 near stockpile"), format!("build a {} near the stockpile", names::building(55)));
+        assert!(names::policy_move("gap 2").starts_with("spacing"));
+        assert!(st.notes[0].contains("game 4 played again up to its decision 18 (tick 1,700)") && st.notes[0].contains("\"build a Hovel\"") && st.notes[0].contains("learned from"), "{}", st.notes[0]);
         assert!(st.facts.iter().any(|(k, v)| k == "practice" && v.contains("from game 4")));
         assert!(!st.facts.iter().any(|(k, _)| k == "changed from"));
         assert!(st.to_text().contains("practice"));

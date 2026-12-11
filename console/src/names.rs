@@ -313,6 +313,43 @@ pub fn describe(cmd: &str) -> (Act, String) {
     }
 }
 
+/// One of his moves as his action list names it ("build 55 near stockpile", "nothing", "gap 2",
+/// "market sell stone 20"), in words.
+pub fn policy_move(text: &str) -> String {
+    let p: Vec<&str> = text.split_whitespace().collect();
+    let landmark = |a: &str| match a {
+        "keep" => "the keep".to_string(),
+        "stockpile" => "the stockpile".to_string(),
+        "granary" => "the granary".to_string(),
+        "trees" => "the nearest trees".to_string(),
+        "trees2" => "the second trees".to_string(),
+        "trees3" => "the third trees".to_string(),
+        "stone" => "the stone".to_string(),
+        "stone2" => "the second stone".to_string(),
+        "iron" => "the iron".to_string(),
+        "iron2" => "the second iron".to_string(),
+        "last" => "his last building".to_string(),
+        "same" => "another of the same kind".to_string(),
+        "high" => "the high ground".to_string(),
+        a => a.to_string(),
+    };
+    match p.first().copied().unwrap_or("") {
+        "" => "?".to_string(),
+        "nothing" => "do nothing".to_string(),
+        "build" if p.get(2) == Some(&"near") => format!("build a {} near {}", building(num(&p, 1)), landmark(p.get(3).copied().unwrap_or("?"))),
+        "build" => format!("build a {}", building(num(&p, 1))),
+        "market" => format!("{} {} (lot {})", if p.get(1) == Some(&"sell") { "sell" } else { "buy" }, good(p.get(2).unwrap_or(&"?")), p.get(3).unwrap_or(&"1")),
+        _ => {
+            let d = describe(text).1;
+            let mut c = d.chars();
+            match c.next() {
+                Some(f) => f.to_lowercase().collect::<String>() + c.as_str(),
+                None => text.to_string(),
+            }
+        }
+    }
+}
+
 /// A raw game command, as a recorded human game has them: `command ID p0 p1 ...`.
 fn human(p: &[&str]) -> (Act, String) {
     let v = |i: usize| num(p, i + 2);
