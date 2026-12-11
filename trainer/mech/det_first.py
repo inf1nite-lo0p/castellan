@@ -2,12 +2,12 @@
 forced to start at different ticks (agent `steady on FIRST`; 0 = the fix, later = as the game does
 when its minimap pass comes late, 30000 = never), twice each.   python3 mech/det_first.py PID OUT PLAN..."""
 import sys, json
-sys.path.insert(0, '/home/inf1nite-lo0p/inf1nite-lo0p/shc')
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from shctrain import evaluator as E, genome as G
 _cmds = G.commands
 G.commands = lambda g: [f"at {t} {c}" for t, c in g['steps']] if 'steps' in g else _cmds(g)
 pid, out, names = int(sys.argv[1]), sys.argv[2], sys.argv[3:]
-plans = json.load(open('/home/inf1nite-lo0p/inf1nite-lo0p/shc/mech/data/det_plans.json'))
+plans = json.load(open(__import__("shcbot.local", fromlist=["x"]).data() / "runs/research/mech-data/det_plans.json"))
 w = E.Window(pid)
 with open(out, 'a') as f:
     for n in names:

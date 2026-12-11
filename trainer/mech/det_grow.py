@@ -1,7 +1,7 @@
 """Find random plans that grow real towns (for the determinism tests): play random genomes once
 and print final/peak people.   python3 mech/det_grow.py PID N OUT.json"""
 import sys, json, random
-sys.path.insert(0, '/home/inf1nite-lo0p/inf1nite-lo0p/shc')
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from shctrain import evaluator as E, mutate as M
 from shctrain.space import Space
 pid, n, out = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]

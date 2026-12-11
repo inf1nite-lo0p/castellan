@@ -9,10 +9,10 @@ deterministic), with the measurement that proves each one.
 ## The lab
 
 The game runs on Windows with an in-game agent (shc-bridge); a manager (shcman) relays commands.
-From WSL, in `/home/inf1nite-lo0p/inf1nite-lo0p/shc`:
+From WSL, in the repository's `trainer` folder:
 
 ```python
-import sys; sys.path.insert(0, "/home/inf1nite-lo0p/inf1nite-lo0p/shc")
+import sys; sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from mech.lab import Lab, save, TYPE_OF
 lab = Lab(PID)                          # PID: the game window your task names. Use ONLY that window.
 run = lab.game([(10, "build 51 112 264")], until=6000, every=20, units_every=500)
@@ -64,7 +64,7 @@ more wood, gold, food...), `command ID PARAMS...`.
 ## Rules
 
 1. Use only the game window your task names: other windows belong to other people measuring at
-   the same time. Do not open or close windows; never `kill`, never the manager's `build` command, never change files under `/mnt/c/Users/Mohammad/dev/shc-bridge`. If you need something
+   the same time. Do not open or close windows; never `kill`, never the manager's `build` command, never change files of the repository. If you need something
    the agent cannot do, say so in your report instead.
 2. Only offline games through the lab. Never multiplayer.
 3. Measure, do not guess. One change per experiment; compare against a control game. Use per-tick

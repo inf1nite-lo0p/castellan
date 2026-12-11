@@ -8,7 +8,7 @@ Town of fear_map.py (people 4 -> 58).
       stools, gallows) -> net -7; at tick 5010 one dungeon is deleted (net -6).
 Run: python3 mech/fear_holdout.py; writes mech/data/fear_holdout.json."""
 import sys, json, os
-sys.path.insert(0, "/home/inf1nite-lo0p/inf1nite-lo0p/shc")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from mech.fear_lib import *  # noqa
 from mech.fear_map import town, rows_of  # noqa
 

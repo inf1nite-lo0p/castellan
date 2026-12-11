@@ -2,7 +2,7 @@
     python3 mech/det_sep.py TAG "A1 A2 .." "B1 B2 .."   (dump names without .bin)"""
 import sys
 BASE = 5816320
-D = '/mnt/c/Users/Mohammad/AppData/Local/Temp/shcdet/'
+D = str(__import__("shcbot.local", fromlist=["x"]).win_temp() / "shcdet") + "/"
 A = [open(D + n + '.bin', 'rb').read() for n in sys.argv[1].split()]
 B = [open(D + n + '.bin', 'rb').read() for n in sys.argv[2].split()]
 L = len(A[0]); BL = 4096

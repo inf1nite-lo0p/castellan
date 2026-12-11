@@ -2,7 +2,7 @@
 tick 400; each game runs to tick U and reads the coverage fields (block+0x2B70 percent,
 +0x2B6C people not blessed) right after. Run: python3 mech/population_religion_curve.py [TYPE] [hovels] [woodcutters] [X Y] [step]"""
 import sys, json
-sys.path.insert(0, "/home/inf1nite-lo0p/inf1nite-lo0p/shc")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from mech.population_lib import *  # noqa
 from mech.population_religion import town, B  # noqa
 

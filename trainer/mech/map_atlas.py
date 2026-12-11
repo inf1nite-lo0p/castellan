@@ -22,7 +22,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "data")
 OUT = os.path.join(HERE, "..", "atlas", "mechanics")
 REG = "20-380_200-399_s1"
-WINPY = "/mnt/c/Users/Mohammad/AppData/Local/Programs/Python/Python312/python.exe"
+WINPY = __import__("shcbot.local", fromlist=["x"]).win_python()
 
 F_TREE, F_LINE, F_ROCK, F_STONE, F_IRON = 0x1000, 0x100000, 0x80, 0x20000, 0x80000
 F_BLOCK = F_TREE | F_LINE | F_ROCK | 0x100 | 0x400 | 0x2

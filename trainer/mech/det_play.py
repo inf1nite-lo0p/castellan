@@ -6,7 +6,7 @@ Plans are played in a shuffled order (REPEATS times each). One JSON line per gam
 gold, people, the fingerprint rows (`prints`), and the agent's `det` record when the build has it
 (trace of the first ticks, and the ticks where the ambient-effect list changed)."""
 import json, random, sys, time
-sys.path.insert(0, '/home/inf1nite-lo0p/inf1nite-lo0p/shc')
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from shctrain import evaluator as E
 from mech.det_lib import inject
 from shctrain import genome as G
@@ -17,7 +17,7 @@ G.commands = lambda g: [f"at {t} {c}" for t, c in g['steps']] if 'steps' in g el
 pid, tag, reps, out = int(sys.argv[1]), sys.argv[2], int(sys.argv[3]), sys.argv[4]
 names = sys.argv[5:]
 import os
-plans = json.load(open(os.environ.get('DET_PLANS', '/home/inf1nite-lo0p/inf1nite-lo0p/shc/mech/data/det_plans.json')))
+plans = json.load(open(os.environ.get('DET_PLANS') or (__import__("shcbot.local", fromlist=["x"]).data() / "runs/research/mech-data/det_plans.json")))
 if tag != '-':
     inject(pid, tag)
 w = E.Window(pid)

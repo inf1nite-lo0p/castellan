@@ -2,7 +2,7 @@
 when there are n people all 4 hovels are deleted (housing back to the keep's 10), so people/housing
 = n/10. Reads the crowding factor and whether anyone leaves. Run: python3 mech/population_crowding.py"""
 import sys, json
-sys.path.insert(0, "/home/inf1nite-lo0p/inf1nite-lo0p/shc")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from mech.population_lib import *  # noqa
 
 if __name__ == "__main__":

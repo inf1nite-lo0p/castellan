@@ -15,12 +15,12 @@ import subprocess
 import sys
 import time
 
-sys.path.insert(0, "/home/inf1nite-lo0p/inf1nite-lo0p/shc")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from bench import PRESET, SEED  # noqa: E402
 from shcbot import man  # noqa: E402
 
 BATCH = 200
-SHC = "/mnt/c/Users/Mohammad/dev/shc-bridge-econ/target/i686-pc-windows-msvc/release/shc.exe"
+SHC = str(__import__("shcbot.local", fromlist=["x"]).REPO / "target/i686-pc-windows-msvc/release/shc.exe")
 
 
 def a(pid, cmd, timeout=600):

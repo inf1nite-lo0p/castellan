@@ -170,6 +170,7 @@ You need Windows with WSL, your own copy of Stronghold Crusader 1.1, Rust, and P
 ```sh
 # In WSL, in the repository:
 tools/setup.sh --game "C:\path\to\Stronghold Crusader"   # writes local.env, then checks everything
+tools/setup.sh --install-map                              # copies the map into the game
 tools/build-agent.sh                                      # builds the bridge
 ```
 
@@ -198,6 +199,7 @@ console and replaying a game.
 | `console/` | The desktop app and the plan editor |
 | `tools/` | Setup, the game manager, build and deploy scripts |
 | `docs/` | How each part works, the training method, the history |
+| `maps/` | The community map every game is played on, with its credit note |
 | `legacy/` | Where the project started: a bot that played with the mouse and read the screen |
 
 Run data (every game, the networks) is not in the repository. It lives in a data folder named in
@@ -234,6 +236,8 @@ on.
 
 Stronghold Crusader is the work of Firefly Studios. This project is not affiliated with or
 endorsed by them, contains none of the game's files, and needs your own copy of the game to run.
+The map in [`maps/`](maps/) is a community map by another author and is not covered by the MIT
+licence; see the note there.
 The screenshots in this repository show the game and are included to illustrate the research.
 
 [^ppo]: J. Schulman, F. Wolski, P. Dhariwal, A. Radford, O. Klimov. *Proximal Policy Optimization Algorithms.* 2017. [arXiv:1707.06347](https://arxiv.org/abs/1707.06347) ([pdf](https://arxiv.org/pdf/1707.06347))

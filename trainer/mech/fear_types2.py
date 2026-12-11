@@ -4,7 +4,7 @@ snapshot 1 tick before and 2 ticks after each build, and the counts again 1500 t
 whether anything counts only later, e.g. ponds). Run: python3 mech/fear_types2.py
 Writes mech/data/fear_types2.json."""
 import sys, json, os
-sys.path.insert(0, "/home/inf1nite-lo0p/inf1nite-lo0p/shc")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from mech.fear_lib import *  # noqa
 
 TYPES = [160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 175, 176, 177, 180, 301, 302, 303, 304,

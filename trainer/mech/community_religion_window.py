@@ -2,7 +2,7 @@
 tick T, then polled at speed 50 for W ticks: real popularity (block+0xCE4), coverage (+0x2B70),
 people not blessed (+0x2B6C), people. Run: python3 mech/community_religion_window.py PID 7600 1600"""
 import sys
-sys.path.insert(0, "/home/inf1nite-lo0p/inf1nite-lo0p/shc")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 import mech.population_lib as PL
 from mech.population_religion import town
 PL.FIELDS["unbl"] = 0x2B6C

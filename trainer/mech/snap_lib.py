@@ -37,9 +37,10 @@ from shcbot import man                                              # noqa: E402
 from shctrain import evaluator as E                                 # noqa: E402
 from shctrain import genome as G                                    # noqa: E402
 
-WT = "/mnt/c/Users/Mohammad/dev/shc-bridge-snap"
+_L = __import__("shcbot.local", fromlist=["x"])
+WT = str(_L.ROOT)
 SHC = f"{WT}/target/i686-pc-windows-msvc/release/shc.exe"
-DLL = r"C:\Users\Mohammad\dev\shc-bridge-snap\target\i686-pc-windows-msvc\release\shc_agent.dll"
+DLL = _L.win(_L.REPO / "target/i686-pc-windows-msvc/release/shc_agent.dll")
 SLOT = 0
 
 

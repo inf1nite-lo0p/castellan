@@ -16,7 +16,7 @@ Snapshots `economy prices taxes campfire` on every month's tick + 1.
 import json
 import sys
 
-sys.path.insert(0, "/home/inf1nite-lo0p/inf1nite-lo0p/shc")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from mech.econ_lib import game  # noqa: E402
 
 BASE = [(50, "build 80 194 346"), (60, "build 54 212 300"), (70, "build 54 217 300"), (100, "build 77 212 334")]

@@ -2,7 +2,7 @@
 +cheese; +meat given with `pending`). Also no granary / empty granary.
 Run: python3 mech/population_rations.py"""
 import sys, json
-sys.path.insert(0, "/home/inf1nite-lo0p/inf1nite-lo0p/shc")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from mech.population_lib import *  # noqa
 
 if __name__ == "__main__":

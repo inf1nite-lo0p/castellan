@@ -1,7 +1,7 @@
 """savediff after one game played from a tick-1 save: which data-section words that hold heap
 addresses differ between the save and the end of the game. python3 mech/snap_diff.py PID [soundoff]"""
 import json, random, sys, time
-sys.path.insert(0, '/home/inf1nite-lo0p/inf1nite-lo0p/shc')
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from mech.snap_lib import SnapWindow
 from shctrain import genome as G, evaluator as E
 from shctrain.mutate import random_genome

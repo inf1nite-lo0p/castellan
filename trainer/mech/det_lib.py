@@ -13,11 +13,12 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from shcbot import man                                              # noqa: E402
 
-WT = "/mnt/c/Users/Mohammad/dev/shc-bridge-det"
+_L = __import__("shcbot.local", fromlist=["x"])
+WT = str(_L.ROOT)
 REL = f"{WT}/target/i686-pc-windows-msvc/release"
 SHC = f"{REL}/shc.exe"
-WREL = r"C:\Users\Mohammad\dev\shc-bridge-det\target\i686-pc-windows-msvc\release"
-DUMPS = "/mnt/c/Users/Mohammad/AppData/Local/Temp/shcdet"
+WREL = _L.win(_L.REPO / "target/i686-pc-windows-msvc/release")
+DUMPS = str(_L.win_temp() / "shcdet")
 STAMP = 0xD19F04
 
 
@@ -39,7 +40,7 @@ def inject(pid, tag, tries=20):
     """Load this worktree's agent (copied to det_TAG.dll, so the build is never locked) into `pid`,
     alone. tag "main": the main checkout's agent (shc-bridge/target/.../shc_agent.dll)."""
     if tag == "main":
-        dll = r"C:\Users\Mohammad\dev\shc-bridge\target\i686-pc-windows-msvc\release\shc_agent.dll"
+        dll = _L.win(_L.REPO / "target/i686-pc-windows-msvc/release/shc_agent.dll")
     else:
         dst = f"{REL}/det_{tag}.dll"
         if not os.path.exists(dst):

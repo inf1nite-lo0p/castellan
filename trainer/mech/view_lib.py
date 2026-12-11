@@ -23,8 +23,9 @@ EDGE_SITE = 0x00467BE8     # `jg +6` after GetCursorPos in the mouse poll (0x467
 EDGE_ON = bytes([0x7F, 0x06])
 EDGE_OFF = bytes([0xEB, 0x38])   # jmp 0x467C22: skip all four edge tests
 
-WINPY = "/mnt/c/Users/Mohammad/AppData/Local/Programs/Python/Python312/python.exe"
-WINHELPER = r"C:\Users\Mohammad\AppData\Local\Temp\shc_view_win.py"   # copy of mech/view_win.py
+_L = __import__("shcbot.local", fromlist=["x"])
+WINPY = _L.win_python()
+WINHELPER = _L.win(_L.win_temp() / "shc_view_win.py")   # copy of mech/view_win.py
 
 
 MAP_HALF = 199            # row r = x + y - 199 on a 400x400 map (screen grid of 400 rows x 200/201 cells)
@@ -45,7 +46,7 @@ def _helper():
     """Copy mech/view_win.py where Windows python can run it."""
     import os, shutil
     src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "view_win.py")
-    shutil.copy(src, "/mnt/c/Users/Mohammad/AppData/Local/Temp/shc_view_win.py")
+    shutil.copy(src, str(_L.win_temp() / "shc_view_win.py"))
 
 
 class View:
@@ -116,11 +117,11 @@ class View:
     def shot(self, path):
         """Screenshot of this window only (PrintWindow, works while it is off-screen); saves PNG."""
         from PIL import Image
-        raw = r"C:\Users\Mohammad\AppData\Local\Temp\shc_view_shot_%d.raw" % self.lab.pid
+        wsl = str(_L.win_temp() / ("shc_view_shot_%d.raw" % self.lab.pid))
+        raw = _L.win(wsl)
         _helper()
         out = subprocess.run([WINPY, WINHELPER, str(self.lab.pid), "shot", raw], capture_output=True, text=True, timeout=60)
         m = json.loads(out.stdout)
-        wsl = "/mnt/c/Users/Mohammad/AppData/Local/Temp/shc_view_shot_%d.raw" % self.lab.pid
         im = Image.frombuffer("RGBA", (m["w"], m["h"]), open(wsl, "rb").read(), "raw", "BGRA", 0, 1).convert("RGB")
         im.save(path)
         return im

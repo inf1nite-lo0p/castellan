@@ -44,7 +44,7 @@ from shctrain.space import Space
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RUNS = os.path.join(HERE, "..", "runs", "train")
-REPLAYS = "/mnt/c/Users/Mohammad/dev/shc-bridge/replays"
+REPLAYS = "/mnt/c/Users/YOU/dev/shc-bridge/replays"
 # How games start (evaluator.Window.start). Results of games started another way (the log's older
 # entries: the usual start, not quite repeatable) are history only: they are not in the archive.
 START = "snapshot"

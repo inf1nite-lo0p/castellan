@@ -15,7 +15,7 @@ The game runs on Windows, so the bot has to run on Windows Python.
 
 ```powershell
 winget install Python.Python.3.12        # once; then open a NEW PowerShell
-cd \\wsl.localhost\dev\home\inf1nite-lo0p\inf1nite-lo0p\shc
+cd \\wsl.localhost\DISTRO\path\to\data
 py -m pip install -r requirements.txt
 ```
 

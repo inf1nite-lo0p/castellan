@@ -1,7 +1,7 @@
 """Does a game loaded from the tick-0 save (SnapWindow0) end as the usual lobby start does
 (LobbyWindow), plan by plan? python3 mech/snap_match.py N PID... (plans split over the windows)"""
 import json, random, sys, threading
-sys.path.insert(0, '/home/inf1nite-lo0p/inf1nite-lo0p/shc')
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from mech.snap_lib import SnapWindow0, LobbyWindow
 from mech.snap_soak import plans
 n = int(sys.argv[1]); pids = [int(p) for p in sys.argv[2:]]

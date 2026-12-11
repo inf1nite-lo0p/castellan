@@ -11,7 +11,8 @@ never written), so the agent can `peek` them instead.
 import struct
 import sys
 
-EXE = "/mnt/c/Users/Mohammad/Desktop/Stronghold Crusader V1.1/Stronghold Crusader.exe"
+_L = __import__("shcbot.local", fromlist=["x"])
+EXE = _L.wsl(_L.need("SHC_GAME_DIR")) + "/Stronghold Crusader.exe"
 
 BARRACKS_GOLD = 0x652598      # i32 per unit type: barracks troops 22..28 (0x463BD0, 0x527B10)
 OTHER_GOLD = 0x652500         # i32 per unit type: the merc post check's table (0x463F10)

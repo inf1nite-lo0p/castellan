@@ -2,7 +2,7 @@
 1 bad things (placed at tick 300), snapshots every tick to 1100 (people pass 16 near tick 925).
 Run: python3 mech/fear_timing.py  -> prints the ticks where people, good, fear, work speed change."""
 import sys, json, os
-sys.path.insert(0, "/home/inf1nite-lo0p/inf1nite-lo0p/shc")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from mech.fear_lib import *  # noqa
 from mech.fear_map import town, things, rows_of  # noqa
 

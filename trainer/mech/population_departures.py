@@ -2,7 +2,7 @@
 the 10 starting people and 3 hovels; people timed per tick for DUR ticks.
 Run: python3 mech/population_departures.py DUR P [P ...]"""
 import sys, json
-sys.path.insert(0, "/home/inf1nite-lo0p/inf1nite-lo0p/shc")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from mech.population_lib import *  # noqa
 from mech.population_arrivals3 import drive, pop_track  # noqa
 

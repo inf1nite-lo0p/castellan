@@ -2,7 +2,7 @@
 python3 mech/snap_speed.py N PID...  (each window: N lobby games, then N snapshot games, on the
 soak's plans 0..N-1 shifted per window); prints per-window means and whether results agree."""
 import json, sys, threading, time
-sys.path.insert(0, '/home/inf1nite-lo0p/inf1nite-lo0p/shc')
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from mech.snap_lib import LobbyWindow, SnapWindow0
 from mech.snap_soak import plans
 n = int(sys.argv[1]); pids = [int(p) for p in sys.argv[2:]]

@@ -2,7 +2,7 @@
 hovels (25 people), read the new building kind, its name (text group 78 via `costs`), the gold it
 cost and every popularity factor 1,000 ticks later. Run: python3 mech/population_types.py"""
 import sys, json
-sys.path.insert(0, "/home/inf1nite-lo0p/inf1nite-lo0p/shc")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from mech.population_lib import *  # noqa
 from mech.population_religion import town  # noqa
 

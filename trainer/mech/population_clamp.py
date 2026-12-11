@@ -2,7 +2,7 @@
 (2) per-tick window around tick 2000 in a falling game: on which tick does P change?
 Run: python3 mech/population_clamp.py"""
 import sys
-sys.path.insert(0, "/home/inf1nite-lo0p/inf1nite-lo0p/shc")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from mech.population_lib import *  # noqa
 
 if __name__ == "__main__":

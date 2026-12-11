@@ -12,7 +12,7 @@ Snapshots `things economy campfire timeline` every 2,000 ticks to 20,000.
 import json
 import sys
 
-sys.path.insert(0, "/home/inf1nite-lo0p/inf1nite-lo0p/shc")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from mech.econ_lib import game  # noqa: E402
 from mech.econ_re import town  # noqa: E402
 

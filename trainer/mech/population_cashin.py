@@ -2,7 +2,7 @@
 tax 11 + rations 0 at tick 2401. People and gold per month afterwards, checked against the model
 (population_model.simulate). Run: python3 mech/population_cashin.py"""
 import sys, json
-sys.path.insert(0, "/home/inf1nite-lo0p/inf1nite-lo0p/shc")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from mech.population_lib import *  # noqa
 from mech.population_model import compare  # noqa
 from mech.population_tax_accrual import tg  # noqa

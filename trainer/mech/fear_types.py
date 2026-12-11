@@ -4,7 +4,7 @@ building record (kind), the gold it took, and the game's good/bad-thing counters
 +0x2A5C via `popularity`). Run: python3 mech/fear_types.py [PID]
 Writes mech/data/fear_types.json."""
 import sys, json, os
-sys.path.insert(0, "/home/inf1nite-lo0p/inf1nite-lo0p/shc")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from mech.fear_lib import *  # noqa
 
 CANDIDATES = ([160, 163, 166, 169, 175, 176, 177, 180] + list(range(248, 261)) + list(range(270, 287))

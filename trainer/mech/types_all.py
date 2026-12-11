@@ -1,7 +1,7 @@
 """Every building type the game accepts: what it is (kind, name, cost, workers), by placing one of each
 in a game with plenty of goods. Writes atlas/mechanics/types_all.json.   python3 mech/types_all.py PID"""
 import sys, json, time
-sys.path.insert(0, "/home/inf1nite-lo0p/inf1nite-lo0p/shc")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from shcbot import man
 from shctrain import scan_map as S
 pid = int(sys.argv[1])

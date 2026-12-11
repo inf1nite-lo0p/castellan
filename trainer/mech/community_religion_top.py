@@ -4,7 +4,7 @@ popularity (block+0xCE4), coverage (+0x2B70), unblessed (+0x2B6C), people; the a
 from the snapshot of the tick before. Game total per step = dP / 25."""
 import sys, json
 
-sys.path.insert(0, "/home/inf1nite-lo0p/inf1nite-lo0p/shc")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from mech.population_lib import Lab, block, TICK
 from mech.population_religion import town
 pid = int(sys.argv[1]); U = int(sys.argv[2]); tax = int(sys.argv[3]) if len(sys.argv) > 3 else 3

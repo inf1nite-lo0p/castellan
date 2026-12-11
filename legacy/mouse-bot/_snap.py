@@ -1,5 +1,5 @@
 import sys
-sys.path.insert(0, r'\\wsl.localhost\dev\home\inf1nite-lo0p\inf1nite-lo0p\shc')
+sys.path.insert(0, r'\\wsl.localhost\DISTRO\path\to\data')
 import memscan as m
 pid=int(sys.argv[1]); out=sys.argv[2]
 ph=m.k32.OpenProcess(0x410, False, pid)

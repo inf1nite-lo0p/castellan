@@ -12,7 +12,7 @@ all at fear level +3 (or as named), snapshots with units every 20 ticks to 20000
   bad5_far    -5 via gibbets far west, seed 7 (are negative levels seed-independent?)
 Run: python3 mech/fear_breaks.py [NAME ...]; writes mech/data/fear_breaks_NAME.json."""
 import sys, json, os
-sys.path.insert(0, "/home/inf1nite-lo0p/inf1nite-lo0p/shc")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from mech.fear_lib import *  # noqa
 from mech.fear_work import TOWNS, WATCH_KINDS, tracks  # noqa
 

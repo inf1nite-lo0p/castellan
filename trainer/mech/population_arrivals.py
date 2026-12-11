@@ -4,7 +4,7 @@ from the 200-tick popularity rule (see population.md). Housing: 4 hovels (42 pla
 (-8) and a chosen tax (argv[1], default none) set the popularity slope.
 Run: python3 mech/population_arrivals.py [TAX] [UNTIL]"""
 import sys, json
-sys.path.insert(0, "/home/inf1nite-lo0p/inf1nite-lo0p/shc")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from mech.population_lib import *  # noqa
 
 

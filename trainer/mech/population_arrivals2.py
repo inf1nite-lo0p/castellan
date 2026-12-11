@@ -5,7 +5,7 @@ goes to none and a granary (bread arrives from pending) and 3 hovels are built (
 popularity nearly constant) and the arrivals are timed per tick.
 Run: python3 mech/population_arrivals2.py P [P ...]"""
 import sys, json
-sys.path.insert(0, "/home/inf1nite-lo0p/inf1nite-lo0p/shc")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from mech.population_lib import *  # noqa
 from mech.population_arrivals import pop_track  # noqa
 

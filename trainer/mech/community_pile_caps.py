@@ -2,7 +2,7 @@
 first, a marketplace, then buy 20 lots (100) of each good in turn; read every pile record's
 good (+0x1A0), held (+0x198) and cap (+0x19C)."""
 import sys, time
-sys.path.insert(0, "/home/inf1nite-lo0p/inf1nite-lo0p/shc")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from mech.lab import Lab
 BLD, STRIDE = 0x01A49AD8, 0x32C
 lab = Lab(int(sys.argv[1]))

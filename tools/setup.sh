@@ -3,6 +3,7 @@
 #
 #   tools/setup.sh --game "C:\Games\Stronghold Crusader" [--data ~/castellan-data]
 #   tools/setup.sh --check          # only the checks, with what is already in local.env
+#   tools/setup.sh --install-map    # also copy the map (maps/) into the game's maps folder
 #
 # Run it in WSL, from anywhere. It finds the rest itself: the Windows temp folder (the game
 # manager's queue), a Windows Python, and how Windows sees the data folder. Nothing is installed
@@ -10,13 +11,14 @@
 set -u
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 ENV="$HERE/local.env"
-GAME="" DATA="" CHECK=0
+GAME="" DATA="" CHECK=0 INSTALL_MAP=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --game) GAME="$2"; shift 2 ;;
     --data) DATA="$2"; shift 2 ;;
     --check) CHECK=1; shift ;;
-    -h|--help) sed -n 2,10p "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --install-map) INSTALL_MAP=1; CHECK=1; shift ;;
+    -h|--help) sed -n 2,11p "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown argument: $1 (see --help)"; exit 2 ;;
   esac
 done
@@ -53,6 +55,9 @@ have() { [ "$1" ] && say ok "$2" || say no "$2" "${3:-}"; }
 echo "Checks:"
 G="$(get SHC_GAME_DIR)"; GW="$(wslpath "$G" 2>/dev/null)"
 have "$([ -f "$GW/Stronghold Crusader.exe" ] && echo 1)" "the game: $G" "SHC_GAME_DIR must be the folder that holds 'Stronghold Crusader.exe' (version 1.1)"
+MAP="aw lub watchers.map"
+if [ "$INSTALL_MAP" = 1 ] && [ -d "$GW/maps" ] && [ ! -f "$GW/maps/$MAP" ]; then cp "$HERE/maps/$MAP" "$GW/maps/" && echo "  copied the map into the game's maps folder"; fi
+have "$([ -f "$GW/maps/$MAP" ] && echo 1)" "the map is in the game's maps folder" "tools/setup.sh --install-map   (copies maps/$MAP there)"
 D="$(get SHC_DATA)"
 have "$([ -d "$D/runs/train" ] && echo 1)" "the data folder: $D" "tools/setup.sh --data FOLDER makes it"
 CARGO="$(command -v cargo.exe || echo "$(wslpath "$(win 'echo %USERPROFILE%')" 2>/dev/null)/.cargo/bin/cargo.exe")"

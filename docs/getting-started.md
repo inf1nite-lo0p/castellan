@@ -23,6 +23,9 @@ Everything that differs between PCs is in one untracked file, `local.env`. A scr
 tools/setup.sh --game "C:\Games\Stronghold Crusader" --data ~/castellan-data
 ```
 
+`tools/setup.sh --install-map` then copies the project's map (a community map, in `maps/`) into
+the game's `maps` folder.
+
 It finds the Windows temp folder, a Windows Python and the WSL path of the data folder itself,
 then runs a list of checks and says how to fix each thing that is missing. Run
 `tools/setup.sh --check` again whenever something does not work. `local.example.env` explains

@@ -1,10 +1,10 @@
 """Play a plan N times dumping the data section at given ticks (tags r{i}_t{T}); for finding
 what the raw fingerprint sees.   python3 mech/det_rawdump.py PID PLAN N TICK..."""
 import sys, json
-sys.path.insert(0, '/home/inf1nite-lo0p/inf1nite-lo0p/shc')
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from shctrain import evaluator as E, genome as G
 pid, plan, n, ticks = int(sys.argv[1]), sys.argv[2], int(sys.argv[3]), [int(t) for t in sys.argv[4:]]
-g = json.load(open('/home/inf1nite-lo0p/inf1nite-lo0p/shc/mech/data/det_plans.json'))[plan]['genome']
+g = json.load(open(__import__("shcbot.local", fromlist=["x"]).data() / "runs/research/mech-data/det_plans.json"))[plan]['genome']
 w = E.Window(pid); orig = G.commands
 _many = w.many
 def _keep(c):

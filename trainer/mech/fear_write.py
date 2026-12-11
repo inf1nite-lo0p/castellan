@@ -1,7 +1,7 @@
 """Write atlas/mechanics/fear.json from the measurements in mech/data/fear_*.json.
 Run: python3 mech/fear_write.py"""
 import sys, json, os
-sys.path.insert(0, "/home/inf1nite-lo0p/inf1nite-lo0p/shc")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from mech.lab import save  # noqa
 from mech.fear_work_analyse import bursts, load  # noqa
 

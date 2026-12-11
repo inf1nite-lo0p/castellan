@@ -4,7 +4,7 @@ granary: +0.25 per step) while 3 hovels are built, and the arrivals are timed pe
 Every arrival interval is reported with the popularity over it (popularity is reconstructed exactly
 from the per-tick factor snapshots). Run: python3 mech/population_arrivals3.py P [P ...]"""
 import sys, json
-sys.path.insert(0, "/home/inf1nite-lo0p/inf1nite-lo0p/shc")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from mech.population_lib import *  # noqa
 
 DEC = {3: 7, 4: 10, 5: 12, 6: 14, 7: 16, 8: 20, 9: 24, 10: 28, 11: 32}  # -(tax factor + no food) per month

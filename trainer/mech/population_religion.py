@@ -4,7 +4,7 @@ priest units. Optional argv: extra hovels+woodcutters for more people.
 Run: python3 mech/population_religion.py"""
 import sys, json
 from collections import Counter
-sys.path.insert(0, "/home/inf1nite-lo0p/inf1nite-lo0p/shc")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from mech.population_lib import *  # noqa
 
 B = block(1)

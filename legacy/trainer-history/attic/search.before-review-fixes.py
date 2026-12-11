@@ -44,7 +44,7 @@ from shctrain.space import Space
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RUNS = os.path.join(HERE, "..", "runs", "train")
-REPLAYS = "/mnt/c/Users/Mohammad/dev/shc-bridge/replays"
+REPLAYS = "/mnt/c/Users/YOU/dev/shc-bridge/replays"
 PEOPLE_STEPS = [5, 10, 15, 20, 25, 30, 40, 50, 60, 80, 100, 125, 150, 200, 250, 300, 400]
 
 

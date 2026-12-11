@@ -2,7 +2,7 @@
 python3 mech/snap_prints.py PID K... : for each soak plan K, lobby twice and snapshot twice in
 window PID; prints the first differing fingerprint (tick, column) between each pair."""
 import json, sys
-sys.path.insert(0, '/home/inf1nite-lo0p/inf1nite-lo0p/shc')
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from mech.snap_lib import LobbyWindow, SnapWindow0
 from mech.snap_soak import plans
 pid = int(sys.argv[1]); ks = [int(k) for k in sys.argv[2:]]; pool = plans()

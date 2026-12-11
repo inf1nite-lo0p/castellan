@@ -1,7 +1,7 @@
 """Play the trivial plan N times in one window; per game the creation counter (stamp) around every
 tick of the start (agent `det`), printed where games differ.   python3 mech/det_trace.py PID N"""
 import sys, random, json
-sys.path.insert(0, '/home/inf1nite-lo0p/inf1nite-lo0p/shc')
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from shctrain import evaluator as E, mutate as M
 from shctrain.space import Space
 from mech.det_lib import inject

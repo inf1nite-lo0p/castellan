@@ -13,7 +13,7 @@ must fit in a few seconds of game: restart a new game per window.
 import sys
 import time
 
-sys.path.insert(0, "/home/inf1nite-lo0p/inf1nite-lo0p/shc")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from mech.lab import Lab, Run, LabError  # noqa: E402
 
 PID = 12600

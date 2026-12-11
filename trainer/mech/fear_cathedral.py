@@ -4,7 +4,7 @@ the priest units (kind 33) every 20 ticks and the coverage fields every 500 tick
 With env WOOD=N the town also has N woodcutter huts (workers walking about).
 Run: python3 mech/fear_cathedral.py [TYPE ...]; writes mech/data/fear_cathedral_TYPE[_wN].json."""
 import sys, json, os
-sys.path.insert(0, "/home/inf1nite-lo0p/inf1nite-lo0p/shc")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from mech.fear_lib import *  # noqa
 from mech.population_religion import town  # noqa
 from mech.fear_work import tracks  # noqa

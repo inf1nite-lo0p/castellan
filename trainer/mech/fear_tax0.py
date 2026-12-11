@@ -7,7 +7,7 @@ Keep-only town (people <= 10), no granary (food -8). Tax set at tick T_TAX. Vari
 Real popularity (block+0x990) is read right after tick 3250 and the gold changes are listed.
 Run: python3 mech/fear_tax0.py; writes mech/data/fear_tax0.json."""
 import sys, json, os
-sys.path.insert(0, "/home/inf1nite-lo0p/inf1nite-lo0p/shc")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from mech.fear_lib import *  # noqa
 
 VARIANTS = {"start": ([], 2), "late": ([], 1000), "rich": ([(2, "pending 1 gold 20000")], 2),

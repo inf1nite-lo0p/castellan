@@ -12,7 +12,7 @@ Rules (per player, per tick):
   people never fall below 4 by leaving.
 """
 import sys
-sys.path.insert(0, "/home/inf1nite-lo0p/inf1nite-lo0p/shc")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from mech.population_lib import *  # noqa
 
 RATE = [-4, -3, -2.5, -2, -1.5, -1.5, -1, -1, -.5, -.5, 5, 6, 7, 8, 10, 12, 14, 16, 18, 20, 20]

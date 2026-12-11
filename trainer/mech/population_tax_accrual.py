@@ -2,7 +2,7 @@
 at ticks 1600 and 2400, for several levels and growth patterns. Compares hypotheses.
 Run: python3 mech/population_tax_accrual.py"""
 import sys, json, math
-sys.path.insert(0, "/home/inf1nite-lo0p/inf1nite-lo0p/shc")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from mech.population_lib import *  # noqa
 
 RATE = {0: -1.0, 1: -0.8, 2: -0.6, 3: 0, 4: 0.6, 5: 0.8, 6: 1.0, 7: 1.2, 8: 1.4, 9: 1.6, 10: 1.8, 11: 2.0}

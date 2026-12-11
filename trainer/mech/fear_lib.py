@@ -7,7 +7,7 @@ The real popularity is block+0x990 in 1/100 points (population.md).
 import os
 import sys
 
-sys.path.insert(0, "/home/inf1nite-lo0p/inf1nite-lo0p/shc")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from mech.population_lib import Lab, Run, LabError, rgame, block, TICK  # noqa: E402,F401
 
 PID = 28596

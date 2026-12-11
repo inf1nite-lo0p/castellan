@@ -1,6 +1,6 @@
 """Writes atlas/mechanics/population.json (the facts measured by mech/population_*.py)."""
 import sys, math
-sys.path.insert(0, "/home/inf1nite-lo0p/inf1nite-lo0p/shc")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from mech.lab import save  # noqa
 from mech.population_model import RATE  # noqa
 

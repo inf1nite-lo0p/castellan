@@ -19,10 +19,11 @@ sys.path.insert(0, ROOT)
 from shcbot import man                                              # noqa: E402
 from mech.det_lib import unload_all                                 # noqa: E402
 
-WT = "/mnt/c/Users/Mohammad/dev/shc-bridge-det2"
+_L = __import__("shcbot.local", fromlist=["x"])
+WT = str(_L.ROOT)
 REL = f"{WT}/target-dev/i686-pc-windows-msvc/release"
 SHC = f"{REL}/shc.exe"
-WREL = r"C:\Users\Mohammad\dev\shc-bridge-det2\target-dev\i686-pc-windows-msvc\release"
+WREL = _L.win(_L.REPO / "target-dev/i686-pc-windows-msvc/release")
 CACHE = os.path.join(ROOT, "mech", "data", "det2_logged.json")
 NAMES = ("goods", "buildings", "units", "raw")
 

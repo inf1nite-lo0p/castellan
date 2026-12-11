@@ -3,7 +3,7 @@
 Everything below is run from WSL unless it says Windows.
 
 1. Start the game manager (Windows; it keeps itself running):
-   `powershell.exe -NoProfile -Command "Start-Process cmd.exe -ArgumentList '/c','C:\Users\Mohammad\dev\shc-bridge\tools\shcman-loop.cmd' -WindowStyle Minimized"`
+   `powershell.exe -NoProfile -Command "Start-Process cmd.exe -ArgumentList '/c','%USERPROFILE%\dev\shc-bridge\tools\shcman-loop.cmd' -WindowStyle Minimized"`
    Check: `cd trainer && python3 -c "from shcbot import man; print(man.call('ping', 10))"`
 2. Open game windows (8 on the fast threads 15..8; a 9th slot, on a slow core, is kept for watching a replay):
    `python3 -c "from shcbot import man; print(man.call('launch 8', 900))"`

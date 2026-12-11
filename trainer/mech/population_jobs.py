@@ -3,7 +3,7 @@ at J + 24? Also: how long after a woodcutter is placed does a worker (unit kind 
 Run: python3 mech/population_jobs.py"""
 import sys, json
 from collections import Counter
-sys.path.insert(0, "/home/inf1nite-lo0p/inf1nite-lo0p/shc")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from mech.population_lib import *  # noqa
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@
 chosen number of people are there at the month end (tick 1600); the tax is set at 801. The payment
 is the jump of gold + gold still pending at the month tick. Run: python3 mech/population_tax_people.py"""
 import sys, json
-sys.path.insert(0, "/home/inf1nite-lo0p/inf1nite-lo0p/shc")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from mech.population_lib import *  # noqa
 
 

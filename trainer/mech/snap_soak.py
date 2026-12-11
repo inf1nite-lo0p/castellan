@@ -14,7 +14,7 @@ import sys
 import threading
 import time
 
-sys.path.insert(0, '/home/inf1nite-lo0p/inf1nite-lo0p/shc')
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from mech.snap_lib import SnapWindow, SnapWindow0, inject       # noqa: E402
 from shcbot import man                                          # noqa: E402
 from shctrain import evaluator as E                             # noqa: E402
@@ -58,7 +58,7 @@ def plans():
     sp = Space()
     out = [random_genome(random.Random(i), sp) for i in range(1, 101)]
     try:
-        lines = open('/home/inf1nite-lo0p/inf1nite-lo0p/shc/runs/train/econ2/games.jsonl').readlines()[-5000:]
+        lines = open(__import__("shcbot.local", fromlist=["x"]).data() / "runs/train/econ2/games.jsonl").readlines()[-5000:]
         out += [json.loads(line)['genome'] for line in random.Random(7).sample(lines, 100)]
     except OSError:
         pass

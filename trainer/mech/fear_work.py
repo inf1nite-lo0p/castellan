@@ -10,7 +10,7 @@ Tax 1 (bribe) with 5000 gold keeps popularity up at every level. Snapshots every
 units to UNTIL. Run: python3 mech/fear_work.py [WQ|P] [F ...]
 Writes mech/data/fear_work_{town}_{F}.json: goods changes and the tracks of the workers."""
 import sys, json, os
-sys.path.insert(0, "/home/inf1nite-lo0p/inf1nite-lo0p/shc")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from mech.fear_lib import *  # noqa
 from mech.fear_map import things  # noqa
 

@@ -9,7 +9,7 @@ import json
 import sys
 import time
 
-sys.path.insert(0, "/home/inf1nite-lo0p/inf1nite-lo0p/shc")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from mech.econ_lib import load  # noqa: E402
 from shctrain import evaluator as E  # noqa: E402
 

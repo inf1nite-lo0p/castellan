@@ -33,7 +33,7 @@ def plans():
     out = {f"econ3_{i}": {"genome": L[i]["genome"], "prints": L[i]["prints"], "log": [L[i]["gold"], L[i]["people"]]} for i in IDS}
     dp = json.load(open(os.path.join(os.path.dirname(__file__), "data", "det_plans.json")))
     out["replay_46667"] = {"genome": dp["replay_46667"]["genome"], "prints": None, "log": None}
-    h = json.load(open("/home/inf1nite-lo0p/inf1nite-lo0p/shc/runs/bot/human-play-2-13017g.json"))
+    h = json.load(open(__import__("shcbot.local", fromlist=["x"]).data() / "runs/bot/human-play-2-13017g.json"))
     steps = [[s["tick"], s["cmd"]] for s in h["plan"] if s["cmd"] not in E.RULES]
     out["human_13017"] = {"genome": {"steps": steps}, "prints": None, "log": h["score"]}
     return out

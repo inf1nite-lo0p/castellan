@@ -5,7 +5,7 @@ placed at tick 300. Snapshot every 25 ticks to 8000: people (scribe's count), go
 level and work speed as the game holds them. Run: python3 mech/fear_map.py
 Writes mech/data/fear_map.json: {"G,B": [[tick, people, good, bad, fear, work_speed], ...]}."""
 import sys, json, os
-sys.path.insert(0, "/home/inf1nite-lo0p/inf1nite-lo0p/shc")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from mech.fear_lib import *  # noqa
 
 CONFIGS = [(3, 0), (6, 0), (12, 0), (24, 0), (0, 3), (0, 6), (0, 12), (0, 24), (8, 3), (3, 8), (5, 5), (10, 1)]

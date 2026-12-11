@@ -1,6 +1,6 @@
 """A few snapshot-start games in one window: timing and repeatability. python3 mech/snap_try.py PID N"""
 import random, sys, time
-sys.path.insert(0, '/home/inf1nite-lo0p/inf1nite-lo0p/shc')
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from mech.snap_lib import SnapWindow
 from shctrain.mutate import random_genome
 from shctrain.space import Space

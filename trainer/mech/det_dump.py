@@ -1,7 +1,7 @@
 """Play the trivial plan N times, dumping the data section at given ticks; find where every stamp
 of the start went.   python3 mech/det_dump.py PID N TICK...   (dumps: %TEMP%/shcdet/g{i}_t{T}.bin)"""
 import sys, random, json
-sys.path.insert(0, '/home/inf1nite-lo0p/inf1nite-lo0p/shc')
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from shctrain import evaluator as E, genome as G, mutate as M
 from shctrain.space import Space
 from mech.det_lib import inject

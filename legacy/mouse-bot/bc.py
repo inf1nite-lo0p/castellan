@@ -11,7 +11,7 @@ import time
 import uuid
 from pathlib import Path
 
-QUEUE = Path(os.environ.get("SHC_BRIDGE_QUEUE", "/mnt/c/Users/Mohammad/AppData/Local/Temp/shcbridge"))
+QUEUE = Path(os.environ.get("SHC_BRIDGE_QUEUE", "/mnt/c/Users/YOU/AppData/Local/Temp/shcbridge"))
 
 
 def send(cmds, timeout=60):

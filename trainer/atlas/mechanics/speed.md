@@ -95,13 +95,13 @@ starts side by side, with training stopped.
 
 ## Snapshot starts made stable (2026-12-09, second try; branch `snap-start` of shc-bridge)
 
-Worktree `C:\Users\Mohammad\dev\shc-bridge-snap`, branch `snap-start` (rebased on main a197533).
+A separate worktree (since removed), branch `snap-start` (rebased on main a197533).
 Test scripts: `mech/snap_lib.py` (SnapWindow0, `inject`, the exact call order in its docstring),
 `mech/snap_soak.py`, `mech/snap_speed.py`, `mech/snap_match.py`, `mech/snap_history.py`.
 
 ### Cause of the crashes
 
-Read from the crash dumps (C:\Users\Mohammad\AppData\Local\CrashDumps):
+Read from the crash dumps (`%LOCALAPPDATA%\CrashDumps`):
 
 - The sound object at **0x15100C8** (0x328C bytes, inside the data section) holds the Miles
   (Mss32.dll) handles: 5 stream slots at +0xC, 32 sample handles at +0x190, a streamed sample's

@@ -3,7 +3,7 @@ baker: a bakery with no flour anywhere: does its baker vanish?
 fletcher: fletcher + armoury: after leaving a weapon at the armoury, where does he go next?
 apple: orchard alone vs orchard with a hovel at its top-left corner: apples delivered."""
 import sys, json, math
-sys.path.insert(0, "/home/inf1nite-lo0p/inf1nite-lo0p/shc")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from mech.lab import Lab
 lab = Lab(int(sys.argv[1])); what = sys.argv[2]
 out = {}

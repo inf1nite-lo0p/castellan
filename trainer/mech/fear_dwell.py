@@ -4,7 +4,7 @@ first break follows his first delivery, ~6300). Prints the woodcutter's stays fr
 the tick he is back at his hut. Run: python3 mech/fear_dwell.py [F ...]
 Writes mech/data/fear_dwell_F.json."""
 import sys, json, os
-sys.path.insert(0, "/home/inf1nite-lo0p/inf1nite-lo0p/shc")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from mech.fear_lib import *  # noqa
 from mech.fear_work import TOWNS, tracks  # noqa
 from mech.fear_breaks_analyse import stays  # noqa

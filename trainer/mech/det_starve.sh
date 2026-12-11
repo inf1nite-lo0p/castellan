@@ -3,7 +3,7 @@
 # one core (affinity re-set every 0.5 s, the manager re-pins within ~3 s), with steady on or off.
 #   mech/det_starve.sh PID_A PID_B PLAN REPEATS OUTDIR
 A=$1; B=$2; PLAN=$3; N=$4; OUT=$5
-cd /home/inf1nite-lo0p/inf1nite-lo0p/shc
+cd "$(dirname "$0")/.."
 run() { # tag steady starve
   local hog=""
   if [ "$3" = 1 ]; then

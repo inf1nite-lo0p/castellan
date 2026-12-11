@@ -2,7 +2,7 @@
 trunc(rate[level] * (people at the month's 4 ticks t % 200 == 0, ending with the pay tick) / 4).
 Run: python3 mech/population_tax_check.py"""
 import sys, math, json
-sys.path.insert(0, "/home/inf1nite-lo0p/inf1nite-lo0p/shc")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from mech.population_lib import *  # noqa
 from mech.population_tax_accrual import RATE, tg  # noqa
 

@@ -1,7 +1,7 @@
 """Lobby-start games (evaluator.Window, as the trainer plays now) in several windows at once:
 seconds per game and results. python3 mech/snap_base.py N PID..."""
 import random, sys, time, threading, json
-sys.path.insert(0, '/home/inf1nite-lo0p/inf1nite-lo0p/shc')
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from shctrain import evaluator as E
 from mech.snap_lib import LobbyWindow
 from shctrain.mutate import random_genome

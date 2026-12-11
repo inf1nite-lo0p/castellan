@@ -1,7 +1,7 @@
 """Like det_dump, plus a dump in the lobby right before `restart` (tag ..._lobby).
     python3 mech/det_dump2.py PID N TICK..."""
 import sys, random, json
-sys.path.insert(0, '/home/inf1nite-lo0p/inf1nite-lo0p/shc')
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from shctrain import evaluator as E, genome as G, mutate as M
 from shctrain.space import Space
 from mech.det_lib import inject

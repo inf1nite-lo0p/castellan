@@ -6,10 +6,12 @@ of the same name in the environment wins over the file, so one run can differ wi
 
 Standard library only: the game manager (Windows Python) and the trainer (WSL) both read it.
 """
+from pathlib import Path
 import os
 
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 FILE = os.path.join(ROOT, "local.env")
+REPO = Path(ROOT)          # the same, as a Path
 
 # Every setting there is: its name and what it is. (A name not listed here is a mistake.)
 SETTINGS = {
@@ -54,3 +56,39 @@ def need(name):
         raise SystemExit(f"{name} is not set: {SETTINGS[name]}. Run tools/setup.sh, or put a line "
                          f"{name}=... in {FILE} (see local.example.env)")
     return v
+
+
+# --- paths on the other side (WSL <-> Windows), for scripts that start Windows programs ---
+
+def wsl(path):
+    """A Windows path as WSL sees it: C:\\x\\y -> /mnt/c/x/y (anything else is returned as it is)."""
+    p = str(path)
+    if len(p) > 2 and p[1] == ":" and p[2] in "\\/":
+        return "/mnt/" + p[0].lower() + p[2:].replace("\\", "/")
+    return p
+
+
+def win(path):
+    """A WSL path as Windows sees it: /mnt/c/x/y -> C:\\x\\y; other Linux paths through `wslpath -w`."""
+    p = str(path)
+    if p.startswith("/mnt/") and len(p) > 6 and p[6] == "/":
+        return p[5].upper() + ":" + p[6:].replace("/", "\\")
+    if p.startswith("/"):
+        import subprocess
+        return subprocess.run(["wslpath", "-w", p], capture_output=True, text=True).stdout.strip() or p
+    return p
+
+
+def data():
+    """The data folder (SHC_DATA)."""
+    return Path(need("SHC_DATA"))
+
+
+def win_temp():
+    """Windows' temp folder as WSL sees it: where the manager's queue folder is."""
+    return Path(need("SHCMAN_QUEUE")).parent
+
+
+def win_python():
+    """The Windows Python (PYTHON), as a path WSL can start."""
+    return wsl(need("PYTHON"))

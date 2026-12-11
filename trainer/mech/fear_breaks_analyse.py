@@ -1,7 +1,7 @@
 """Analyse fear_breaks_*.json: deliveries, and for the woodcutter (kind 3) and ox (kind 8) every
 stay of >= 60 ticks at one tile (tick, ticks, x, y). Run: python3 mech/fear_breaks_analyse.py NAME..."""
 import json, os, sys
-sys.path.insert(0, "/home/inf1nite-lo0p/inf1nite-lo0p/shc")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from mech.fear_work_analyse import bursts  # noqa
 
 HERE = os.path.dirname(os.path.abspath(__file__))

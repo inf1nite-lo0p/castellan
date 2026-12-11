@@ -5,7 +5,7 @@ Read the real popularity (block+0x990, 1/100 points) right after tick 2050, and 
 rule P += 25*total every 200 ticks with total = sum of the scribe's factors (fear included).
 Run: python3 mech/fear_popularity.py"""
 import sys, json, os
-sys.path.insert(0, "/home/inf1nite-lo0p/inf1nite-lo0p/shc")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from mech.fear_lib import *  # noqa
 from mech.fear_map import things  # noqa
 

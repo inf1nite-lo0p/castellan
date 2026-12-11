@@ -2,7 +2,7 @@
 population_arrivals3), then tax 5 (-4) + extra rations (+4) + granary = total 0, so P stays put.
 Run: python3 mech/population_departures2.py DUR P [P ...]"""
 import sys, json, os
-sys.path.insert(0, "/home/inf1nite-lo0p/inf1nite-lo0p/shc")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from mech.population_lib import *  # noqa
 from mech.population_arrivals3 import drive, pop_track  # noqa
 

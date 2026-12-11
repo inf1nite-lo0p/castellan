@@ -3,7 +3,7 @@ a marketplace (77) at tick 300 and `market buy ale 4` (20 ale; `pending` alone d
 ale while the stockpile is full of the start's wood); inns placed at tick 400. Ale factor, ale coverage and
 inns serving over time, ale stock. Run: python3 mech/population_inn.py"""
 import sys, json
-sys.path.insert(0, "/home/inf1nite-lo0p/inf1nite-lo0p/shc")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 from mech.population_lib import *  # noqa
 from mech.population_religion import town  # noqa
 
