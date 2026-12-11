@@ -1,6 +1,7 @@
 # Castellan
 
 [![CI](https://github.com/inf1nite-lo0p/castellan/actions/workflows/ci.yml/badge.svg)](https://github.com/inf1nite-lo0p/castellan/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 **A neural network that taught itself to run a medieval town, inside a real copy of a 2002
 strategy game that has no API.**
@@ -226,8 +227,14 @@ Run data (every game, the networks) is not in the repository. It lives in a data
 - **It needs the real game.** There is no simulator: every training game is a real game
   process. Training speed is limited by CPU cores, one game window a core.
 
-This project is not affiliated with or endorsed by Firefly Studios. Stronghold Crusader is their
-game; you need your own copy.
+## License
+
+[MIT](LICENSE). The code, documentation and data formats here are free to use, change and build
+on.
+
+Stronghold Crusader is the work of Firefly Studios. This project is not affiliated with or
+endorsed by them, contains none of the game's files, and needs your own copy of the game to run.
+The screenshots in this repository show the game and are included to illustrate the research.
 
 [^ppo]: J. Schulman, F. Wolski, P. Dhariwal, A. Radford, O. Klimov. *Proximal Policy Optimization Algorithms.* 2017. [arXiv:1707.06347](https://arxiv.org/abs/1707.06347) ([pdf](https://arxiv.org/pdf/1707.06347))
 [^trpo]: J. Schulman, S. Levine, P. Moritz, M. Jordan, P. Abbeel. *Trust Region Policy Optimization.* ICML 2015. [arXiv:1502.05477](https://arxiv.org/abs/1502.05477) ([pdf](https://arxiv.org/pdf/1502.05477)). Enforced here by undoing a step that crosses the limit and retrying at half the learning rate.

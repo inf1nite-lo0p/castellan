@@ -3,6 +3,7 @@ name = "shc-agent"
 description = "The in-game agent: a DLL loaded into Stronghold Crusader that serves the bridge API."
 version.workspace = true
 edition.workspace = true
+license = "MIT"
 rust-version.workspace = true
 
 [lib]
