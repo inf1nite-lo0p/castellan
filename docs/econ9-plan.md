@@ -487,3 +487,35 @@ sword 1 iron.
 Checks: `mech.input_checks` (all pass, 1,426 inputs) and the new `mech.chain_check` on his best
 game (all pass: counter 31 of 31 quiet intervals, tax figures change only on quarter ticks and
 reset on pay days, tax level 414 of 414).
+
+### The phase table after its check on replays (2026-12-12)
+
+The table in `stages::phase()` is the one the check on 22 replayed games ended with; nothing in
+it had to change. Per type, an episode of each phase was followed by what the phase says in:
+mill 519 of 526 (work to flour), bakery 196 of 196, brewery 52 of 52, fletcher 39 of 39,
+poleturner 102 of 102, blacksmith 64 of 64, armourer 48 of 48, tanner 20 of 20; deliveries
+reached the store in 94 to 100%. What the check added, and how each point is handled:
+
+- Step 1 is "at the workplace", not "waiting for input": with the input in the store it is a
+  fixed rest (about 450 ticks at the brewery and poleturner). The input is named `phase_idle`
+  for that reason, and no waiting label is derived; the store's stock of the input is a
+  separate input he already has.
+- Millers are counted one by one (three a mill), as the check recommends: the phase inputs are
+  shares of a type's workers, not of its buildings.
+- Steps the table leaves out count as no phase: leaving the job (110, and 115 at the mill),
+  the walk home (2 for miller and baker), short steps between phases (4), and a former worker
+  who is a peasant again.
+- Not settled: waiting on a real shortage at the workshops rests on 2 to 3 episodes a type
+  (his towns rarely run out of wood or iron); 7 mill jobs lost their flour for a reason not
+  found; the tanner's input is not a store good, so its idle cannot be split at all.
+
+### The first night (2026-12-12)
+
+Started 00:35, fresh, 8 windows. Paused by the user at round 175 (24,816 games) at 09:00.
+Average 79.2, exam 82.1, best 90.7; econ8 at the same round: average 79.3, exam 81.6, best
+94.4. Ahead of econ8 for the first 75 rounds (about twice the average at round 50), level from
+round 100. He plays differently: both quarries in the first minute, 39 bakeries to 25 mills
+(econ8: 10 to 36), 23 trades a game (econ8: 10), under 2 tax changes a game (econ8: 9), and no
+high-tax finish yet. 26 games failed on a stale read of the manager's heartbeat and were
+replayed; `man.up()` now asks again for 4 seconds. Whether the new inputs raise the level
+he stops at is not answered before about round 300.
