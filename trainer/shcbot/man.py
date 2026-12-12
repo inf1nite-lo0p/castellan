@@ -24,12 +24,20 @@ class ManagerDown(RuntimeError):
     pass
 
 
-def up(max_age=5.0):
-    """Is the manager running (its heartbeat is fresh)?"""
-    try:
-        return time.time() - json.loads((QUEUE / "alive.json").read_text())["time"] < max_age
-    except (OSError, ValueError, KeyError):
-        return False
+def up(max_age=5.0, patience=4.0):
+    """Is the manager running (its heartbeat is fresh)? Asked again for a few seconds before
+    the answer is no: the file is replaced every second, and a read can land on the swap or on
+    a moment when the manager is busy (econ9's first night: 8 games in 19,000 failed on that)."""
+    end = time.time() + patience
+    while True:
+        try:
+            if time.time() - json.loads((QUEUE / "alive.json").read_text())["time"] < max_age:
+                return True
+        except (OSError, ValueError, KeyError):
+            pass
+        if time.time() >= end:
+            return False
+        time.sleep(0.25)
 
 
 def send(cmds, timeout=600):
